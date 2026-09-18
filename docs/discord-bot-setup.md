@@ -129,7 +129,18 @@ If all of those behave as described, the bot is verified. 🎉
   an error. Re-check the bot token (re-run `pf-helper setup` if needed).
 - **`/ask` says it needs sign-in:** run `claude setup-token` and set
   `CLAUDE_CODE_OAUTH_TOKEN` (Part 4, step 3). `/lookup` and `/search` work
-  regardless.
+  regardless. The reply includes what Claude reported (e.g. `API Error: 401`).
+- **`/ask` replies "Claude failed to answer: ..." or "Something went wrong":**
+  the reply quotes the underlying error; the full traceback is in the
+  PowerShell window running `pf-helper bot` (look for `AgentMcpAnswerer failed`
+  / `ContextRagAnswerer failed`), and each attempt is recorded in
+  `data\ask_queries.jsonl` with a `served_by` of `error:auth`, `error:quota` or
+  `error:error`. Copy the console lines when reporting a problem.
+- **`/ask` worked before and stopped:** `/ask` runs a Claude Code CLI bundled
+  inside the `claude-agent-sdk` package, not the `claude` you run in the
+  terminal — so terminal updates don't reach the bot. After pulling a new
+  version of this repo, re-run `uv sync --extra bot` so the bot picks up the
+  SDK (and bundled CLI) pinned in `uv.lock`.
 - **"Rules index not found":** run `pf-helper ingest`.
 - **The bot token leaked** (committed, shared, etc.): go back to the Developer
   Portal → Bot → **Reset Token** to invalidate the old one, then re-run

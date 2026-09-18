@@ -20,7 +20,7 @@ pf-helper-bot = "pf_helper.bot.main:main"
 
 [project.optional-dependencies]
 bot = [
-    "claude-agent-sdk>=0.2.87",
+    "claude-agent-sdk>=0.2.156",
     "discord-py>=2.7.1",
 ]
 
@@ -36,7 +36,7 @@ dev = [
     "ruff",
     "pytest",
     "discord-py>=2.7.1",
-    "claude-agent-sdk>=0.2.87",
+    "claude-agent-sdk>=0.2.156",
     "pytest-asyncio>=1.4.0",
 ]
 

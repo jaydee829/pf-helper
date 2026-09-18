@@ -110,3 +110,69 @@ async def test_agent_tool_functions_record_sources(monkeypatch):
     assert ("Heal", hit.source_url) in sources.items()
     out2 = await get_fn({"name": "Heal", "category": "spell"})
     assert "Heal a creature." in out2["content"][0]["text"]
+
+
+# --- _collect_text: error / empty results must raise so ask() can fall back --
+
+
+def _result(is_error, subtype="success", result=None, errors=None):
+    from claude_agent_sdk import ResultMessage
+
+    return ResultMessage(
+        subtype=subtype,
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=is_error,
+        num_turns=1,
+        session_id="s",
+        result=result,
+        errors=errors,
+    )
+
+
+def _patch_query_messages(monkeypatch, messages):
+    async def fake_query(prompt, options=None):
+        for m in messages:
+            yield m
+
+    monkeypatch.setattr("pf_helper.answer.engines.query", fake_query)
+
+
+@pytest.mark.asyncio
+async def test_error_result_raises_sdk_error(monkeypatch):
+    from claude_agent_sdk import AssistantMessage, ClaudeSDKError, TextBlock
+
+    from pf_helper.answer.engines import ContextRagAnswerer
+
+    hit = SearchHit(id="c:x", name="X", category="condition", excerpt="..", source_url="u")
+    detail = EntryDetail(id="c:x", name="X", category="condition", text="t", source_url="u")
+    _patch_query_messages(
+        monkeypatch,
+        [
+            AssistantMessage(content=[TextBlock(text="partial")], model="m"),
+            _result(True, subtype="error_during_execution", result="API Error: 500"),
+        ],
+    )
+    with pytest.raises(ClaudeSDKError, match="error_during_execution.*API Error: 500"):
+        await ContextRagAnswerer(FakeRetriever([hit], {"X": detail})).answer("q")
+
+
+@pytest.mark.asyncio
+async def test_empty_answer_raises_sdk_error(monkeypatch):
+    from claude_agent_sdk import ClaudeSDKError
+
+    from pf_helper.answer.engines import AgentMcpAnswerer
+
+    _patch_query_messages(monkeypatch, [_result(False)])  # no assistant text at all
+    with pytest.raises(ClaudeSDKError, match="empty answer"):
+        await AgentMcpAnswerer(FakeRetriever([], {})).answer("q")
+
+
+@pytest.mark.asyncio
+async def test_cli_stderr_is_forwarded_to_logger(monkeypatch):
+    from pf_helper.answer.engines import AgentMcpAnswerer
+
+    captured = {}
+    _patch_query(monkeypatch, captured, reply="ok")
+    await AgentMcpAnswerer(FakeRetriever([], {})).answer("q")
+    assert callable(captured["options"].stderr)

@@ -8,10 +8,13 @@ Both ground answers in the local index and return AON sources.
 from __future__ import annotations
 
 import json
+import logging
 
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    ClaudeSDKError,
+    ResultMessage,
     TextBlock,
     create_sdk_mcp_server,
     query,
@@ -20,6 +23,8 @@ from claude_agent_sdk import (
 
 from pf_helper.answer.base import Answer, Answerer
 from pf_helper.retrieval.base import Retriever
+
+_log = logging.getLogger(__name__)
 
 _ENTRY_TEXT_CAP = 1500  # keep each entry's text bounded in the RAG prompt
 
@@ -36,14 +41,39 @@ _SYS_AGENT = (
 )
 
 
+def _cli_stderr(line: str) -> None:
+    """Forward the Claude CLI's stderr to our logger (visible with DEBUG logging)."""
+    _log.debug("claude-cli: %s", line.rstrip())
+
+
+def _options(**kwargs) -> ClaudeAgentOptions:
+    return ClaudeAgentOptions(stderr=_cli_stderr, **kwargs)
+
+
 async def _collect_text(prompt: str, options: ClaudeAgentOptions) -> str:
+    """Run one SDK query and return the assistant's concatenated text.
+
+    Raises ClaudeSDKError (so ask() falls back to the next engine) when the CLI
+    reports an error result, or when it finishes without producing any text —
+    an empty answer must never reach Discord as an empty embed.
+    """
     parts: list[str] = []
+    result: ResultMessage | None = None
     async for message in query(prompt=prompt, options=options):
         if isinstance(message, AssistantMessage):
             for block in message.content:
                 if isinstance(block, TextBlock):
                     parts.append(block.text)
-    return "".join(parts).strip()
+        elif isinstance(message, ResultMessage):
+            result = message
+    if result is not None and result.is_error:
+        detail = result.result or "; ".join(result.errors or []) or result.subtype
+        raise ClaudeSDKError(f"Claude returned an error result ({result.subtype}): {detail}")
+    text = "".join(parts).strip()
+    if not text:
+        why = f" (result: {result.subtype})" if result is not None else ""
+        raise ClaudeSDKError(f"Claude returned an empty answer{why}")
+    return text
 
 
 class ContextRagAnswerer(Answerer):
@@ -64,7 +94,7 @@ class ContextRagAnswerer(Answerer):
             for d in details
         )
         prompt = f"Entries:\n{context}\n\nQuestion: {question}"
-        text = await _collect_text(prompt, ClaudeAgentOptions(system_prompt=_SYS_RAG, max_turns=1))
+        text = await _collect_text(prompt, _options(system_prompt=_SYS_RAG, max_turns=1))
         sources = [(d.name, d.source_url) for d in details]
         return Answer(text=text, sources=sources, engine="rag")
 
@@ -129,7 +159,7 @@ class AgentMcpAnswerer(Answerer):
             {"name": str, "category": str},
         )(do_get)
         server = create_sdk_mcp_server(name="pf2e", tools=[search_tool, get_tool])
-        options = ClaudeAgentOptions(
+        options = _options(
             system_prompt=_SYS_AGENT,
             max_turns=self._max_turns,
             mcp_servers={"pf2e": server},

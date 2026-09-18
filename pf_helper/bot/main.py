@@ -18,7 +18,7 @@ from pf_helper.models import Category
 from pf_helper.retrieval.factory import build_retriever
 
 _log = logging.getLogger(__name__)
-_NO_INDEX = "Rules index not found — run `pf-helper-ingest` first."
+_NO_INDEX = "Rules index not found — run `pf-helper ingest` first."
 _VALID_CATEGORIES = frozenset(c.value for c in Category)
 _SUGGEST_CUTOFF = 0.6  # difflib ratio for a "did you mean" suggestion (very close only)
 
@@ -100,9 +100,12 @@ def build_bot(bot_cfg: BotConfig, answer_cfg: AnswerConfig) -> commands.Bot:
         except AnswerError as e:
             await interaction.followup.send(str(e))
             return
-        except Exception:  # noqa: BLE001 - never let one command crash the bot
+        except Exception as e:  # noqa: BLE001 - never let one command crash the bot
             _log.exception("ask failed")
-            await interaction.followup.send("Something went wrong answering that.")
+            await interaction.followup.send(
+                f"Something went wrong answering that (`{type(e).__name__}`). "
+                "The bot console has the full traceback."
+            )
             return
         await interaction.followup.send(embed=answer_embed(answer))
 

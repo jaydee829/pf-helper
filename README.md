@@ -144,7 +144,9 @@ pf-helper bot
 Then in your server: `/lookup Frightened`, `/search status penalty`,
 `/ask How does flanking work?`. `/lookup` and `/search` never use your Claude
 quota; `/ask` does (and degrades to suggesting `/lookup`·`/search` if Claude is
-rate-limited).
+rate-limited). When `/ask` fails, the reply quotes Claude's own error message and
+the bot console has the traceback — see `docs/discord-bot-setup.md`
+(Troubleshooting).
 
 ### Notes
 - Runs the same on your PC or an always-on host — only the environment differs.

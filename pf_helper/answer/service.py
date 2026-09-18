@@ -13,6 +13,59 @@ from pf_helper.answer.querylog import log_query
 
 _log = logging.getLogger(__name__)
 
+_AUTH_MSG = (
+    "`/ask` needs Claude sign-in: run `claude setup-token` and set "
+    "`CLAUDE_CODE_OAUTH_TOKEN` (or `claude login`)."
+)
+_QUOTA_MSG = (
+    "Claude is unavailable right now (possibly rate-limited) — try `/lookup` "
+    "or `/search`, which work without it."
+)
+_DETAIL_CAP = 200
+# Substrings (lower-cased) in an SDK/CLI error that identify its cause when the
+# CLI gives no HTTP status. Kept narrow: anything unmatched is reported verbatim.
+_AUTH_MARKERS = (
+    "not logged in",
+    "log in",
+    "login",
+    "authentication",
+    "unauthorized",
+    "invalid api key",
+    "oauth",
+)
+_QUOTA_MARKERS = (
+    "rate limit",
+    "rate_limit",
+    "overloaded",
+    "usage limit",
+    "too many requests",
+    "quota",
+)
+
+
+def _error_detail(exc: Exception) -> str:
+    """One line describing an SDK failure, preferring the CLI's own result text.
+
+    ResultError carries the CLI's `result` prose ("API Error: 401 ...") and
+    `errors` list; a plain ProcessError only has its message. Whatever we pick is
+    capped so it fits comfortably in a Discord reply.
+    """
+    text = getattr(exc, "result", None) or "; ".join(getattr(exc, "errors", None) or [])
+    text = (text or str(exc)).strip()
+    first = text.splitlines()[0] if text else type(exc).__name__
+    return first if len(first) <= _DETAIL_CAP else first[: _DETAIL_CAP - 3] + "..."
+
+
+def _classify(exc: Exception) -> str:
+    """Map an SDK failure to an AnswerError reason: 'auth' | 'quota' | 'error'."""
+    status = getattr(exc, "api_error_status", None)
+    text = f"{_error_detail(exc)} {exc}".lower()
+    if status in (401, 403) or any(m in text for m in _AUTH_MARKERS):
+        return "auth"
+    if status in (429, 529) or any(m in text for m in _QUOTA_MARKERS):
+        return "quota"
+    return "error"
+
 
 async def ask(
     question: str,
@@ -30,8 +83,9 @@ async def ask(
 
     fuzzy=False suspends the lexical cache layer (exact cache + agent only);
     fresh=True bypasses the cache read entirely (forces a new agent answer).
-    Raises AnswerError(reason='auth') if Claude is not signed in, or
-    AnswerError(reason='quota') if every engine failed (e.g. rate-limited).
+    Raises AnswerError(reason='auth') if Claude is not signed in (or the CLI is
+    missing), AnswerError(reason='quota') if every engine was rate-limited, or
+    AnswerError(reason='error') carrying the CLI's own message otherwise.
     Dependencies are injectable for testing; defaults are built from cfg.
     """
     cfg = cfg or AnswerConfig.from_env()
@@ -84,6 +138,7 @@ async def ask(
 
     order = {"a": [engine_a], "b": [engine_b]}.get(cfg.engine, [engine_a, engine_b])
     last_error: Exception | None = None
+    failures: list[str] = []  # classified reason per failed engine
     for engine in order:
         try:
             answer = await engine.answer(question)
@@ -92,19 +147,28 @@ async def ask(
             _log_query(answer.engine, answer)
             return answer
         except CLINotFoundError as exc:
+            _log.error("%s failed: Claude CLI not found: %s", type(engine).__name__, exc)
             _log_query("error:auth")
-            raise AnswerError(
-                "auth",
-                "`/ask` needs Claude sign-in: run `claude setup-token` and set "
-                "`CLAUDE_CODE_OAUTH_TOKEN` (or `claude login`).",
-            ) from exc
+            raise AnswerError("auth", _AUTH_MSG) from exc
         except ClaudeSDKError as exc:
+            reason = _classify(exc)
+            detail = _error_detail(exc)
+            # Full traceback in the bot console: this is the only place the real
+            # cause of a `/ask` failure is recorded.
+            _log.warning("%s failed [%s]: %s", type(engine).__name__, reason, detail, exc_info=exc)
+            if reason == "auth":  # the next engine would fail the same way
+                _log_query("error:auth")
+                raise AnswerError("auth", f"{_AUTH_MSG}\n(Claude said: {detail})") from exc
             last_error = exc
-            _log.warning("%s failed: %s", type(engine).__name__, exc)
+            failures.append(reason)
             continue
-    _log_query("error:quota")
+    if failures and all(r == "quota" for r in failures):
+        _log_query("error:quota")
+        raise AnswerError("quota", _QUOTA_MSG) from last_error
+    _log_query("error:error")
     raise AnswerError(
-        "quota",
-        "Claude is unavailable right now (possibly rate-limited) — try `/lookup` "
-        "or `/search`, which work without it.",
+        "error",
+        f"Claude failed to answer: {_error_detail(last_error)}\n"
+        "Try again in a moment, or use `/lookup` / `/search` (they work without Claude). "
+        "The bot console has the full traceback.",
     ) from last_error

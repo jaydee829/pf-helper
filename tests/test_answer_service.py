@@ -94,8 +94,8 @@ async def test_falls_back_to_b_on_error():
 
 @pytest.mark.asyncio
 async def test_both_fail_raises_quota():
-    a = FakeEngine(exc=ClaudeSDKError("x"))
-    b = FakeEngine(exc=ClaudeSDKError("y"))
+    a = FakeEngine(exc=ClaudeSDKError("rate limit"))
+    b = FakeEngine(exc=ClaudeSDKError("overloaded"))
     with pytest.raises(AnswerError) as ei:
         await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
     assert ei.value.reason == "quota"
@@ -130,8 +130,13 @@ async def test_fresh_bypasses_cache_read():
 @pytest.mark.asyncio
 async def test_fuzzy_flag_threaded_to_cache():
     cache = FakeCache(hit=None)
-    await ask("q", cache=cache, engine_a=FakeEngine(Answer("x", [("n", "u")], "agent")),
-              engine_b=FakeEngine(), fuzzy=False)
+    await ask(
+        "q",
+        cache=cache,
+        engine_a=FakeEngine(Answer("x", [("n", "u")], "agent")),
+        engine_b=FakeEngine(),
+        fuzzy=False,
+    )
     assert cache.got_fuzzy is False
 
 
@@ -148,14 +153,16 @@ async def test_query_logger_records_served_by():
 async def test_query_logger_records_cache_and_auth():
     recs = []
     cache = FakeCache(hit=Answer("cached", [("n", "u")], "cache"))
-    await ask("q", cache=cache, engine_a=FakeEngine(), engine_b=FakeEngine(),
-              query_logger=recs.append)
+    await ask(
+        "q", cache=cache, engine_a=FakeEngine(), engine_b=FakeEngine(), query_logger=recs.append
+    )
     assert recs[-1]["served_by"] == "cache"
     recs.clear()
     a = FakeEngine(exc=CLINotFoundError("nope"))
     with pytest.raises(AnswerError):
-        await ask("q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine(),
-                  query_logger=recs.append)
+        await ask(
+            "q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine(), query_logger=recs.append
+        )
     assert recs[-1]["served_by"] == "error:auth"
 
 
@@ -168,3 +175,83 @@ async def test_engine_fallback_logs_once_not_per_engine():
     out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b, query_logger=recs.append)
     assert out.text == "B-ans"
     assert len(recs) == 1 and recs[0]["served_by"] == "rag"
+
+
+# --- failure classification: the reply must name the real cause -------------
+
+
+def _result_error(status=None, result=None, subtype="success", errors=None):
+    from claude_agent_sdk import ResultError
+
+    data = {"subtype": subtype, "result": result, "errors": errors or []}
+    if status is not None:
+        data["api_error_status"] = status
+    return ResultError("Claude Code returned an error result", data=data, exit_code=1)
+
+
+@pytest.mark.asyncio
+async def test_401_result_raises_auth_and_skips_engine_b():
+    a = FakeEngine(exc=_result_error(401, "API Error: 401 authentication_error"))
+    b = FakeEngine(Answer("B-ans", [("n", "u")], "rag"))
+    with pytest.raises(AnswerError) as ei:
+        await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
+    assert ei.value.reason == "auth"
+    assert "401" in str(ei.value)  # the CLI's own text is surfaced
+    assert b.calls == 0  # auth would fail identically on B
+
+
+@pytest.mark.asyncio
+async def test_not_logged_in_text_raises_auth():
+    from claude_agent_sdk import ProcessError
+
+    a = FakeEngine(exc=ProcessError("Not logged in · Please run /login", exit_code=1))
+    with pytest.raises(AnswerError) as ei:
+        await ask("q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine())
+    assert ei.value.reason == "auth"
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_on_both_engines_raises_quota():
+    a = FakeEngine(exc=_result_error(429, "API Error: 429 rate_limit_error"))
+    b = FakeEngine(exc=_result_error(529, "API Error: 529 overloaded_error"))
+    recs = []
+    with pytest.raises(AnswerError) as ei:
+        await ask("q", cache=FakeCache(), engine_a=a, engine_b=b, query_logger=recs.append)
+    assert ei.value.reason == "quota"
+    assert a.calls == 1 and b.calls == 1
+    assert recs[-1]["served_by"] == "error:quota"
+
+
+@pytest.mark.asyncio
+async def test_unclassified_failure_raises_error_with_detail():
+    a = FakeEngine(exc=ClaudeSDKError("Command failed with exit code 1"))
+    b = FakeEngine(
+        exc=_result_error(
+            None, "API Error: 500 internal server error", subtype="error_during_execution"
+        )
+    )
+    recs = []
+    with pytest.raises(AnswerError) as ei:
+        await ask("q", cache=FakeCache(), engine_a=a, engine_b=b, query_logger=recs.append)
+    assert ei.value.reason == "error"
+    assert "API Error: 500 internal server error" in str(ei.value)  # last failure's detail
+    assert recs[-1]["served_by"] == "error:error"
+
+
+@pytest.mark.asyncio
+async def test_quota_then_generic_error_is_not_reported_as_quota():
+    a = FakeEngine(exc=_result_error(429, "API Error: 429 rate_limit_error"))
+    b = FakeEngine(exc=ClaudeSDKError("Command failed with exit code 1"))
+    with pytest.raises(AnswerError) as ei:
+        await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
+    assert ei.value.reason == "error"
+
+
+def test_error_detail_is_single_line_and_capped():
+    from pf_helper.answer.service import _error_detail
+
+    assert _error_detail(ClaudeSDKError("first line\nsecond")) == "first line"
+    long = _error_detail(ClaudeSDKError("x" * 500))
+    assert len(long) == 200 and long.endswith("...")
+    e = _result_error(None, None, subtype="error_max_turns", errors=["hit max turns"])
+    assert _error_detail(e) == "hit max turns"  # errors[] used when result prose is absent
