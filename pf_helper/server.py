@@ -1,4 +1,4 @@
-"""FastMCP stdio server exposing PF2e retrieval tools.
+"""MCP stdio server (MCPServer, mcp 2.x) exposing PF2e retrieval tools.
 
 Two tools: `search` (lean hits, category enum) and `get_entry` (full detail).
 The server performs no LLM calls — Claude reasons over what these return.
@@ -11,7 +11,7 @@ import sys
 import threading
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
 from pf_helper.config import Config
 from pf_helper.models import Category, EntryDetail, SearchHit
@@ -20,7 +20,7 @@ from pf_helper.retrieval.factory import build_retriever
 
 _log = logging.getLogger(__name__)
 
-mcp = FastMCP("PF_Helper")
+mcp = MCPServer("PF_Helper")
 
 _cfg: Config = Config.from_env()
 _retriever: Retriever | None = None
