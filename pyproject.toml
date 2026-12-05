@@ -42,6 +42,8 @@ dev = [
 
 [tool.ruff]
 line-length = 100
+# Python only: leave code blocks in the Markdown docs as written.
+extend-exclude = ["*.md"]
 target-version = "py314"
 
 [tool.ruff.lint]

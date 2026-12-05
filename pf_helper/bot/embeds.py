@@ -57,9 +57,7 @@ def search_embeds(hits: list[SearchHit]) -> discord.Embed:
     )
 
 
-def lookup_miss_embed(
-    name: str, suggestions: list[str], hits: list[SearchHit]
-) -> discord.Embed:
+def lookup_miss_embed(name: str, suggestions: list[str], hits: list[SearchHit]) -> discord.Embed:
     """Embed for a /lookup exact-name miss: 'did you mean' + closest search hits."""
     lines: list[str] = []
     if suggestions:

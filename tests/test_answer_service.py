@@ -130,8 +130,13 @@ async def test_fresh_bypasses_cache_read():
 @pytest.mark.asyncio
 async def test_fuzzy_flag_threaded_to_cache():
     cache = FakeCache(hit=None)
-    await ask("q", cache=cache, engine_a=FakeEngine(Answer("x", [("n", "u")], "agent")),
-              engine_b=FakeEngine(), fuzzy=False)
+    await ask(
+        "q",
+        cache=cache,
+        engine_a=FakeEngine(Answer("x", [("n", "u")], "agent")),
+        engine_b=FakeEngine(),
+        fuzzy=False,
+    )
     assert cache.got_fuzzy is False
 
 
@@ -148,14 +153,16 @@ async def test_query_logger_records_served_by():
 async def test_query_logger_records_cache_and_auth():
     recs = []
     cache = FakeCache(hit=Answer("cached", [("n", "u")], "cache"))
-    await ask("q", cache=cache, engine_a=FakeEngine(), engine_b=FakeEngine(),
-              query_logger=recs.append)
+    await ask(
+        "q", cache=cache, engine_a=FakeEngine(), engine_b=FakeEngine(), query_logger=recs.append
+    )
     assert recs[-1]["served_by"] == "cache"
     recs.clear()
     a = FakeEngine(exc=CLINotFoundError("nope"))
     with pytest.raises(AnswerError):
-        await ask("q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine(),
-                  query_logger=recs.append)
+        await ask(
+            "q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine(), query_logger=recs.append
+        )
     assert recs[-1]["served_by"] == "error:auth"
 
 
