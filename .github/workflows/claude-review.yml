@@ -2,7 +2,8 @@
 #
 # One-time setup: add a repository secret named CLAUDE_CODE_OAUTH_TOKEN
 # (Settings -> Secrets and variables -> Actions). Generate the value locally
-# with `claude setup-token`. Until it exists this job fails.
+# with `claude setup-token`. Until it exists this job fails. Full steps are in
+# docs/ci-setup.md.
 #
 # Comments are posted with the workflow's own GITHUB_TOKEN, so the Claude
 # GitHub App does not need to be installed on the repository.
