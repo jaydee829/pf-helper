@@ -97,6 +97,8 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 - Install dev tooling: `uv sync` (includes `ruff` and `pytest`).
 - Run tests: `uv run pytest`
 - Lint + format: `uv run ruff check .` and `uv run ruff format .`
+- CI: pull requests run ruff, pytest and an automated Claude review; setup and
+  troubleshooting are in [`docs/ci-setup.md`](docs/ci-setup.md).
 - Architecture: an offline ingestion pipeline (`pf_helper/ingest/`) cleans the
   Foundry compendium into a SQLite + FTS5 index (`pf_helper/store/`); a
   `Retriever` interface (`pf_helper/retrieval/`) serves it; `pf_helper/server.py`
