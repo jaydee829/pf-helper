@@ -61,6 +61,9 @@ uv run pytest
 
 - Review comments are posted as `github-actions[bot]`, using the workflow's own
   token, so the Claude GitHub App does not need to be installed.
+- The workflow saves the pull request's diff to `.review/pr.diff` and tells
+  Claude to report only on that. The checkout is shallow, so without it git
+  would show every file as new and the review would cover the whole repo.
 - Claude posts inline comments itself; the summary comment is posted by the
   workflow's last step. A green check means a summary exists, and each run adds
   one, marked with the commit it reviewed.
