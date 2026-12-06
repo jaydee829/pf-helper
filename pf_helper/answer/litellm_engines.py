@@ -66,7 +66,7 @@ def _load_litellm():
         from litellm import exceptions as lite_exc
     except ImportError as exc:  # ModuleNotFoundError or a partial/corrupt install
         raise AnswerError(
-            "error", "provider=litellm needs the extra: `uv sync --extra litellm`."
+            "error", "provider=litellm needs the extra: `uv sync --extra bot --extra litellm`."
         ) from exc
     return litellm, lite_exc
 

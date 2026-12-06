@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
 
@@ -245,3 +247,25 @@ async def test_engine_unavailable_triggers_fallback():
     b = FakeEngine(Answer("B-ans", [("n", "u")], "litellm:x"))
     out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
     assert out.text == "B-ans" and a.calls == 1 and b.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_ask_does_not_need_the_claude_sdk(monkeypatch):
+    # provider=litellm must work in an environment without claude_agent_sdk.
+    from pf_helper.answer.base import EngineUnavailable
+
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)  # makes the import fail
+    a = FakeEngine(exc=EngineUnavailable("rate limited"))
+    b = FakeEngine(Answer("B-ans", [("n", "u")], "litellm:x"))
+    out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
+    assert out.text == "B-ans" and a.calls == 1 and b.calls == 1
+
+
+def test_build_engines_claude_sdk_missing_names_the_extra(monkeypatch):
+    from pf_helper.answer import service
+
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
+    monkeypatch.delitem(sys.modules, "pf_helper.answer.engines", raising=False)
+    with pytest.raises(AnswerError, match="--extra bot") as exc:
+        service._build_engines(AnswerConfig(provider="claude-sdk"), retriever=None)
+    assert exc.value.reason == "error"

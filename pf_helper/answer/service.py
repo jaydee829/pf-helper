@@ -20,9 +20,31 @@ def _build_engines(cfg: AnswerConfig, retriever) -> tuple[Answerer, Answerer]:
         from pf_helper.answer.litellm_engines import LiteLlmAgentAnswerer, LiteLlmRagAnswerer
 
         return LiteLlmAgentAnswerer(retriever, cfg), LiteLlmRagAnswerer(retriever, cfg)
-    from pf_helper.answer.engines import AgentMcpAnswerer, ContextRagAnswerer
+    try:
+        from pf_helper.answer.engines import AgentMcpAnswerer, ContextRagAnswerer
+    except ImportError as exc:
+        raise AnswerError(
+            "error", "provider=claude-sdk needs the extra: `uv sync --extra bot`."
+        ) from exc
 
     return AgentMcpAnswerer(retriever), ContextRagAnswerer(retriever)
+
+
+def _claude_sdk_errors() -> tuple[type[Exception], type[Exception]]:
+    """Return the Claude SDK's (CLINotFoundError, ClaudeSDKError), or stand-ins without it.
+
+    The SDK is only needed for provider="claude-sdk", so `ask()` must not require it
+    for other providers. The stand-ins are never raised, so they never match.
+    """
+    try:
+        from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
+    except ImportError:
+
+        class _NeverRaised(Exception):
+            pass
+
+        return _NeverRaised, _NeverRaised
+    return CLINotFoundError, ClaudeSDKError
 
 
 async def ask(
@@ -46,8 +68,7 @@ async def ask(
     Dependencies are injectable for testing; defaults are built from cfg.
     """
     cfg = cfg or AnswerConfig.from_env()
-
-    from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
+    cli_not_found, sdk_error = _claude_sdk_errors()
 
     if engine_a is None or engine_b is None:
         from pf_helper.retrieval.factory import build_retriever
@@ -102,7 +123,7 @@ async def ask(
                 cache.put(question, answer)
             _log_query(answer.engine, answer)
             return answer
-        except CLINotFoundError as exc:
+        except cli_not_found as exc:
             _log_query("error:auth")
             raise AnswerError(
                 "auth",
@@ -112,7 +133,7 @@ async def ask(
         except AnswerError as exc:  # e.g. litellm auth / missing-extra — surface as-is
             _log_query(f"error:{exc.reason}")
             raise
-        except (ClaudeSDKError, EngineUnavailable) as exc:
+        except (sdk_error, EngineUnavailable) as exc:
             last_error = exc
             _log.warning("%s failed: %s", type(engine).__name__, exc)
             continue

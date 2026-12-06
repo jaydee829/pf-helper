@@ -186,6 +186,8 @@ async def test_missing_litellm_extra_raises_answererror(monkeypatch):
     with pytest.raises(AnswerError) as ei:
         await LiteLlmRagAnswerer(FakeRetriever([], {}), _cfg()).answer("x")
     assert ei.value.reason == "error" and "litellm" in str(ei.value)
+    # `uv sync` removes extras it is not given, so the hint must keep the bot extra.
+    assert "--extra bot --extra litellm" in str(ei.value)
 
 
 @pytest.mark.asyncio
