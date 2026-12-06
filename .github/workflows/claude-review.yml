@@ -36,7 +36,22 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          # The PR's own head, not its merge with the base branch, so line
+          # numbers match the diff that inline comments attach to.
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
+
+      # A shallow checkout has no history, so git reports every file as new.
+      # Hand Claude the diff GitHub shows for the pull request instead.
+      - name: Save the pull request diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir -p .review
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            -H "Accept: application/vnd.github.diff" > .review/pr.diff
+          echo "Files in the diff: $(grep -c '^diff --git' .review/pr.diff)"
 
       - name: Review with Claude
         id: review
@@ -48,8 +63,13 @@ jobs:
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
 
-            Review this pull request. The PR branch is already checked out in
-            the current working directory, and CLAUDE.md describes the project.
+            Review this pull request. The PR branch is checked out in the
+            current working directory, and CLAUDE.md describes the project.
+
+            The complete diff of the pull request is in `.review/pr.diff`. Read
+            it first. Report only on what that diff changes, and read other
+            files only as context for it. The checkout has no git history, so
+            do not use git to work out what changed.
 
             Look for, in priority order:
             - Correctness bugs and regressions in the changed code
@@ -65,8 +85,9 @@ jobs:
             `confirmed: true`) for issues tied to specific lines.
 
             Finish by returning `summary`: a short review summary in GitHub
-            Markdown. The workflow posts it to the pull request as a comment,
-            so do not post it yourself. Say plainly if you found no issues. If
+            Markdown. The workflow posts it to the pull request as a comment
+            under its own heading, so do not post it yourself and do not start
+            it with a heading. Say plainly if you found no issues. If
             you could not read the diff, or a tool failed, say that instead of
             guessing.
           claude_args: |
