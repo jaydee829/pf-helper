@@ -22,6 +22,7 @@ retrieval — Claude reasons; this server searches.
 
 Manual MCP config (other clients): `pf-helper print-config`.
 Rebuild the index later: `pf-helper ingest --refresh` (quit Claude Desktop and stop the bot first — they hold the index DB open).
+The existing index stays in place if the rebuild fails.
 
 ## Register with Claude Desktop
 `pf-helper setup` handles this automatically. For manual setup, run:
@@ -97,6 +98,8 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 - Install dev tooling: `uv sync` (includes `ruff` and `pytest`).
 - Run tests: `uv run pytest`
 - Lint + format: `uv run ruff check .` and `uv run ruff format .`
+- CI: pull requests run ruff, pytest and an automated Claude review; setup and
+  troubleshooting are in [`docs/ci-setup.md`](docs/ci-setup.md).
 - Architecture: an offline ingestion pipeline (`pf_helper/ingest/`) cleans the
   Foundry compendium into a SQLite + FTS5 index (`pf_helper/store/`); a
   `Retriever` interface (`pf_helper/retrieval/`) serves it; `pf_helper/server.py`

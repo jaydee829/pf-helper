@@ -23,6 +23,7 @@ def test_from_env_uses_config_file_when_no_env(tmp_path, monkeypatch):
 
 def test_from_env_falls_back_to_default(monkeypatch):
     from pathlib import Path
+
     monkeypatch.delenv("PF_HELPER_DATA_DIR", raising=False)
     monkeypatch.setattr(cfgmod.userconfig, "load_file_config", dict)
     monkeypatch.setattr(cfgmod.userconfig, "data_dir_default", lambda: Path("/tmp/dd"))
