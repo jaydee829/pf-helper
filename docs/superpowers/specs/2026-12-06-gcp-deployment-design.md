@@ -1,12 +1,13 @@
 # PF_Helper — Google Cloud Deployment (Design Spec)
 
 **Date:** 2026-12-06
-**Status:** Draft for review. The hosting, credential and client choices under
-"Decisions" were agreed in conversation; items marked *(proposed)* were not
-discussed and are open to change. Nothing here is built yet.
-**Builds on:** the MCP server and Discord bot on `main`. **Requires PR #49**
-(the `/ask` lockdown) to be merged before the bot runs on any machine that
-holds cloud credentials.
+**Status:** Draft for review, revised 2026-12-06 for layering and ordering. The
+hosting, credential, client, repository and ordering choices under "Decisions"
+were agreed in conversation; items marked *(proposed)* were not discussed and
+are open to change. Nothing here is built yet.
+**Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
+lockdown (PR #49, merged). **The bot's deployment waits for PR #8** (pluggable
+`/ask` provider); the MCP server's does not. See "Rollout".
 
 ## Goal
 
@@ -20,17 +21,23 @@ Run two things on Google Cloud without changing how PF_Helper works locally:
 Secrets must never live in the repo, a container image or `config.toml` on the
 host. Target running cost is about $4 per month.
 
+Google Cloud is how the owner hosts PF_Helper, not a requirement of it. Anyone
+must still be able to run it locally, or host it somewhere else, without
+touching anything Google-specific. "Layering" says how that is kept true.
+
 ## Decisions
 
 | Question | Decision | Why |
 |---|---|---|
+| Repository | **One repo.** Google-specific files are confined to `deploy/gcp/` | A second repo would have to be kept version-matched by a solo maintainer; a self-contained folder can be moved out later |
+| Order of work | **PR #8 before the bot's deployment** | The `/ask` provider decides the bot image's contents, its secret and its memory needs |
 | Bot host | One always-on **e2-micro VM** | About $4/month against about $28 for a Cloud Run worker pool (see "Cost") |
 | Start/stop on demand | **No.** The VM stays on | Stopping saves at most the $3.65 IP charge and needs a second Discord app to start it again |
 | Claude credential for `/ask` | **Subscription token** from `claude setup-token` | Owner's decision: a personal server used by the owner and a few friends (see "Subscription token") |
 | MCP host | **Cloud Run service**, scale to zero | Free at this scale; gives a public HTTPS URL with no certificate to manage |
 | MCP clients | **Claude Code and Claude Desktop / claude.ai**, one URL, one shared bearer token | Custom connectors accept an API key sent as `Authorization: Bearer`, so OAuth is not needed |
-| Images | One Dockerfile, two targets: `bot` and `mcp` *(proposed)* | The public-facing MCP image should not carry the Claude CLI or Discord code |
-| Secret delivery on the VM | Fetched inside the container at start *(proposed)* | Keeps values off the disk, out of instance metadata and out of `docker inspect` |
+| Images | One generic Dockerfile, two targets: `bot` and `mcp`; the VM runs `bot` plus a startup script from `deploy/gcp/` *(proposed)* | The public-facing MCP image should not carry the Claude CLI or Discord code, and neither generic image should carry Google code |
+| Secret delivery on the VM | Fetched inside the container at start, by a startup script in `deploy/gcp/` *(proposed)* | Keeps values off the disk, out of instance metadata and out of `docker inspect`, and keeps Google code out of the package |
 | Infrastructure tooling | One idempotent `gcloud` script *(proposed)* | Two resources do not justify Terraform and a state bucket |
 | Concurrent `/ask` calls | Capped at 1 *(proposed)* | The VM has 1 GiB of RAM (see "Memory") |
 
@@ -41,8 +48,36 @@ host. Target running cost is about $4 per month.
 - No OAuth and no per-user access control on the MCP server.
 - No change to local use: bare `pf-helper` still serves stdio, and `setup`,
   `register`, `ingest` and a locally run bot behave as they do today.
-- No LiteLLM provider work (PR #8). "Secrets" notes only how its keys would fit.
+- No `/ask` provider work. PR #8 owns that and lands first; this spec relies
+  only on its contract: the provider is chosen by configuration and its
+  credential is read from an environment variable.
 - No high availability, autoscaling or multi-region.
+
+---
+
+## Layering
+
+Three layers. Each may depend on the one above it, never the other way round.
+
+| Layer | Where | Knows about | Who needs it |
+|---|---|---|---|
+| Core package | `pf_helper/` | No cloud at all. Reads settings and credentials from environment variables and `config.toml` | Everyone |
+| Generic container | `Dockerfile`, `.dockerignore` | Docker only | Anyone hosting it in a container, on any host |
+| Google Cloud deployment | `deploy/gcp/` | Google Cloud | The owner; a worked example for others |
+
+Rules:
+
+- Nothing under `pf_helper/`, and nothing in the generic image, imports, calls
+  or names a Google service.
+- A feature the cloud deployment needs but any host could use goes in the core
+  package under a neutral name: HTTP transport with a bearer token, a separate
+  state directory, the `/ask` concurrency cap, and dropping the Discord token
+  from the environment once it has been read.
+- Everything else Google-specific lives in `deploy/gcp/` and is documented
+  there: project setup, VM boot config, the secret fetch and the image the VM
+  runs.
+- `deploy/gcp/` is self-contained, so it can move to its own repository later
+  without touching the package.
 
 ---
 
@@ -109,7 +144,14 @@ One `Dockerfile` with a shared build stage and two final targets.
 - **`mcp` target:** core dependencies only, the index at `/app/data/pf2e.db`,
   a non-root user, `CMD pf-helper serve --transport http`.
 - **`bot` target:** adds the `bot` extra (discord.py and the Agent SDK with its
-  CLI), same index, non-root user, `CMD pf-helper bot`.
+  CLI), same index, non-root user, `CMD pf-helper bot`. The extras are a build
+  argument, because the `/ask` provider decides them: the Claude provider needs
+  the Agent SDK and its 430 MB CLI, while an API-key provider from PR #8 would
+  not, once `service.ask()` stops importing the SDK unconditionally.
+
+Neither target contains anything Google-specific. The image the VM runs is
+built from `deploy/gcp/Dockerfile`: the generic `bot` image plus one startup
+script (see "Fetching secrets on the VM").
 
 Environment contract inside both images:
 
@@ -165,8 +207,9 @@ the metadata key that enables it during Phase 2.
 
 Service account `pf-helper-bot`, with only:
 
-- `secretmanager.secretAccessor` on `discord-bot-token` and
-  `claude-oauth-token` (granted per secret, not project-wide);
+- `secretmanager.secretAccessor` on `discord-bot-token` and the `/ask`
+  provider's secret, today `claude-oauth-token` (granted per secret, not
+  project-wide);
 - `artifactregistry.reader` on the image repository;
 - `logging.logWriter`.
 
@@ -256,6 +299,10 @@ public rules text and some free-tier compute, nothing more.
 Three active versions sit inside Secret Manager's free allowance of six.
 Destroy superseded versions after each rotation.
 
+`claude-oauth-token` is the `/ask` provider's credential under today's choice.
+With another provider it is replaced by that provider's key (for example a
+secret `gemini-api-key` exposed as `GEMINI_API_KEY`); nothing else changes.
+
 ### Rules
 
 - Values are entered by the owner, in the console or with
@@ -271,20 +318,27 @@ Destroy superseded versions after each rotation.
 
 ### Fetching secrets on the VM
 
-New module `pf_helper/gcp_secrets.py`, standard library only. When
-`PF_HELPER_GCP_SECRETS` is set (for example
+The core package only ever reads credentials from environment variables. On the
+VM those variables are filled by `deploy/gcp/entrypoint.py`, a standard-library
+script that `deploy/gcp/Dockerfile` adds on top of the generic `bot` image as
+its entrypoint. It is not part of the `pf_helper` package.
+
+When `PF_HELPER_GCP_SECRETS` is set (for example
 `DISCORD_BOT_TOKEN=discord-bot-token,CLAUDE_CODE_OAUTH_TOKEN=claude-oauth-token`),
-`pf-helper bot` does this before loading its config, for each variable not
-already set:
+the script does this for each variable not already set:
 
 1. gets an access token for the VM's service account from the metadata server;
 2. reads the latest version of the named secret from the Secret Manager API;
-3. places the value in `os.environ`.
+3. places the value in its own environment.
 
-After `BotConfig` has read it, the bot removes `DISCORD_BOT_TOKEN` from
-`os.environ`, so the Claude CLI child process does not inherit it. With the
-variable unset the module does nothing, so local runs are unaffected. Confirm
-both endpoints against current Google docs when implementing.
+It then replaces itself with `pf-helper bot`, which inherits those variables.
+Nothing is written to disk, and the values appear in neither instance metadata
+nor `docker inspect`. Confirm both endpoints against current Google docs when
+implementing.
+
+Separately, and on every host, the bot removes `DISCORD_BOT_TOKEN` from
+`os.environ` once `BotConfig` has read it, so the `/ask` child process does not
+inherit it. That change is in the core package because it helps anywhere.
 
 ### Identities
 
@@ -310,8 +364,10 @@ Known gap: an expired or revoked token currently surfaces as the generic
 `CLINotFoundError` maps to the sign-in hint. Logging the SDK error and telling
 the two apart is a small follow-up.
 
-If PR #8 lands, a LiteLLM provider key is one more secret delivered the same
-way.
+PR #8 lands before the bot is deployed. Whichever provider is chosen then, its
+credential is one secret mapped to one environment variable in
+`PF_HELPER_GCP_SECRETS`. The options are compared in `docs/ask-providers.md`,
+added in PR #8.
 
 ---
 
@@ -319,7 +375,7 @@ way.
 
 ### One-time bootstrap
 
-`deploy/bootstrap.sh`, run once by the owner under their own `gcloud` login.
+`deploy/gcp/bootstrap.sh`, run once by the owner under their own `gcloud` login.
 Idempotent. It enables the APIs, creates the Artifact Registry repository, the
 three identities and their bindings, the three empty secrets, the Workload
 Identity Federation pool, the firewall posture and the VM with its cloud-init.
@@ -328,11 +384,12 @@ It prints the commands for entering the secret values and does not read them.
 ### Deploy workflow
 
 `.github/workflows/deploy.yml`, triggered by a push to `main` after CI passes,
-by a weekly schedule, and manually.
+by a weekly schedule, and manually. Whether it lives in this repository is
+open; see "Risks and open questions".
 
 1. Authenticate through Workload Identity Federation.
-2. Build the `mcp` and `bot` targets. The ingest runs here, so every deploy
-   carries a fresh index.
+2. Build the generic `mcp` and `bot` targets, then `deploy/gcp/Dockerfile` on
+   top of `bot`. The ingest runs here, so every deploy carries a fresh index.
 3. Push both images, tagged with the commit SHA and `live`.
 4. Deploy the Cloud Run service to the new image.
 5. Stop and start the VM so it pulls `bot:live` (about a minute of downtime).
@@ -347,20 +404,36 @@ Project ID, region and identity names are GitHub **variables**, not secrets.
 
 ## Code changes
 
+**Core package** (useful on any host):
+
 | File | Change |
 |---|---|
 | `pf_helper/server.py`, `pf_helper/cli.py` | `serve --transport/--host/--port/--no-auth`; HTTP app with bearer middleware |
 | `pf_helper/config.py`, `pf_helper/answer/config.py`, `pf_helper/answer/service.py` | `PF_HELPER_STATE_DIR` for the cache and query log |
-| `pf_helper/gcp_secrets.py` (new) | Secret fetch described above |
-| `pf_helper/bot/main.py` | Call the secret fetch; drop the Discord token from the environment; `/ask` concurrency cap |
-| `Dockerfile`, `.dockerignore` (new) | Two-target image |
-| `deploy/bootstrap.sh`, `deploy/cloud-init.yaml` (new) | Google Cloud setup and VM boot config |
+| `pf_helper/bot/main.py` | Drop the Discord token from the environment after reading it; `/ask` concurrency cap |
+
+**Generic container:**
+
+| File | Change |
+|---|---|
+| `Dockerfile`, `.dockerignore` (new) | Two-target image; extras as a build argument |
+| `docs/docker.md` (new), `README.md` | Running either image on any host with plain environment variables |
+
+**Google Cloud** (`deploy/gcp/`, plus the deploy workflow):
+
+| File | Change |
+|---|---|
+| `deploy/gcp/entrypoint.py` (new) | Secret fetch described above |
+| `deploy/gcp/Dockerfile` (new) | Generic `bot` image plus the entrypoint |
+| `deploy/gcp/bootstrap.sh`, `deploy/gcp/cloud-init.yaml` (new) | Google Cloud setup and VM boot config |
+| `deploy/gcp/README.md` (new) | Owner runbook: bootstrap, entering secrets, adding the connector, rotation |
 | `.github/workflows/deploy.yml` (new) | Build, push, deploy, weekly refresh |
-| `docs/gcp-deployment.md` (new), `README.md` | Owner runbook: bootstrap, entering secrets, adding the connector, rotation |
 
 Each change ships with unit tests: the bearer middleware (missing, wrong and
 correct token; refusal to start without one), the state-directory default, the
-secret fetch against a faked metadata server and API, and the concurrency cap.
+concurrency cap, and the entrypoint's secret fetch against a faked metadata
+server and API. One test asserts that no module under `pf_helper/` mentions a
+Google endpoint, so the layering cannot erode unnoticed.
 
 ---
 
@@ -385,13 +458,17 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 
 | Phase | Work | Done when |
 |---|---|---|
-| 0 | Merge PR #49 | `/ask` cannot read host files on `main` |
-| 1 | Image, state directory, secret fetch, concurrency cap | The `bot` container runs locally against a test Discord app with secrets passed as plain environment variables |
-| 2 | Bootstrap script, VM, secrets entered | The bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
-| 3 | HTTP mode, Cloud Run service | `tools/list` and a `search` call succeed from Claude Code and from a Claude Desktop connector; a request without the token gets `401` |
-| 4 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index |
+| 0 | Merge PR #49 | Done 2026-12-06: `/ask` cannot read host files on `main` |
+| 1 | PR #8: pluggable `/ask` provider, run live against one non-Claude model | Merged; the bot's provider is a configuration choice |
+| 2 | Core hosting features: HTTP mode with bearer token, state directory, concurrency cap, Discord token dropped from the environment | Each works on a PC with no cloud involved |
+| 3 | Generic image | The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
+| 4 | MCP server on Cloud Run | `tools/list` and a `search` call succeed from Claude Code and from a Claude Desktop connector; a request without the token gets `401` |
+| 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | The bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
+| 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index |
 
-Phases 2 and 3 are independent after Phase 1 and can go in either order.
+Phase 4 needs only the MCP parts of Phases 2 and 3 and nothing from Phase 1,
+because the MCP server makes no LLM calls; it can go first. Phase 5 needs
+Phases 1 to 3.
 
 ---
 
@@ -409,6 +486,14 @@ Phases 2 and 3 are independent after Phase 1 and can go in either order.
 - **Free-tier terms and prices can change.** The figures above are dated.
 - **Build depends on AON and GitHub being up.** A failed build keeps the old
   images; it does not take anything down.
+- **Where the deploy workflow lives.** In this public repository its run logs
+  are public and show the project ID and the service URL. The alternative is a
+  small private repository holding only the workflow and the `deploy/gcp/`
+  settings, building from a pinned commit of this one. Decide when Phase 6
+  starts.
+- **The bot's figures assume the Claude provider.** Image size, memory and the
+  concurrency cap were measured with it. Re-measure if PR #8 changes the
+  provider the cloud bot uses.
 - **ORC attribution** for hosted rules text is tracked on the roadmap and
   matters more once the MCP server is public-facing.
 
