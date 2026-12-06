@@ -228,6 +228,26 @@ What the change cost:
 3. **For no per-token bill without a Claude plan,** use a Gemini API
    free-tier key, or Ollama on a capable machine.
 
+## Switching provider
+
+Change `provider` and `model`, and restart the bot. Nothing else moves with it:
+
+- **Cached answers stay.** The cache is keyed by question and index version, not
+  by provider, so answers already cached keep being served until they age out or
+  the index is rebuilt. This is deliberate: an answer is about the rules, not
+  about who wrote it.
+- **Answers say which engine replied,** as `agent:<provider>` or `rag:<provider>`
+  in the Discord footer and the query log, so a fallback is visible.
+- **The index and the MCP server are unaffected.** Neither involves the LLM.
+
+## Verified live
+
+On 6 December 2026, `provider = "gemini"` with `model = "gemini-4-hydrogen"` on a
+free-tier key answered real questions through both engines, with tool calls and
+AON citations (`tests/test_openai_live.py`, plus two questions through `ask()`).
+One request hit the free tier's rate limit and fell back to the single-shot
+engine, as intended.
+
 ## How this was checked
 
 - **Read directly, 6 December 2026:** clones of `google-gemini/gemini-cli`,

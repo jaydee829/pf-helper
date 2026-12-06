@@ -2,6 +2,10 @@
 
 Keyed by the normalized question, stamped with an index-version token so a
 re-ingest busts stale rulings, with a TTL and a size cap. Not semantic.
+
+The provider and model are deliberately not part of the key: a cached answer is
+about the rules, not about who wrote it, so changing the /ask provider keeps
+serving the answers already cached until they age out. Owner's decision.
 """
 
 from __future__ import annotations
