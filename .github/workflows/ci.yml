@@ -16,6 +16,7 @@ jobs:
   lint:
     name: ruff
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -27,8 +28,18 @@ jobs:
         run: uv run --no-sync ruff format --check .
 
   test:
-    name: pytest
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pytest
+            os: ubuntu-latest
+          # The server and bot are mostly run on Windows.
+          - name: pytest (Windows)
+            os: windows-latest
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
