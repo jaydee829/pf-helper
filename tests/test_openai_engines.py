@@ -121,7 +121,7 @@ async def test_rag_returns_text_and_sources(provider):
     ans = await OpenAiRagAnswerer(FakeRetriever(), _cfg(provider)).answer("what does heal do?")
     assert ans.text == "Heal restores HP."
     assert ans.sources == [("Heal", "https://x/Heal")]
-    assert ans.engine == "openai-compatible:test-model"
+    assert ans.engine == "rag:openai-compatible"
     (request,) = provider.requests
     assert request["path"] == "/v1/chat/completions"
     assert request["body"]["model"] == "test-model"
@@ -143,7 +143,7 @@ async def test_agent_runs_tool_loop(provider):
     ans = await OpenAiAgentAnswerer(FakeRetriever(), _cfg(provider)).answer("what does heal do?")
     assert ans.text == "Heal restores HP."
     assert ("Heal", "https://x/Heal") in ans.sources
-    assert ans.engine == "openai-compatible:test-model"
+    assert ans.engine == "agent:openai-compatible"
 
     first, second = (r["body"] for r in provider.requests)
     assert [t["function"]["name"] for t in first["tools"]] == ["search", "get_entry"]

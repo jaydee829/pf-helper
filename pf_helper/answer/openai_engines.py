@@ -165,7 +165,9 @@ class OpenAiRagAnswerer(Answerer):
         self._retriever, self._cfg, self._limit = retriever, cfg, limit
 
     async def answer(self, question: str) -> Answer:
-        engine = f"{self._cfg.provider}:{self._cfg.model}"
+        # "rag"/"agent" as the Claude engines use, plus the provider: the bot's footer and
+        # the query log then say which engine answered, and a silent fallback is visible.
+        engine = f"rag:{self._cfg.provider}"
         async with _Chat(self._cfg) as chat:
             hits = self._retriever.search(question, category=None, limit=self._limit)
             details = [self._retriever.get(h.name, h.category) for h in hits]
@@ -203,7 +205,7 @@ class OpenAiAgentAnswerer(Answerer):
         return None
 
     async def answer(self, question: str) -> Answer:
-        engine = f"{self._cfg.provider}:{self._cfg.model}"
+        engine = f"agent:{self._cfg.provider}"
         sources: dict[str, str] = {}
         messages: list = [
             {"role": "system", "content": _SYS_AGENT},
