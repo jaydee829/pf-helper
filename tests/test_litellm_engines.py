@@ -53,6 +53,15 @@ def _install_fake_litellm(monkeypatch, completion):
     exc_mod.APIError = type("APIError", (_Exc,), {})
     exc_mod.APIConnectionError = type("APIConnectionError", (_Exc,), {})
     exc_mod.Timeout = type("Timeout", (_Exc,), {})
+    # As in the real library, these are not subclasses of APIError.
+    exc_mod.PermissionDeniedError = type("PermissionDeniedError", (_Exc,), {})
+    exc_mod.NotFoundError = type("NotFoundError", (_Exc,), {})
+    exc_mod.BadRequestError = type("BadRequestError", (_Exc,), {})
+    exc_mod.UnprocessableEntityError = type("UnprocessableEntityError", (_Exc,), {})
+    exc_mod.ContextWindowExceededError = type(
+        "ContextWindowExceededError", (exc_mod.BadRequestError,), {}
+    )
+    exc_mod.ServiceUnavailableError = type("ServiceUnavailableError", (_Exc,), {})
     mod.exceptions = exc_mod
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setitem(sys.modules, "litellm.exceptions", exc_mod)
@@ -202,3 +211,44 @@ async def test_agent_tolerates_malformed_tool_args(monkeypatch):
     _install_fake_litellm(monkeypatch, lambda model, messages, **kw: seq.pop(0))
     ans = await LiteLlmAgentAnswerer(FakeRetriever([hit], {}), _cfg()).answer("x")
     assert ans.text == "Recovered answer."  # bad JSON -> args={} -> no crash
+
+
+async def _rag_error(monkeypatch, exc_name):
+    """Run the RAG engine with a provider call that raises the named LiteLLM error."""
+    from pf_helper.answer.litellm_engines import LiteLlmRagAnswerer
+
+    hit = SearchHit(id="s:h", name="H", category="spell", excerpt="e", source_url="u")
+    detail = EntryDetail(id="s:h", name="H", category="spell", text="t", source_url="u")
+    mod = _install_fake_litellm(monkeypatch, None)
+
+    def boom(*args, **kwargs):
+        raise getattr(mod.exceptions, exc_name)("provider said no")
+
+    mod.completion = boom
+    await LiteLlmRagAnswerer(FakeRetriever([hit], {"H": detail}), _cfg()).answer("q")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc_name", ["NotFoundError", "BadRequestError", "UnprocessableEntityError"]
+)
+async def test_rejected_request_names_the_model_setting(monkeypatch, exc_name):
+    # A mistyped model name is the likeliest setup mistake; it must not surface as a crash.
+    with pytest.raises(AnswerError) as ei:
+        await _rag_error(monkeypatch, exc_name)
+    assert ei.value.reason == "error" and "model" in str(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_permission_denied_maps_to_auth(monkeypatch):
+    with pytest.raises(AnswerError) as ei:
+        await _rag_error(monkeypatch, "PermissionDeniedError")
+    assert ei.value.reason == "auth"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc_name", ["ContextWindowExceededError", "ServiceUnavailableError"])
+async def test_other_provider_errors_fall_back(monkeypatch, exc_name):
+    # Too-long context and 5xx errors are not APIError subclasses; they must still fall back.
+    with pytest.raises(EngineUnavailable):
+        await _rag_error(monkeypatch, exc_name)

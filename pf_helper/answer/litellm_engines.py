@@ -7,6 +7,7 @@ extra installed. Provider API keys come from the provider's standard env vars.
 from __future__ import annotations
 
 import json
+import logging
 
 from pf_helper.answer.base import (
     Answer,
@@ -17,6 +18,8 @@ from pf_helper.answer.base import (
 from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.tools import get_entry_payload, search_payload
 from pf_helper.retrieval.base import Retriever
+
+_log = logging.getLogger(__name__)
 
 _ENTRY_TEXT_CAP = 1500
 _MAX_TURNS = 6
@@ -84,18 +87,31 @@ async def _call(litellm, lite_exc, **kwargs):
     """One async completion call with provider-error translation.
 
     Uses `acompletion` so the LLM round-trip never blocks the bot's event loop.
+
+    LiteLLM's error classes are siblings, not one tree: NotFoundError, BadRequestError and
+    the 5xx errors are not subclasses of its APIError. So only the cases that need their
+    own message are named, and everything else falls back to the next engine.
     """
     try:
         return await litellm.acompletion(**kwargs)
-    except lite_exc.AuthenticationError as exc:
+    except (lite_exc.AuthenticationError, lite_exc.PermissionDeniedError) as exc:
         raise AnswerError("auth", "Set your /ask provider's API key env var.") from exc
-    except (
-        lite_exc.RateLimitError,
-        lite_exc.APIError,
-        lite_exc.APIConnectionError,
-        lite_exc.Timeout,
-    ) as exc:
+    except lite_exc.ContextWindowExceededError as exc:
+        # A BadRequestError subclass, so it must come first. The fallback engine sends less.
         raise EngineUnavailable(str(exc)) from exc
+    except (
+        lite_exc.NotFoundError,
+        lite_exc.BadRequestError,
+        lite_exc.UnprocessableEntityError,
+    ) as exc:
+        _log.warning("/ask provider rejected the request: %s", exc)
+        raise AnswerError(
+            "error",
+            "The /ask provider rejected the request. Check the model name "
+            "(PF_HELPER_ASK_LITELLM_MODEL or [ask.litellm] model).",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - rate limits, outages, timeouts: try the next engine
+        raise EngineUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
 
 class LiteLlmRagAnswerer(Answerer):
