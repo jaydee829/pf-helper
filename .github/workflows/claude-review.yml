@@ -85,8 +85,9 @@ jobs:
             `confirmed: true`) for issues tied to specific lines.
 
             Finish by returning `summary`: a short review summary in GitHub
-            Markdown. The workflow posts it to the pull request as a comment,
-            so do not post it yourself. Say plainly if you found no issues. If
+            Markdown. The workflow posts it to the pull request as a comment
+            under its own heading, so do not post it yourself and do not start
+            it with a heading. Say plainly if you found no issues. If
             you could not read the diff, or a tool failed, say that instead of
             guessing.
           claude_args: |
