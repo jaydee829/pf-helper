@@ -22,6 +22,7 @@ retrieval — Claude reasons; this server searches.
 
 Manual MCP config (other clients): `pf-helper print-config`.
 Rebuild the index later: `pf-helper ingest --refresh` (quit Claude Desktop and stop the bot first — they hold the index DB open).
+The existing index stays in place if the rebuild fails.
 
 ## Register with Claude Desktop
 `pf-helper setup` handles this automatically. For manual setup, run:

@@ -12,6 +12,8 @@ import sys
 import urllib.request
 from collections import Counter
 from collections.abc import Iterable
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from pf_helper.config import Config
 from pf_helper.ingest.aon_links import AON_LINK_CATEGORIES, build_link_index
@@ -20,21 +22,29 @@ from pf_helper.store import db
 
 
 def build_index(cfg: Config, sources: Iterable[Source]) -> dict[str, int]:
-    """Ingest every source into a fresh DB. Returns per-category counts."""
-    if cfg.db_path.exists():
-        cfg.db_path.unlink()
-    conn = db.connect(cfg.db_path)
-    try:
-        db.create_schema(conn)
-        counts: Counter[str] = Counter()
-        batch = []
-        for source in sources:
-            for entry in source.iter_entries():
-                batch.append(entry)
-                counts[entry.category] += 1
-        db.insert_entries(conn, batch)
-    finally:
-        conn.close()
+    """Build a fresh DB, then replace the live index. Returns per-category counts."""
+    target = cfg.db_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    # Keep staging on the same filesystem for an atomic replace, and give
+    # each build its own directory for the temporary DB and SQLite sidecars.
+    with TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as staging:
+        staged_db = Path(staging) / target.name
+        conn = db.connect(staged_db)
+        try:
+            db.create_schema(conn)
+            counts: Counter[str] = Counter()
+            batch = []
+            for source in sources:
+                for entry in source.iter_entries():
+                    batch.append(entry)
+                    counts[entry.category] += 1
+            db.insert_entries(conn, batch)
+        finally:
+            conn.close()
+
+        staged_db.replace(target)
+
     return dict(counts)
 
 
