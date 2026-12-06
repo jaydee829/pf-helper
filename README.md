@@ -136,6 +136,9 @@ Provider API keys come from that provider's standard env var
 (`OPENAI_API_KEY`, `GEMINI_API_KEY`, ...) — PF_Helper never stores them. Local
 models (Ollama) need no key.
 
+[docs/ask-providers.md](docs/ask-providers.md) compares the options: Claude,
+ChatGPT and Gemini subscriptions, API keys, and local models.
+
 ### Prerequisites
 - Build the index: `pf-helper ingest` (or let `pf-helper setup` do it).
 - For `/ask`, authenticate Claude (uses your subscription, not an API key):
