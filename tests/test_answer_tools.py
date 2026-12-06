@@ -14,8 +14,9 @@ class FakeRetriever:
 
 
 def test_search_payload_collects_sources():
-    hit = SearchHit(id="spell:heal", name="Heal", category="spell", excerpt="h",
-                    source_url="https://x/Heal")
+    hit = SearchHit(
+        id="spell:heal", name="Heal", category="spell", excerpt="h", source_url="https://x/Heal"
+    )
     sources = {}
     out = search_payload(FakeRetriever([hit], {}), sources, "heal", "")
     assert out == [
@@ -25,8 +26,13 @@ def test_search_payload_collects_sources():
 
 
 def test_get_entry_payload_and_miss():
-    d = EntryDetail(id="spell:heal", name="Heal", category="spell", text="Heal a creature.",
-                    source_url="https://x/Heal")
+    d = EntryDetail(
+        id="spell:heal",
+        name="Heal",
+        category="spell",
+        text="Heal a creature.",
+        source_url="https://x/Heal",
+    )
     sources = {}
     r = FakeRetriever([], {"Heal": d})
     assert get_entry_payload(r, sources, "Heal", "spell")["text"] == "Heal a creature."

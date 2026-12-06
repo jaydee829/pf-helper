@@ -190,7 +190,8 @@ def test_answer_config_provider_env_wins(monkeypatch):
     monkeypatch.setenv("PF_HELPER_ASK_PROVIDER", "LiteLLM")
     monkeypatch.setenv("PF_HELPER_ASK_LITELLM_MODEL", "openai/gpt-4o")
     monkeypatch.setattr(
-        cfgmod.userconfig, "load_file_config",
+        cfgmod.userconfig,
+        "load_file_config",
         lambda: {"ask": {"provider": "claude-sdk", "litellm": {"model": "x"}}},
     )
     cfg = cfgmod.AnswerConfig.from_env()
@@ -203,8 +204,14 @@ def test_answer_config_provider_from_file(monkeypatch):
     monkeypatch.delenv("PF_HELPER_ASK_LITELLM_MODEL", raising=False)
     monkeypatch.delenv("PF_HELPER_ASK_LITELLM_API_BASE", raising=False)
     monkeypatch.setattr(
-        cfgmod.userconfig, "load_file_config",
-        lambda: {"ask": {"provider": "litellm", "litellm": {"model": "ollama/llama3.1", "api_base": "http://x/v1"}}},
+        cfgmod.userconfig,
+        "load_file_config",
+        lambda: {
+            "ask": {
+                "provider": "litellm",
+                "litellm": {"model": "ollama/llama3.1", "api_base": "http://x/v1"},
+            }
+        },
     )
     cfg = cfgmod.AnswerConfig.from_env()
     assert cfg.provider == "litellm"

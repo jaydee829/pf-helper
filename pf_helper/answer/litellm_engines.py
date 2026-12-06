@@ -170,8 +170,12 @@ class LiteLlmAgentAnswerer(Answerer):
                     args = {}
                 payload = self._run_tool(tc.function.name, args, sources)
                 messages.append(
-                    {"role": "tool", "tool_call_id": tc.id, "name": tc.function.name,
-                     "content": json.dumps(payload)}
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": tc.function.name,
+                        "content": json.dumps(payload),
+                    }
                 )
         if not text:
             # Exhausted max_turns still calling tools, or an empty final answer —

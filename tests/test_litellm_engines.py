@@ -29,7 +29,9 @@ def _msg(content=None, tool_calls=None):
 
 
 def _tool_call(cid, name, args_json):
-    return types.SimpleNamespace(id=cid, function=types.SimpleNamespace(name=name, arguments=args_json))  # noqa: E501
+    return types.SimpleNamespace(
+        id=cid, function=types.SimpleNamespace(name=name, arguments=args_json)
+    )  # noqa: E501
 
 
 def _install_fake_litellm(monkeypatch, completion):
@@ -61,10 +63,20 @@ def _install_fake_litellm(monkeypatch, completion):
 async def test_rag_returns_text_and_sources(monkeypatch):
     from pf_helper.answer.litellm_engines import LiteLlmRagAnswerer
 
-    hit = SearchHit(id="c:frightened", name="Frightened", category="condition", excerpt="...",
-                    source_url="https://x/Frightened")
-    detail = EntryDetail(id="c:frightened", name="Frightened", category="condition",
-                         text="status penalty", source_url=hit.source_url)
+    hit = SearchHit(
+        id="c:frightened",
+        name="Frightened",
+        category="condition",
+        excerpt="...",
+        source_url="https://x/Frightened",
+    )
+    detail = EntryDetail(
+        id="c:frightened",
+        name="Frightened",
+        category="condition",
+        text="status penalty",
+        source_url=hit.source_url,
+    )
     calls = {}
 
     def fake_completion(model, messages, **kw):
@@ -83,8 +95,9 @@ async def test_rag_returns_text_and_sources(monkeypatch):
 async def test_agent_runs_tool_loop(monkeypatch):
     from pf_helper.answer.litellm_engines import LiteLlmAgentAnswerer
 
-    hit = SearchHit(id="s:heal", name="Heal", category="spell", excerpt="h",
-                    source_url="https://x/Heal")
+    hit = SearchHit(
+        id="s:heal", name="Heal", category="spell", excerpt="h", source_url="https://x/Heal"
+    )
     r = FakeRetriever([hit], {})
     seq = [
         _msg(tool_calls=[_tool_call("c1", "search", '{"query": "heal"}')]),
@@ -112,9 +125,13 @@ async def test_auth_error_maps_to_answererror(monkeypatch):
 
     mod.completion = boom
     with pytest.raises(AnswerError) as ei:
-        await LiteLlmRagAnswerer(FakeRetriever([SearchHit(id="s:h", name="H", category="spell",
-            excerpt="e", source_url="u")], {"H": EntryDetail(id="s:h", name="H", category="spell",
-            text="t", source_url="u")}), _cfg()).answer("x")
+        await LiteLlmRagAnswerer(
+            FakeRetriever(
+                [SearchHit(id="s:h", name="H", category="spell", excerpt="e", source_url="u")],
+                {"H": EntryDetail(id="s:h", name="H", category="spell", text="t", source_url="u")},
+            ),
+            _cfg(),
+        ).answer("x")
     assert ei.value.reason == "auth"
 
 
@@ -129,9 +146,13 @@ async def test_ratelimit_maps_to_engine_unavailable(monkeypatch):
 
     mod.completion = boom
     with pytest.raises(EngineUnavailable):
-        await LiteLlmRagAnswerer(FakeRetriever([SearchHit(id="s:h", name="H", category="spell",
-            excerpt="e", source_url="u")], {"H": EntryDetail(id="s:h", name="H", category="spell",
-            text="t", source_url="u")}), _cfg()).answer("x")
+        await LiteLlmRagAnswerer(
+            FakeRetriever(
+                [SearchHit(id="s:h", name="H", category="spell", excerpt="e", source_url="u")],
+                {"H": EntryDetail(id="s:h", name="H", category="spell", text="t", source_url="u")},
+            ),
+            _cfg(),
+        ).answer("x")
 
 
 @pytest.mark.asyncio
