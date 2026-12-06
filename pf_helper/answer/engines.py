@@ -36,6 +36,21 @@ _SYS_AGENT = (
 )
 
 
+def _locked_down_options(**kwargs) -> ClaudeAgentOptions:
+    """Options for answering untrusted Discord text: the agent gets nothing from the host.
+
+    Left at the SDK defaults, the CLI's built-in tools stay available, so a question
+    could ask the agent to read local files (such as the config holding the bot token).
+    """
+    return ClaudeAgentOptions(
+        tools=[],  # no built-ins (Read, Bash, WebFetch, ...); MCP tools are unaffected
+        setting_sources=[],  # ignore the host's settings, CLAUDE.md, skills and hooks
+        strict_mcp_config=True,  # only the MCP servers passed here; no user or claude.ai ones
+        env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},  # keep the host's memory out of the prompt
+        **kwargs,
+    )
+
+
 async def _collect_text(prompt: str, options: ClaudeAgentOptions) -> str:
     parts: list[str] = []
     async for message in query(prompt=prompt, options=options):
@@ -64,7 +79,8 @@ class ContextRagAnswerer(Answerer):
             for d in details
         )
         prompt = f"Entries:\n{context}\n\nQuestion: {question}"
-        text = await _collect_text(prompt, ClaudeAgentOptions(system_prompt=_SYS_RAG, max_turns=1))
+        options = _locked_down_options(system_prompt=_SYS_RAG, max_turns=1)
+        text = await _collect_text(prompt, options)
         sources = [(d.name, d.source_url) for d in details]
         return Answer(text=text, sources=sources, engine="rag")
 
@@ -129,7 +145,7 @@ class AgentMcpAnswerer(Answerer):
             {"name": str, "category": str},
         )(do_get)
         server = create_sdk_mcp_server(name="pf2e", tools=[search_tool, get_tool])
-        options = ClaudeAgentOptions(
+        options = _locked_down_options(
             system_prompt=_SYS_AGENT,
             max_turns=self._max_turns,
             mcp_servers={"pf2e": server},
