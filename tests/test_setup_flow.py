@@ -85,40 +85,53 @@ def test_setup_claude_code_failure_is_graceful(tmp_path, monkeypatch, capsys):
     assert "Failed to register with Claude Code" in out and "claude mcp add" in out
 
 
-def test_setup_configures_litellm_provider(tmp_path, monkeypatch):
+def _run_provider_setup(tmp_path, monkeypatch, answers):
+    """Run setup answering no to everything but the /ask provider; return what was saved."""
     cfg = Config(data_dir=tmp_path)
     cfg.db_path.write_text("db")  # skip build prompt
     monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls: cfg))
     written = []
     monkeypatch.setattr(sf.userconfig, "write_file_config", lambda updates: written.append(updates))
     monkeypatch.setattr(sf, "server_command", lambda: ["pf", "serve"])
-    # bot? n | provider? y | provider=litellm | model | api_base "" | desktop? n | cc? n
-    sf.run_setup(
-        input_fn=_fake_inputs(["n", "y", "litellm", "ollama/llama3.1", "", "n", "n"]),
-        getpass_fn=lambda prompt="": "",
+    # bot? n | provider? y | <answers> | desktop? n | cc? n
+    sf.run_setup(input_fn=_fake_inputs(["n", "y", *answers, "n", "n"]))
+    (saved,) = written
+    return saved["ask"]
+
+
+def test_setup_configures_named_provider(tmp_path, monkeypatch, capsys):
+    ask = _run_provider_setup(tmp_path, monkeypatch, ["Gemini", "some-model"])
+    assert ask == {
+        "provider": "gemini",
+        "model": "some-model",
+        "base_url": None,
+        "api_key_env": None,
+    }
+    out = capsys.readouterr().out
+    assert "--extra bot --extra openai" in out and "GEMINI_API_KEY" in out
+
+
+def test_setup_configures_openai_compatible_server(tmp_path, monkeypatch):
+    # provider | model | base URL | key variable
+    ask = _run_provider_setup(
+        tmp_path, monkeypatch, ["openai-compatible", "m", "http://localhost:1234/v1", "MY_KEY"]
     )
-    assert {"ask": {"provider": "litellm", "litellm": {"model": "ollama/llama3.1"}}} in written
+    assert ask == {
+        "provider": "openai-compatible",
+        "model": "m",
+        "base_url": "http://localhost:1234/v1",
+        "api_key_env": "MY_KEY",
+    }
 
 
-def test_setup_provider_claude_sdk_writes_provider_only(tmp_path, monkeypatch):
-    cfg = Config(data_dir=tmp_path)
-    cfg.db_path.write_text("db")
-    monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls: cfg))
-    written = []
-    monkeypatch.setattr(sf.userconfig, "write_file_config", lambda updates: written.append(updates))
-    monkeypatch.setattr(sf, "server_command", lambda: ["pf", "serve"])
-    # bot? n | provider? y | provider="" (default claude-sdk) | desktop? n | cc? n
-    sf.run_setup(input_fn=_fake_inputs(["n", "y", "", "n", "n"]))
-    assert {"ask": {"provider": "claude-sdk"}} in written
+def test_setup_provider_default_clears_earlier_settings(tmp_path, monkeypatch):
+    # Enter picks claude-sdk. The other keys are written as None so that a model or
+    # base URL saved for an earlier provider is dropped from the file.
+    ask = _run_provider_setup(tmp_path, monkeypatch, [""])
+    assert ask == {"provider": "claude-sdk", "model": None, "base_url": None, "api_key_env": None}
 
 
-def test_setup_reprompts_on_empty_litellm_model(tmp_path, monkeypatch):
-    cfg = Config(data_dir=tmp_path)
-    cfg.db_path.write_text("db")
-    monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls: cfg))
-    written = []
-    monkeypatch.setattr(sf.userconfig, "write_file_config", lambda updates: written.append(updates))
-    monkeypatch.setattr(sf, "server_command", lambda: ["pf", "serve"])
-    # the empty model answer ("") triggers a reprompt, then "openai/x" is accepted
-    sf.run_setup(input_fn=_fake_inputs(["n", "y", "litellm", "", "openai/x", "", "n", "n"]))
-    assert {"ask": {"provider": "litellm", "litellm": {"model": "openai/x"}}} in written
+def test_setup_reprompts_on_unknown_provider_and_empty_model(tmp_path, monkeypatch):
+    # "litellm" is no longer a provider; the empty model answer is asked again too.
+    ask = _run_provider_setup(tmp_path, monkeypatch, ["litellm", "ollama", "", "llama3.1"])
+    assert (ask["provider"], ask["model"]) == ("ollama", "llama3.1")

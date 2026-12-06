@@ -16,10 +16,12 @@ _log = logging.getLogger(__name__)
 
 def _build_engines(cfg: AnswerConfig, retriever) -> tuple[Answerer, Answerer]:
     """Return (primary, fallback) answerers for the configured provider."""
-    if cfg.provider == "litellm":
-        from pf_helper.answer.litellm_engines import LiteLlmAgentAnswerer, LiteLlmRagAnswerer
+    if cfg.provider != "claude-sdk":
+        # Every other provider is an OpenAI-compatible endpoint; an unknown name is
+        # reported by the engine when it answers.
+        from pf_helper.answer.openai_engines import OpenAiAgentAnswerer, OpenAiRagAnswerer
 
-        return LiteLlmAgentAnswerer(retriever, cfg), LiteLlmRagAnswerer(retriever, cfg)
+        return OpenAiAgentAnswerer(retriever, cfg), OpenAiRagAnswerer(retriever, cfg)
     try:
         from pf_helper.answer.engines import AgentMcpAnswerer, ContextRagAnswerer
     except ImportError as exc:
@@ -130,7 +132,7 @@ async def ask(
                 "`/ask` needs Claude sign-in: run `claude setup-token` and set "
                 "`CLAUDE_CODE_OAUTH_TOKEN` (or `claude login`).",
             ) from exc
-        except AnswerError as exc:  # e.g. litellm auth / missing-extra — surface as-is
+        except AnswerError as exc:  # e.g. a missing API key or extra: surface as-is
             _log_query(f"error:{exc.reason}")
             raise
         except (sdk_error, EngineUnavailable) as exc:

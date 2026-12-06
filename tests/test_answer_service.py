@@ -180,45 +180,56 @@ async def test_engine_fallback_logs_once_not_per_engine():
     assert len(recs) == 1 and recs[0]["served_by"] == "rag"
 
 
-def test_answer_config_provider_default(monkeypatch):
-    monkeypatch.delenv("PF_HELPER_ASK_PROVIDER", raising=False)
+_ASK_ENV = (
+    "PF_HELPER_ASK_PROVIDER",
+    "PF_HELPER_ASK_MODEL",
+    "PF_HELPER_ASK_BASE_URL",
+    "PF_HELPER_ASK_API_KEY_ENV",
+)
+
+
+@pytest.fixture
+def no_ask_env(monkeypatch):
+    for var in _ASK_ENV:
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_answer_config_provider_default(monkeypatch, no_ask_env):
     monkeypatch.setattr(cfgmod.userconfig, "load_file_config", dict)
     cfg = cfgmod.AnswerConfig.from_env()
     assert cfg.provider == "claude-sdk"
-    assert cfg.litellm_model == "" and cfg.litellm_api_base is None
+    assert cfg.model == "" and cfg.base_url is None and cfg.api_key_env is None
 
 
-def test_answer_config_provider_env_wins(monkeypatch):
-    monkeypatch.setenv("PF_HELPER_ASK_PROVIDER", "LiteLLM")
-    monkeypatch.setenv("PF_HELPER_ASK_LITELLM_MODEL", "openai/gpt-4o")
+def test_answer_config_provider_env_wins(monkeypatch, no_ask_env):
+    monkeypatch.setenv("PF_HELPER_ASK_PROVIDER", "Gemini")
+    monkeypatch.setenv("PF_HELPER_ASK_MODEL", "from-env")
     monkeypatch.setattr(
         cfgmod.userconfig,
         "load_file_config",
-        lambda: {"ask": {"provider": "claude-sdk", "litellm": {"model": "x"}}},
+        lambda: {"ask": {"provider": "claude-sdk", "model": "from-file"}},
     )
     cfg = cfgmod.AnswerConfig.from_env()
-    assert cfg.provider == "litellm"  # lower-cased, env wins
-    assert cfg.litellm_model == "openai/gpt-4o"
+    assert cfg.provider == "gemini"  # lower-cased, env wins
+    assert cfg.model == "from-env"
 
 
-def test_answer_config_provider_from_file(monkeypatch):
-    monkeypatch.delenv("PF_HELPER_ASK_PROVIDER", raising=False)
-    monkeypatch.delenv("PF_HELPER_ASK_LITELLM_MODEL", raising=False)
-    monkeypatch.delenv("PF_HELPER_ASK_LITELLM_API_BASE", raising=False)
+def test_answer_config_provider_from_file(monkeypatch, no_ask_env):
     monkeypatch.setattr(
         cfgmod.userconfig,
         "load_file_config",
         lambda: {
             "ask": {
-                "provider": "litellm",
-                "litellm": {"model": "ollama/llama3.1", "api_base": "http://x/v1"},
+                "provider": "openai-compatible",
+                "model": "llama3.1",
+                "base_url": "http://x/v1",
+                "api_key_env": "X_KEY",
             }
         },
     )
     cfg = cfgmod.AnswerConfig.from_env()
-    assert cfg.provider == "litellm"
-    assert cfg.litellm_model == "ollama/llama3.1"
-    assert cfg.litellm_api_base == "http://x/v1"
+    assert cfg.provider == "openai-compatible"
+    assert (cfg.model, cfg.base_url, cfg.api_key_env) == ("llama3.1", "http://x/v1", "X_KEY")
 
 
 def test_build_engines_claude_sdk():
@@ -229,14 +240,24 @@ def test_build_engines_claude_sdk():
     assert isinstance(a, AgentMcpAnswerer) and isinstance(b, ContextRagAnswerer)
 
 
-def test_build_engines_litellm():
+@pytest.mark.parametrize("provider", ["openai", "gemini", "ollama", "openai-compatible"])
+def test_build_engines_openai_compatible(provider):
     from pf_helper.answer import service
-    from pf_helper.answer.litellm_engines import LiteLlmAgentAnswerer, LiteLlmRagAnswerer
+    from pf_helper.answer.openai_engines import OpenAiAgentAnswerer, OpenAiRagAnswerer
 
-    a, b = service._build_engines(
-        AnswerConfig(provider="litellm", litellm_model="openai/x"), retriever=object()
-    )
-    assert isinstance(a, LiteLlmAgentAnswerer) and isinstance(b, LiteLlmRagAnswerer)
+    a, b = service._build_engines(AnswerConfig(provider=provider, model="m"), retriever=object())
+    assert isinstance(a, OpenAiAgentAnswerer) and isinstance(b, OpenAiRagAnswerer)
+
+
+@pytest.mark.asyncio
+async def test_unknown_provider_is_reported_not_sent_to_claude(tmp_path):
+    # A typo must not quietly answer with the default provider.
+    from pf_helper.config import Config
+
+    cfg = AnswerConfig(provider="gemni", model="m", core=Config(data_dir=tmp_path))
+    with pytest.raises(AnswerError, match="Unknown /ask provider") as exc:
+        await ask("q", cfg, retriever=object(), cache=FakeCache())
+    assert exc.value.reason == "error"
 
 
 @pytest.mark.asyncio
@@ -244,19 +265,19 @@ async def test_engine_unavailable_triggers_fallback():
     from pf_helper.answer.base import EngineUnavailable
 
     a = FakeEngine(exc=EngineUnavailable("rate limited"))
-    b = FakeEngine(Answer("B-ans", [("n", "u")], "litellm:x"))
+    b = FakeEngine(Answer("B-ans", [("n", "u")], "ollama:x"))
     out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
     assert out.text == "B-ans" and a.calls == 1 and b.calls == 1
 
 
 @pytest.mark.asyncio
 async def test_ask_does_not_need_the_claude_sdk(monkeypatch):
-    # provider=litellm must work in an environment without claude_agent_sdk.
+    # Any other provider must work in an environment without claude_agent_sdk.
     from pf_helper.answer.base import EngineUnavailable
 
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)  # makes the import fail
     a = FakeEngine(exc=EngineUnavailable("rate limited"))
-    b = FakeEngine(Answer("B-ans", [("n", "u")], "litellm:x"))
+    b = FakeEngine(Answer("B-ans", [("n", "u")], "ollama:x"))
     out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
     assert out.text == "B-ans" and a.calls == 1 and b.calls == 1
 
@@ -271,29 +292,22 @@ def test_build_engines_claude_sdk_missing_names_the_extra(monkeypatch):
     assert exc.value.reason == "error"
 
 
-def test_setup_written_litellm_config_loads(tmp_path, monkeypatch):
+def test_setup_written_config_loads(tmp_path, monkeypatch, no_ask_env):
     # What `pf-helper setup` writes must load back through the real reader and writer.
     path = tmp_path / "config.toml"
     cfgmod.userconfig.write_file_config(
-        {"ask": {"provider": "litellm", "litellm": {"model": "ollama/llama3.1"}}}, path=path
+        {"ask": {"provider": "ollama", "model": "llama3.1", "base_url": None}}, path=path
     )
-    for var in ("PF_HELPER_ASK_PROVIDER", "PF_HELPER_ASK_LITELLM_MODEL"):
-        monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(
         cfgmod.userconfig,
         "load_file_config",
         lambda: cfgmod.userconfig.tomllib.loads(path.read_text()),
     )
     cfg = AnswerConfig.from_env()
-    assert cfg.provider == "litellm" and cfg.litellm_model == "ollama/llama3.1"
+    assert (cfg.provider, cfg.model, cfg.base_url) == ("ollama", "llama3.1", None)
 
 
-def test_answer_config_tolerates_scalar_where_table_expected(monkeypatch):
-    monkeypatch.delenv("PF_HELPER_ASK_LITELLM_MODEL", raising=False)
-    monkeypatch.setattr(
-        cfgmod.userconfig,
-        "load_file_config",
-        lambda: {"ask": {"provider": "litellm", "litellm": "not-a-table"}},
-    )
+def test_answer_config_tolerates_scalar_where_table_expected(monkeypatch, no_ask_env):
+    monkeypatch.setattr(cfgmod.userconfig, "load_file_config", lambda: {"ask": "not-a-table"})
     cfg = AnswerConfig.from_env()
-    assert cfg.provider == "litellm" and cfg.litellm_model == ""
+    assert cfg.provider == "claude-sdk" and cfg.model == ""

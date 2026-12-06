@@ -1,8 +1,8 @@
 """Shared retriever-tool logic for the agentic engines (search / get_entry).
 
 Returns plain JSON-able payloads and records (name -> source_url) into `sources`.
-The Claude engine wraps these in MCP tool-result envelopes; the LiteLLM engine
-json.dumps them for tool messages.
+The Claude engine wraps these in MCP tool-result envelopes; the OpenAI-compatible
+engine json.dumps them for tool messages.
 """
 
 from __future__ import annotations

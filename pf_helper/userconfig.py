@@ -76,7 +76,7 @@ def _dumps(cfg: dict) -> str:
             lines.append(f"\n[{'.'.join(path)}]")
         lines.extend(scalars)
         for k, v in table.items():
-            if isinstance(v, dict):  # nested tables, e.g. [ask.litellm]
+            if isinstance(v, dict):  # nested tables, e.g. [outer.inner]
                 emit(v, (*path, k))
 
     emit(cfg, ())

@@ -1,5 +1,9 @@
 # Pluggable `/ask` LLM Provider Implementation Plan
 
+> **Superseded in part (December 2026):** LiteLLM was replaced by the `openai` package
+> before this work merged. The provider design and the reasons are in
+> [docs/ask-providers.md](../../ask-providers.md); the rest of this record stands as written.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let `/ask` use a configurable LLM provider (LiteLLM) instead of being hard-wired to the Claude Agent SDK, with `claude-sdk` staying the default.

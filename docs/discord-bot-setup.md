@@ -71,11 +71,12 @@ Open **PowerShell** in the project folder (`C:\Users\jayde\Documents\PF_Helper`)
 
    `pf-helper setup` also offers to configure the `/ask` LLM provider. The
    default is the Claude Agent SDK (your Claude subscription — no API key). If
-   you choose `litellm`, you must also install the extra and supply the
-   provider's API key env var:
+   you choose another provider (`openai`, `gemini`, `openrouter`, `ollama` or
+   `openai-compatible`), you must also install the extra and put the provider's
+   API key in its environment variable:
    ```powershell
-   uv sync --extra bot --extra litellm
-   $env:OPENAI_API_KEY = "sk-..."   # or GEMINI_API_KEY, etc.
+   uv sync --extra bot --extra openai
+   $env:GEMINI_API_KEY = "..."   # or OPENAI_API_KEY, OPENROUTER_API_KEY
    ```
    Local models via Ollama work without any API key.
 

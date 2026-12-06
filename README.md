@@ -121,20 +121,28 @@ uv sync --extra bot
 ### Choosing the /ask LLM provider
 
 `/ask` defaults to your Claude subscription via the Claude Agent SDK. To use a
-different provider, set `provider = "litellm"` (run `pf-helper setup` or edit
-`config.toml`) and install the extra: `uv sync --extra bot --extra litellm`.
+different provider, run `pf-helper setup` or edit `config.toml`, and install
+the extra: `uv sync --extra bot --extra openai`.
 
 ```toml
 [ask]
-provider = "litellm"
-[ask.litellm]
-model = "gemini/gemini-2.5-pro"   # or openai/gpt-4o, ollama/llama3.1, ...
-# api_base = "http://localhost:11434/v1"   # local (Ollama/LM Studio)
+provider = "gemini"
+model = "gemini-3.8-flash"   # the model's name as the provider lists it
 ```
 
-Provider API keys come from that provider's standard env var
-(`OPENAI_API_KEY`, `GEMINI_API_KEY`, ...) — PF_Helper never stores them. Local
-models (Ollama) need no key.
+| `provider` | API key is read from | Notes |
+|---|---|---|
+| `claude-sdk` | (Claude sign-in) | The default. |
+| `openai` | `OPENAI_API_KEY` | |
+| `gemini` | `GEMINI_API_KEY` | |
+| `openrouter` | `OPENROUTER_API_KEY` | |
+| `ollama` | no key | A local model at `http://localhost:11434/v1`. |
+| `openai-compatible` | the variable you name in `api_key_env`, if any | Any other server that accepts OpenAI's chat request, such as LM Studio. Needs `base_url`. |
+
+`base_url` and `api_key_env` can be set under `[ask]` for any provider, for
+example to reach Ollama on another machine. PF_Helper never stores API keys.
+`PF_HELPER_ASK_PROVIDER`, `PF_HELPER_ASK_MODEL`, `PF_HELPER_ASK_BASE_URL` and
+`PF_HELPER_ASK_API_KEY_ENV` override the file.
 
 [docs/ask-providers.md](docs/ask-providers.md) compares the options: Claude,
 ChatGPT and Gemini subscriptions, API keys, and local models.

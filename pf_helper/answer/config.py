@@ -10,10 +10,34 @@ from pf_helper.config import Config
 
 
 @dataclass(frozen=True)
+class Endpoint:
+    """Where an OpenAI-compatible provider lives and which variable holds its key."""
+
+    base_url: str | None  # None: the `openai` package's own default
+    api_key_env: str | None  # None: no key needed
+
+
+# Every provider other than "claude-sdk". Each accepts OpenAI's chat-completions request,
+# so one engine serves them all (pf_helper/answer/openai_engines.py).
+ENDPOINTS: dict[str, Endpoint] = {
+    "openai": Endpoint(None, "OPENAI_API_KEY"),
+    "gemini": Endpoint(
+        "https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"
+    ),
+    "openrouter": Endpoint("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    "ollama": Endpoint("http://localhost:11434/v1", None),
+    "openai-compatible": Endpoint(None, None),  # any other server; base_url is required
+}
+
+PROVIDERS: tuple[str, ...] = ("claude-sdk", *ENDPOINTS)
+
+
+@dataclass(frozen=True)
 class AnswerConfig:
-    provider: str = "claude-sdk"  # "claude-sdk" | "litellm"
-    litellm_model: str = ""  # e.g. "gemini/gemini-2.5-pro", "ollama/llama3.1"
-    litellm_api_base: str | None = None  # for local/self-hosted endpoints
+    provider: str = "claude-sdk"  # one of PROVIDERS
+    model: str = ""  # required for every provider except claude-sdk
+    base_url: str | None = None  # replaces the provider's address
+    api_key_env: str | None = None  # replaces the variable the API key is read from
     engine: str = "auto"  # "auto" (A->B) | "a" | "b"
     cache_enabled: bool = True
     cache_ttl_days: int = 30
@@ -24,19 +48,19 @@ class AnswerConfig:
 
     @classmethod
     def from_env(cls) -> AnswerConfig:
-        # A hand-edited file can hold a scalar where a table belongs; treat that as unset.
+        # A hand-edited file can hold a scalar where the [ask] table belongs; treat that as unset.
         ask = userconfig.load_file_config().get("ask")
         ask = ask if isinstance(ask, dict) else {}
-        lite = ask.get("litellm")
-        lite = lite if isinstance(lite, dict) else {}
-        _env_prov = os.environ.get("PF_HELPER_ASK_PROVIDER")
-        provider = (_env_prov or ask.get("provider") or "claude-sdk").lower()
-        model = os.environ.get("PF_HELPER_ASK_LITELLM_MODEL") or lite.get("model") or ""
-        api_base = os.environ.get("PF_HELPER_ASK_LITELLM_API_BASE") or lite.get("api_base") or None
+
+        def setting(env_name: str, key: str) -> str | None:
+            value = os.environ.get(env_name) or ask.get(key)
+            return str(value) if value else None
+
         return cls(
-            provider=provider,
-            litellm_model=model,
-            litellm_api_base=api_base,
+            provider=(setting("PF_HELPER_ASK_PROVIDER", "provider") or "claude-sdk").lower(),
+            model=setting("PF_HELPER_ASK_MODEL", "model") or "",
+            base_url=setting("PF_HELPER_ASK_BASE_URL", "base_url"),
+            api_key_env=setting("PF_HELPER_ASK_API_KEY_ENV", "api_key_env"),
             engine=os.environ.get("PF_HELPER_ASK_ENGINE", "auto").lower(),
             cache_enabled=os.environ.get("PF_HELPER_ASK_CACHE", "1") != "0",
             cache_ttl_days=int(os.environ.get("PF_HELPER_ASK_CACHE_TTL_DAYS", "30")),

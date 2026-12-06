@@ -1,5 +1,9 @@
 # PF_Helper — Pluggable `/ask` LLM Provider (Design Spec)
 
+> **Superseded in part (December 2026):** LiteLLM was replaced by the `openai` package
+> before this work merged. The provider design and the reasons are in
+> [docs/ask-providers.md](../../ask-providers.md); the rest of this record stands as written.
+
 **Date:** 2026-06-01
 **Status:** Approved (brainstorming)
 **Builds on:** the merged answer layer (`pf_helper/answer/`), the Discord bot, and

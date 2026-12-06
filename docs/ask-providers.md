@@ -18,7 +18,7 @@ else was read directly in the vendor's repository, on PyPI, or measured (see
 | 1. Claude subscription, through the Claude Agent SDK | None | Yes, the default | Yes | Works today |
 | 2. ChatGPT subscription, through Codex | None | No | No supported way | Not planned |
 | 3. Gemini subscription, through Antigravity CLI | None | No | No reliable way | Not planned |
-| 4. API key, or a local model | Per token; nothing with Gemini's free tier or a local model | Yes, `provider = "litellm"` | Yes, there are no other tools | Works today; the library should change |
+| 4. API key, or a local model | Per token; nothing with Gemini's free tier or a local model | Yes: `openai`, `gemini`, `openrouter`, `ollama`, `openai-compatible` | Yes, there are no other tools | Works today |
 
 ## What `/ask` needs from a provider
 
@@ -136,10 +136,11 @@ A Google AI plan does help with an API key. See the next section.
 
 ## Option 4: API key, or a local model
 
-- **How:** set `provider = "litellm"` and install the `litellm` extra. The
-  engine in `pf_helper/answer/litellm_engines.py` runs its own short loop (at
-  most six turns) and executes `search` and `get_entry` as ordinary Python
-  functions. The key is read from the vendor's usual environment variable.
+- **How:** set `provider` to `openai`, `gemini`, `openrouter`, `ollama` or
+  `openai-compatible`, and install the `openai` extra. The engine in
+  `pf_helper/answer/openai_engines.py` runs its own short loop (at most six
+  turns) and executes `search` and `get_entry` as ordinary Python functions.
+  The key is read from the vendor's usual environment variable.
 - **Tools:** nothing to lock down. The model can only ask for the two tools the
   request describes.
 
@@ -157,18 +158,20 @@ a light user.
 
 ### Which library
 
-The engine needs one function (an async chat request with tools) and a set of
-error types. Package counts are for Python 3.14 on Linux, installed alone.
+The engine uses the `openai` package with a configurable base URL. It was
+first written on LiteLLM and changed in December 2026; this section records
+why. The engine needs one function (an async chat request with tools) and a set
+of error types. Package counts are for Python 3.14 on Linux, installed alone.
 
 | Library | Latest | Packages | Wheels | Notes |
 |---|---|---|---|---|
-| [LiteLLM](https://github.com/BerriAI/litellm) | 1.112.2, 4 Dec 2026 | 60 | 96 MB | Used today. Two malicious releases in 2026 (below). Requires `boto3`, `tokenizers` and `huggingface-hub`. |
-| [`openai`](https://github.com/openai/openai-python) with a custom `base_url` | 3.65.0, 5 Dec 2026 | 14 | 6 MB | Same request, reply and error names the engine already uses. Depends on each vendor's OpenAI-compatible endpoint. |
+| [LiteLLM](https://github.com/BerriAI/litellm) | 1.112.2, 4 Dec 2026 | 60 | 96 MB | Used at first. Two malicious releases in 2026 (below). Requires `boto3`, `tokenizers` and `huggingface-hub`. |
+| [`openai`](https://github.com/openai/openai-python) with a custom `base_url` | 3.65.0, 5 Dec 2026 | 14 | 6 MB | **Used now.** Same request, reply and error names as LiteLLM. Depends on each vendor's OpenAI-compatible endpoint. |
 | [any-llm](https://github.com/mozilla-ai/any-llm) | 1.57.0, 4 Dec 2026 | 26 | 12 MB | Same call shape as LiteLLM. Unified error types are opt-in. First stable release was October 2025. |
 | [Pydantic AI](https://github.com/pydantic/pydantic-ai) (slim) | 2.79.0, 4 Dec 2026 | 26 | 13 MB | A framework with its own message types; more than this needs. |
 | [aisuite](https://github.com/andrewyng/aisuite) | 0.2.0, 18 Sep 2026 | 13 | 4 MB | One release in twelve months; pins old vendor SDK versions. |
 
-Added to this project's bot install, LiteLLM brings 33 new packages and
+Added to this project's bot install, LiteLLM brought 33 new packages;
 `openai` brings 2.
 
 **LiteLLM's 2026 security record** (from the maintainers' own reports):
@@ -199,19 +202,19 @@ accept the same request:
 | Vendor | Base URL | Tool calling | Caveat |
 |---|---|---|---|
 | OpenAI | the default | Yes | |
-| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | Yes† | Google calls the endpoint beta†. |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | Yes | Google calls the endpoint beta†. Each tool call carries a signature that must be sent back unchanged; the engine does. |
 | Ollama | `http://localhost:11434/v1/` | Yes | No `tool_choice`; the key is ignored. |
 | OpenRouter | `https://openrouter.ai/api/v1` | Yes† | An error can arrive inside a successful reply†. |
 | Anthropic | `https://api.anthropic.com/v1/` | Yes | Anthropic calls it "not considered a long-term or production-ready solution". Use option 1 with `ANTHROPIC_API_KEY` instead. |
 
-What the change would cost:
+What the change cost:
 
-- LiteLLM's `vendor/model` names and automatic key lookup go. The config gains
-  a base URL and the name of the key's environment variable; a small built-in
-  table can keep `gemini`, `openai`, `ollama` and `openrouter` as one-word
-  choices.
-- Vendors with no OpenAI-compatible endpoint (Amazon Bedrock, for one) are no
-  longer reachable. Claude on Vertex AI stays reachable through option 1.
+- LiteLLM's `vendor/model` names and automatic key lookup are gone. A small
+  table in `pf_helper/answer/config.py` gives `openai`, `gemini`, `openrouter`
+  and `ollama` their address and key variable; anything else is
+  `openai-compatible` with a `base_url`.
+- Vendors with no OpenAI-compatible endpoint (Amazon Bedrock, for one) are not
+  reachable. Claude on Vertex AI stays reachable through option 1.
 
 ## Recommendation
 
@@ -219,13 +222,10 @@ What the change would cost:
    Do not add Codex or Antigravity engines. Neither can be held to the two
    rules tools, and both vendors' terms speak against one plan answering
    several people.
-2. **Replace LiteLLM with the `openai` package and a configurable base URL.**
-   It does the same job here with 2 added packages instead of 33 and without
-   LiteLLM's record. This is proposed, not done: the branch still uses LiteLLM.
-3. **If LiteLLM stays,** pin an exact version in `pyproject.toml` (the extra is
-   `litellm>=1.0` today) and upgrade deliberately, some days after a release.
-   Both malicious releases were pulled within hours.
-4. **For no per-token bill without a Claude plan,** use a Gemini API
+2. **Use the `openai` package with a configurable base URL, not LiteLLM.** It
+   does the same job here with 2 added packages instead of 33 and without
+   LiteLLM's record. Done in December 2026.
+3. **For no per-token bill without a Claude plan,** use a Gemini API
    free-tier key, or Ollama on a capable machine.
 
 ## How this was checked
@@ -234,13 +234,14 @@ What the change would cost:
   `Google-Antigravity/antigravity-cli`, `Google-Antigravity/antigravity-sdk-python`,
   `openai/codex` (commit `4a7cc49`) and `BerriAI/litellm-docs` (commit
   `422095c`, the source of the LiteLLM reports); PyPI's package records; the
-  Claude Agent SDK docs; current `openai` package docs.
+  Claude Agent SDK docs; current `openai` package docs; Google's pages on its
+  OpenAI-compatible endpoint and tool-call signatures (through a docs mirror).
 - **Measured:** package counts with `uv pip compile`; the 33 and 2 from this
   project's `uv.lock` and a dry-run install; the error-type relationship by
   importing `litellm` 1.112.2 and `openai` 3.65.0.
 - **† Not read directly:** pages on openai.com, developers.openai.com,
   help.openai.com, antigravity.google, ai.google.dev and aistudio.google.com.
-- **Not tested:** options 2 and 3 were never run. Option 4 is covered by unit
-  tests with a stand-in for the library; the opt-in live test
-  (`tests/test_litellm_live.py`, enabled by `PF_HELPER_TEST_LITELLM_MODEL`) has
-  not yet been run against a real provider.
+- **Not tested:** options 2 and 3 were never run. Option 4 is covered by tests
+  that drive the real `openai` package against a local stand-in server; the
+  opt-in live test (`tests/test_openai_live.py`, enabled by
+  `PF_HELPER_TEST_ASK_MODEL`) has not yet been run against a real provider.

@@ -55,20 +55,25 @@ def test_dumps_skips_none_values(tmp_path):
 
 
 def test_nested_tables_round_trip(tmp_path):
-    # [ask.litellm] is two levels deep; it must come back as a table, not a string.
+    # [outer.inner] is two levels deep; it must come back as a table, not a string.
     p = tmp_path / "config.toml"
     uc.write_file_config({"discord": {"token": "t"}}, path=p)
-    uc.write_file_config(
-        {"ask": {"provider": "litellm", "litellm": {"model": "ollama/llama3.1", "api_base": None}}},
-        path=p,
-    )
+    uc.write_file_config({"outer": {"a": "x", "inner": {"b": "y", "c": None}}}, path=p)
     cfg = uc.load_file_config(p)
-    assert cfg["ask"] == {"provider": "litellm", "litellm": {"model": "ollama/llama3.1"}}
+    assert cfg["outer"] == {"a": "x", "inner": {"b": "y"}}
     assert cfg["discord"] == {"token": "t"}
-    assert "[ask.litellm]" in p.read_text(encoding="utf-8")
+    assert "[outer.inner]" in p.read_text(encoding="utf-8")
 
 
 def test_table_holding_only_a_subtable_round_trips(tmp_path):
     p = tmp_path / "config.toml"
-    uc.write_file_config({"ask": {"litellm": {"model": "m"}}}, path=p)
-    assert uc.load_file_config(p) == {"ask": {"litellm": {"model": "m"}}}
+    uc.write_file_config({"outer": {"inner": {"b": "y"}}}, path=p)
+    assert uc.load_file_config(p) == {"outer": {"inner": {"b": "y"}}}
+
+
+def test_none_removes_a_setting_saved_earlier(tmp_path):
+    # `pf-helper setup` relies on this to clear a previous provider's base URL.
+    p = tmp_path / "config.toml"
+    uc.write_file_config({"ask": {"provider": "ollama", "base_url": "http://nas/v1"}}, path=p)
+    uc.write_file_config({"ask": {"provider": "gemini", "base_url": None}}, path=p)
+    assert uc.load_file_config(p) == {"ask": {"provider": "gemini"}}
