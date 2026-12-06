@@ -110,3 +110,48 @@ async def test_agent_tool_functions_record_sources(monkeypatch):
     assert ("Heal", hit.source_url) in sources.items()
     out2 = await get_fn({"name": "Heal", "category": "spell"})
     assert "Heal a creature." in out2["content"][0]["text"]
+
+
+def _assert_locked_down(opts):
+    """/ask text is untrusted: the agent must get no built-in tools or host config."""
+    assert opts.tools == []  # no Read/Bash/WebFetch; None would mean "all built-ins"
+    assert opts.setting_sources == []  # None would load the host's settings and CLAUDE.md
+    assert opts.strict_mcp_config is True
+    assert opts.env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == "1"
+
+
+@pytest.mark.asyncio
+async def test_rag_options_are_locked_down(monkeypatch):
+    detail = EntryDetail(
+        id="condition:frightened",
+        name="Frightened",
+        category="condition",
+        text="You take a status penalty...",
+        source_url="https://2e.aonprd.com/Conditions.aspx?ID=1",
+    )
+    hit = SearchHit(
+        id=detail.id,
+        name=detail.name,
+        category=detail.category,
+        excerpt="...",
+        source_url=detail.source_url,
+    )
+    captured = {}
+    _patch_query(monkeypatch, captured)
+
+    await ContextRagAnswerer(FakeRetriever([hit], {"Frightened": detail})).answer("frightened?")
+
+    _assert_locked_down(captured["options"])
+    assert captured["options"].mcp_servers == {}  # single-shot: no tools at all
+
+
+@pytest.mark.asyncio
+async def test_agent_options_are_locked_down(monkeypatch):
+    captured = {}
+    _patch_query(monkeypatch, captured)
+    from pf_helper.answer.engines import AgentMcpAnswerer
+
+    await AgentMcpAnswerer(FakeRetriever([], {})).answer("can I do X?")
+
+    _assert_locked_down(captured["options"])
+    assert list(captured["options"].mcp_servers) == ["pf2e"]  # only the rules tools

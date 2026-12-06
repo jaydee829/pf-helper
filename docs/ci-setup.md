@@ -33,6 +33,8 @@ and `pytest` are unaffected.
   Repeat steps 1–4 and overwrite the secret.
 - **No review on a PR:** drafts and PRs from forks are skipped on purpose. Mark
   the PR ready for review; fork PRs never get repository secrets.
+- **Fails at "Post review summary":** Claude ended without handing back a
+  summary, so there was nothing to post. Re-run the job.
 - **Usage limit reached:** reviews count against the Claude subscription that
   issued the token. Re-run the job once the limit resets.
 
@@ -59,5 +61,8 @@ uv run pytest
 
 - Review comments are posted as `github-actions[bot]`, using the workflow's own
   token, so the Claude GitHub App does not need to be installed.
+- Claude posts inline comments itself; the summary comment is posted by the
+  workflow's last step. A green check means a summary exists, and each run adds
+  one, marked with the commit it reviewed.
 - Pushing again to a PR cancels the review in progress and starts a new one.
 - To change what the review looks for, edit the `prompt` in `claude-review.yml`.
