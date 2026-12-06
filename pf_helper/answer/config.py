@@ -24,8 +24,11 @@ class AnswerConfig:
 
     @classmethod
     def from_env(cls) -> AnswerConfig:
-        ask = userconfig.load_file_config().get("ask", {})
-        lite = ask.get("litellm", {})
+        # A hand-edited file can hold a scalar where a table belongs; treat that as unset.
+        ask = userconfig.load_file_config().get("ask")
+        ask = ask if isinstance(ask, dict) else {}
+        lite = ask.get("litellm")
+        lite = lite if isinstance(lite, dict) else {}
         _env_prov = os.environ.get("PF_HELPER_ASK_PROVIDER")
         provider = (_env_prov or ask.get("provider") or "claude-sdk").lower()
         model = os.environ.get("PF_HELPER_ASK_LITELLM_MODEL") or lite.get("model") or ""

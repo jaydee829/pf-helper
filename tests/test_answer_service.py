@@ -269,3 +269,31 @@ def test_build_engines_claude_sdk_missing_names_the_extra(monkeypatch):
     with pytest.raises(AnswerError, match="--extra bot") as exc:
         service._build_engines(AnswerConfig(provider="claude-sdk"), retriever=None)
     assert exc.value.reason == "error"
+
+
+def test_setup_written_litellm_config_loads(tmp_path, monkeypatch):
+    # What `pf-helper setup` writes must load back through the real reader and writer.
+    path = tmp_path / "config.toml"
+    cfgmod.userconfig.write_file_config(
+        {"ask": {"provider": "litellm", "litellm": {"model": "ollama/llama3.1"}}}, path=path
+    )
+    for var in ("PF_HELPER_ASK_PROVIDER", "PF_HELPER_ASK_LITELLM_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(
+        cfgmod.userconfig,
+        "load_file_config",
+        lambda: cfgmod.userconfig.tomllib.loads(path.read_text()),
+    )
+    cfg = AnswerConfig.from_env()
+    assert cfg.provider == "litellm" and cfg.litellm_model == "ollama/llama3.1"
+
+
+def test_answer_config_tolerates_scalar_where_table_expected(monkeypatch):
+    monkeypatch.delenv("PF_HELPER_ASK_LITELLM_MODEL", raising=False)
+    monkeypatch.setattr(
+        cfgmod.userconfig,
+        "load_file_config",
+        lambda: {"ask": {"provider": "litellm", "litellm": "not-a-table"}},
+    )
+    cfg = AnswerConfig.from_env()
+    assert cfg.provider == "litellm" and cfg.litellm_model == ""

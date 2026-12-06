@@ -52,3 +52,23 @@ def test_dumps_skips_none_values(tmp_path):
     cfg = uc.load_file_config(p)
     assert cfg["discord"] == {"token": "t"}  # guild_id None omitted, not "None"
     assert "None" not in p.read_text(encoding="utf-8")
+
+
+def test_nested_tables_round_trip(tmp_path):
+    # [ask.litellm] is two levels deep; it must come back as a table, not a string.
+    p = tmp_path / "config.toml"
+    uc.write_file_config({"discord": {"token": "t"}}, path=p)
+    uc.write_file_config(
+        {"ask": {"provider": "litellm", "litellm": {"model": "ollama/llama3.1", "api_base": None}}},
+        path=p,
+    )
+    cfg = uc.load_file_config(p)
+    assert cfg["ask"] == {"provider": "litellm", "litellm": {"model": "ollama/llama3.1"}}
+    assert cfg["discord"] == {"token": "t"}
+    assert "[ask.litellm]" in p.read_text(encoding="utf-8")
+
+
+def test_table_holding_only_a_subtable_round_trips(tmp_path):
+    p = tmp_path / "config.toml"
+    uc.write_file_config({"ask": {"litellm": {"model": "m"}}}, path=p)
+    assert uc.load_file_config(p) == {"ask": {"litellm": {"model": "m"}}}
