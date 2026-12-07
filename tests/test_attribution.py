@@ -205,3 +205,8 @@ def test_mcp_server_instructions_explain_the_licence_field():
     instructions = server.mcp.instructions
     assert "`license`" in instructions and "legacy (OGL)" in instructions
     assert "`former_names`" in instructions
+
+
+def test_mcp_server_instructions_explain_the_remastered_in_field():
+    instructions = server.mcp.instructions
+    assert "`remastered_in`" in instructions and "current rules" in instructions

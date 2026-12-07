@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS entries (
     source_url  TEXT NOT NULL DEFAULT '',     -- AON page link
     license     TEXT,                         -- 'ORC', 'OGL', or NULL when unknown
     former_names TEXT NOT NULL DEFAULT '',    -- pre-rename names, one per line
+    remastered_in TEXT,                       -- JSON {name, category, source_url} or NULL
     raw_json    TEXT NOT NULL
 );
 

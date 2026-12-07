@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Category(StrEnum):
@@ -48,6 +48,21 @@ class Category(StrEnum):
     VEHICLE = "vehicle"
 
 
+class RemasteredIn(BaseModel):
+    """Where the current rules are for a legacy entry that was kept in the index.
+
+    Not an alias: the entry that carries this is still served under its own
+    name with its own legacy text. This only names the entry to read next.
+    """
+
+    # Frozen so that `Entry`, a frozen dataclass, stays hashable with one inside.
+    model_config = ConfigDict(frozen=True)
+
+    name: str = Field(description="Name of the remastered entry; look it up by this name")
+    category: str = Field(description="Category of the remastered entry, e.g. 'class'")
+    source_url: str = Field(default="", description="AON page link for the remastered entry")
+
+
 @dataclass(frozen=True)
 class Entry:
     """A fully-cleaned rules entry, ready to index and serve."""
@@ -71,6 +86,9 @@ class Entry:
     # Names this entry was published under before it was renamed; a lookup or a
     # search for one of them lands on this entry.
     former_names: tuple[str, ...] = ()
+    # Set on a legacy entry that was kept because nothing in the index replaces
+    # it by name; names the remastered entry its rules now live in.
+    remastered_in: RemasteredIn | None = None
 
 
 LICENSE_ORC = "ORC"
@@ -88,6 +106,17 @@ _FORMER_NAMES_DESCRIPTION = (
     "'Metamagic'). A lookup or search for a former name returns this entry; say "
     "what it is called now."
 )
+_REMASTERED_IN_DESCRIPTION = (
+    "Set only on legacy (pre-Remaster) text that is kept because the Remaster has "
+    "no feature of the same name (e.g. the legacy Champion feature 'Divine Ally'). "
+    "The class it belongs to was remastered, so this text may no longer apply: "
+    "look up the entry named here (by `name` and `category`) for the current rules, "
+    "and tell the user that this text is legacy. It is not a rename: the named "
+    "entry is the remastered class as a whole, not a feature that replaces this "
+    "one, and this entry still holds the only copy of the legacy text. null "
+    "means there is no such pointer, or the index was built before pointers were "
+    "recorded."
+)
 
 
 class SearchHit(BaseModel):
@@ -101,6 +130,7 @@ class SearchHit(BaseModel):
     source_url: str = Field(default="", description="AON page link for this entry")
     license: str | None = Field(default=None, description=_LICENSE_DESCRIPTION)
     former_names: list[str] = Field(default_factory=list, description=_FORMER_NAMES_DESCRIPTION)
+    remastered_in: RemasteredIn | None = Field(default=None, description=_REMASTERED_IN_DESCRIPTION)
 
 
 class EntryDetail(BaseModel):
@@ -122,3 +152,4 @@ class EntryDetail(BaseModel):
     source_url: str = Field(default="", description="AON page link for this entry")
     license: str | None = Field(default=None, description=_LICENSE_DESCRIPTION)
     former_names: list[str] = Field(default_factory=list, description=_FORMER_NAMES_DESCRIPTION)
+    remastered_in: RemasteredIn | None = Field(default=None, description=_REMASTERED_IN_DESCRIPTION)

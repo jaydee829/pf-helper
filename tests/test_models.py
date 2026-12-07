@@ -90,3 +90,23 @@ def test_license_and_former_names_default_to_unknown_and_are_described():
         assert "OGL" in described["license"]["description"]
         assert "null" in described["license"]["description"]
         assert "renamed" in described["former_names"]["description"]
+
+
+def test_remastered_in_defaults_to_none_and_says_what_to_do_with_it():
+    from pf_helper.models import RemasteredIn
+
+    hit = SearchHit(id="a", name="A", category="trait", excerpt="e")
+    detail = EntryDetail(id="a", name="A", category="trait", text="t")
+    assert hit.remastered_in is None and detail.remastered_in is None
+    pointer = RemasteredIn(name="Champion", category="class")
+    assert pointer.source_url == ""
+    assert EntryDetail(
+        id="a", name="A", category="class-feature", text="t", remastered_in=pointer
+    ).model_dump()["remastered_in"] == {"name": "Champion", "category": "class", "source_url": ""}
+    # An MCP client model only sees the schema, so the description carries the
+    # instruction: this is legacy text, read the named entry for current rules.
+    for model in (SearchHit, EntryDetail):
+        text = model.model_json_schema()["properties"]["remastered_in"]["description"]
+        assert "legacy" in text and "Remaster" in text
+        assert "current rules" in text
+        assert "null" in text

@@ -56,7 +56,10 @@ SERVER_INSTRUCTIONS = (
     "Nethys. Each entry's `license` field says which of the two licences it is "
     "under (`ORC` or `OGL`; null when unknown): tell the user when you answer "
     "from a legacy (OGL) entry. `former_names` lists what a renamed entry used "
-    "to be called. Cite each entry's `source_url` when you answer from it. The "
+    "to be called. `remastered_in`, when set, marks legacy text whose class was "
+    "remastered without a feature of that name: look up the entry it names for "
+    "the current rules and say that the text is legacy. Cite each entry's "
+    "`source_url` when you answer from it. The "
     f"required notices and credits are at {NOTICE_URL}; point people there if "
     "they ask about licensing or reuse."
 )

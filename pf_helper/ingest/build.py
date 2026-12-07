@@ -12,6 +12,7 @@ import sys
 import urllib.request
 from collections import Counter
 from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -23,12 +24,72 @@ from pf_helper.ingest.sources import (
     AonSource,
     FoundrySource,
     Source,
+    _slug,
 )
+from pf_helper.models import Entry
 from pf_helper.store import db
 
 
-def build_index(cfg: Config, sources: Iterable[Source]) -> dict[str, int]:
-    """Build a fresh DB, then replace the live index. Returns per-category counts."""
+@dataclass
+class PointerReport:
+    """What a build did with the pointers kept legacy entries carry.
+
+    Attributes:
+        attached: Pointers written to the index, by the name of their target.
+        dropped: Pointers left out because the target is not exactly one entry
+            in the index, by reason.
+    """
+
+    attached: Counter[str] = field(default_factory=Counter)
+    dropped: Counter[str] = field(default_factory=Counter)
+
+
+def _resolve_pointers(entries: list[Entry], report: PointerReport) -> list[Entry]:
+    """Keep each `remastered_in` pointer only if it names exactly one indexed entry.
+
+    The source that set the pointer knows what AON links to, not what the build
+    ends up holding; a pointer to an entry nobody can look up would mislead.
+    """
+    targets: dict[tuple[str, str], list[Entry]] = {}
+    for entry in entries:
+        targets.setdefault((entry.category, _slug(entry.name)), []).append(entry)
+    resolved: list[Entry] = []
+    for entry in entries:
+        pointer = entry.remastered_in
+        if pointer is None:
+            resolved.append(entry)
+            continue
+        found = targets.get((pointer.category, _slug(pointer.name)), [])
+        if len(found) != 1:
+            reason = "target is not in the index" if not found else "target name is not unique"
+            report.dropped[reason] += 1
+            resolved.append(replace(entry, remastered_in=None))
+            continue
+        (target,) = found
+        # The target's own name and link, so that the pointer matches what a
+        # lookup of that entry returns.
+        pointer = pointer.model_copy(
+            update={"name": target.name, "source_url": target.source_url or pointer.source_url}
+        )
+        report.attached[target.name] += 1
+        resolved.append(replace(entry, remastered_in=pointer))
+    return resolved
+
+
+def build_index(
+    cfg: Config, sources: Iterable[Source], pointers: PointerReport | None = None
+) -> dict[str, int]:
+    """Build a fresh DB, then replace the live index.
+
+    Args:
+        cfg: Where the index lives.
+        sources: The content sources, read in order.
+        pointers: Filled in with what happened to the `remastered_in` pointers
+            of kept legacy entries, for the caller to print.
+
+    Returns:
+        Entry counts per category.
+    """
     target = cfg.db_path
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -45,7 +106,7 @@ def build_index(cfg: Config, sources: Iterable[Source]) -> dict[str, int]:
                 for entry in source.iter_entries():
                     batch.append(entry)
                     counts[entry.category] += 1
-            db.insert_entries(conn, batch)
+            db.insert_entries(conn, _resolve_pointers(batch, pointers or PointerReport()))
         finally:
             conn.close()
 
@@ -131,13 +192,18 @@ def run_ingest(cfg: Config, refresh: bool = False) -> None:
     link_index = build_link_index(cfg.aon_links_dir)
     print("Building index ...")
     foundry = FoundrySource(cfg.foundry_packs_root, link_index)
-    aon = AonSource(cfg.aon_dir)
-    counts = build_index(cfg, [foundry, aon])
+    aon = AonSource(cfg.aon_dir, link_index)
+    pointers = PointerReport()
+    counts = build_index(cfg, [foundry, aon], pointers=pointers)
     total = sum(counts.values())
     print(f"Indexed {total} entries into {cfg.db_path}")
     for cat in sorted(counts):
         print(f"  {cat:18} {counts[cat]}")
-    for line in aon_report_lines(aon.report) + foundry_report_lines(foundry):
+    for line in (
+        aon_report_lines(aon.report)
+        + pointer_report_lines(pointers, aon.report)
+        + foundry_report_lines(foundry)
+    ):
         print(line)
 
 
@@ -193,6 +259,31 @@ def aon_report_lines(report: AonReport) -> list[str]:
             "is not in the index (marked OGL):"
         )
         lines += [f"  {cat:18} {n}" for cat, n in sorted(report.kept_legacy.items())]
+    return lines
+
+
+def pointer_report_lines(report: PointerReport, aon: AonReport | None = None) -> list[str]:
+    """Describe the pointers from kept legacy entries to their remastered entries.
+
+    Args:
+        report: What the build did with the pointers it was given.
+        aon: The AON source's counts, for the kept entries it could not point
+            anywhere in the first place.
+
+    Returns:
+        Lines to print after a build; empty when no kept entry had a target.
+    """
+    lines: list[str] = []
+    if report.attached:
+        lines.append(
+            f"Pointed {sum(report.attached.values())} kept legacy AON entries at the "
+            "remastered entry their rules are now in:"
+        )
+        lines += [f"  {name:18} {n}" for name, n in sorted(report.attached.items())]
+    unresolved = report.dropped + (aon.pointer_unresolved if aon else Counter())
+    if unresolved:
+        lines.append(f"Gave {sum(unresolved.values())} kept legacy AON entries no pointer:")
+        lines += [f"  {n:5} {reason}" for reason, n in sorted(unresolved.items())]
     return lines
 
 
