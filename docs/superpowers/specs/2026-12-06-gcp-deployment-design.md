@@ -4,7 +4,9 @@
 **Status:** Draft for review, revised 2026-12-06 for layering and ordering and
 2026-12-07 for the owner's decisions after PR #8 merged. Every choice under
 "Decisions" was agreed in conversation; the memory figures behind the `/ask`
-concurrency cap are provisional until measured on the VM. Nothing here is built yet.
+concurrency cap are provisional until measured on the VM. As of 2026-12-07
+Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phases 5 and 6
+are not started. See "Rollout".
 **Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
 lockdown (PR #49) and the pluggable `/ask` provider (PR #8), both merged. See
 "Rollout".
@@ -143,7 +145,9 @@ One `Dockerfile` with a shared build stage and two final targets.
   is the one step that needs network access to `github.com` and
   `elasticsearch.aonprd.com`, and it runs in CI, not on the VM.
 - **`mcp` target:** core dependencies only, the index at `/app/data/pf2e.db`,
-  a non-root user, `CMD pf-helper serve --transport http`.
+  a non-root user, `CMD pf-helper serve --transport http --host 0.0.0.0`
+  (HTTP mode binds loopback unless told otherwise, which nothing outside a
+  container can reach).
 - **`bot` target:** adds the `bot` extra (discord.py and the Agent SDK with its
   CLI), same index, non-root user, `CMD pf-helper bot`. The extras are a build
   argument, because the `/ask` provider decides them: the Claude provider needs
@@ -198,7 +202,9 @@ persist. The unit:
 
 1. runs `docker-credential-gcr configure-docker` for the Artifact Registry host;
 2. pulls `pf-helper/bot:live`;
-3. runs it with `/mnt/stateful_partition/pf-helper` mounted at `/state`
+3. makes `/mnt/stateful_partition/pf-helper` owned by UID and GID 10001, the
+   user the image runs as (a bind mount keeps the host's ownership), and runs
+   the container with it mounted at `/state`
    (that path survives reboots) and `Restart=always`.
 
 Container output goes to Cloud Logging through the OS logging agent; confirm
@@ -256,8 +262,11 @@ If 1 GiB proves too tight even at a cap of 1, the fallback is an e2-small
 - **One bot process per token.** Once the VM is live, do not start the bot on a
   PC with the same token; both would receive every command. Local development
   uses a second Discord application.
-- **Shutdown is abrupt.** `docker stop` sends SIGTERM and the bot has no
-  handler. That is acceptable: the answer cache is transactional SQLite.
+- **Shutdown.** The bot has no SIGTERM handler, and a process running as PID 1
+  ignores signals it has no handler for, so a plain `docker stop` would wait
+  out its timeout and kill it. The `bot` image sets `STOPSIGNAL SIGINT`, which
+  Python handles; it then stops in about a second. A Phase 5 entrypoint must
+  `exec` the bot so that the signal still reaches it.
 - **The query log grows without bound.** Rotation is a follow-up, not part of
   this spec.
 
@@ -297,7 +306,9 @@ on a broken build; it matters more for people hosting it themselves.
   is ever wanted, connectors do support OAuth and that is the path to take.
 - Google's IAM invoker check is left off (`--allow-unauthenticated`), because
   connector traffic arrives from Anthropic's cloud without a Google identity.
-  This is an inference, not a tested fact.
+  Claude Code connected this way on 2026-12-07; a claude.ai connector has not
+  been tried yet. Google now recommends `--no-invoker-iam-check` over
+  `--allow-unauthenticated`; `deploy-mcp.sh` offers both.
 
 The SDK rejects requests whose `Host` header is not allow-listed when it is
 bound to localhost. On Cloud Run the app binds `0.0.0.0`; an optional
@@ -324,6 +335,10 @@ public rules text and some free-tier compute, nothing more.
   `claude mcp add --transport http pf-helper https://<service>.run.app/mcp --header "Authorization: Bearer <token>"`
 - Do not register both the local stdio server and the remote one in the same
   client; the tools would appear twice.
+- A Cloud Run service has two hostnames, a deterministic one (`<service>-<project number>.<region>.run.app`) and a hash-based one. Both are on the
+  server's Host allow-list, so either works.
+- A connector cannot be edited, only removed and added again, so rotating the
+  token means re-adding it.
 
 ---
 
@@ -434,13 +449,19 @@ pull request. See "Deployment protections" for what guards it.
    top of `bot`. The ingest runs here, so every deploy carries a fresh index.
 3. Index sanity gate: the run stops, before anything is pushed, unless the new
    index has an entry count within 5% of the last deployed one and no category
-   that was present before is now empty. The previous counts are read from the
-   last deployed image's labels. Starting thresholds; tune them once real
+   that was present before is now empty. The previous counts are read from
+   `/app/data/index-stats.json` in the last deployed image (a Dockerfile cannot
+   set a label from a value it computes, so the image carries a file instead). Starting thresholds; tune them once real
    week-to-week churn is known.
 4. Push both images, tagged with the commit SHA and `live`.
 5. Deploy the Cloud Run service to the new image.
 6. Stop and start the VM so it pulls `bot:live` (about a minute of downtime).
 7. Smoke test: an unauthenticated request to `/mcp` must return `401`.
+
+The workflow never changes who may call the service. `pf-helper-deploy` cannot:
+its role on the service does not include setting the service's access policy.
+The owner's first manual deploy (`deploy/gcp/deploy-mcp.sh`) makes the service
+public once, and the workflow passes neither public-access flag.
 
 If AON or GitHub is down the build fails and the previous images keep running.
 An Artifact Registry cleanup policy keeps the last three images.
@@ -564,9 +585,9 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 |---|---|---|
 | 0 | Merge PR #49 | Done 2026-12-06: `/ask` cannot read host files on `main` |
 | 1 | PR #8: pluggable `/ask` provider, run live against one non-Claude model | Done 2026-12-07: merged, live run against Gemini; the bot's provider is a configuration choice |
-| 2 | Core hosting features: HTTP mode with bearer token, state directory, concurrency cap, Discord token dropped from the environment | Each works on a PC with no cloud involved |
-| 3 | Generic image | The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
-| 4 | MCP server on Cloud Run | `tools/list` and a `search` call succeed from Claude Code and from a Claude Desktop connector; a request without the token gets `401` |
+| 2 | Core hosting features: HTTP mode with bearer token, state directory, concurrency cap, Discord token dropped from the environment | Done 2026-12-07 (PRs #57, #61, #62). Each works on a PC with no cloud involved |
+| 3 | Generic image | Done 2026-12-07 (PR #63). The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
+| 4 | MCP server on Cloud Run | Live 2026-12-07 (PR #64): `tools/list` and a `search` call succeed from Claude Code through the Cloud Run service, and a request without the token gets `401`. Outstanding: the same from a Claude Desktop / claude.ai connector; the first attempt could not reach the server and is being investigated |
 | 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | The bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
 | 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index |
 

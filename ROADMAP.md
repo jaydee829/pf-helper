@@ -43,6 +43,11 @@ Since the review:
 - **PR #49:** `/ask` can no longer read files on the host.
 - **PR #50:** atomic index builds (#15).
 - **PR #51:** CI reviews the real PR diff and runs pytest on Windows.
+- **PRs #54–#67 (2026-12-07):** index validation, packaging, bot reliability and
+  rate limits, attribution and the MIT licence, HTTP transport, the container
+  image, legacy-content filtering with licence markers and former-name aliases,
+  `/about`, and the first Google Cloud deployment. The MCP server is live on
+  Cloud Run; see the hosting track.
 
 ---
 
@@ -73,8 +78,8 @@ and can be verified together with a before/after corpus diff.
 
 | Issue | Summary |
 |---|---|
-| #20 | Drop ~2,800 superseded legacy AON docs (remaster-first, principle 2). Legacy content with no remastered equivalent stays, by the owner's decision |
-| #59 | Carry the ORC/OGL licence marker through to served entries |
+| #20 | ✅ Done (PRs #65, #67). Superseded legacy AON docs dropped (2,719); old names kept as aliases; 126 legacy class features with no remastered counterpart kept, marked OGL and pointed at their remastered class |
+| #59 | ✅ Done (PR #65). Carry the ORC/OGL licence marker through to served entries |
 | #16 | `@Damage` cleaning: spanning regex, labelled residue, multi-instance damage |
 | #17 | Inline rolls: `[[/act`, `[[/gmr`, brace formulas, `{Label}` suffixes (262 docs) |
 | #18 | Resolve `@Localize` from Foundry lang files — 60 monster abilities currently index empty |
@@ -101,7 +106,7 @@ PR #8 has landed, so the answer-service items are unblocked.
 |---|---|
 | #9  | `get_entry` by id; disambiguate duplicate names instead of arbitrary row |
 | #10 | ✅ Done (PR #54). Validate index DB on open; fix `configure()` leak/lock |
-| #27 | Cap total embed size at Discord's 6,000-char limit |
+| #27 | ✅ Done (PR #65). Cap total embed size at Discord's 6,000-char limit |
 | #28 | ✅ Done (PR #8). Never cache/serve empty LLM answers |
 | #29 | ✅ Done (PR #57). Bot: shared retriever/cache/engines, close connections, `asyncio.to_thread` for SQLite |
 | #30 | ✅ Done (PR #57). Rate-limit `/ask`; restrict `fresh:True` (protects operator quota, principle 5) |
@@ -160,9 +165,9 @@ issues.
 |---|---|---|
 | H0 | `/ask` cannot read host files (PR #49) | ✅ Done |
 | H1 | Pluggable `/ask` provider (PR #8) | ✅ Done |
-| H2 | Core hosting features: `serve --transport http` with a bearer token, separate state directory, `/ask` concurrency cap sized from host memory, Discord token dropped from the environment | Concurrency cap done (PR #57); the rest not started |
-| H3 | Generic `Dockerfile` with `mcp` and `bot` targets, index baked in at build time | Not started |
-| H4 | MCP server on Cloud Run | Not started |
+| H2 | Core hosting features: `serve --transport http` with a bearer token, separate state directory, `/ask` concurrency cap sized from host memory, Discord token dropped from the environment | ✅ Done (PRs #57, #61, #62) |
+| H3 | Generic `Dockerfile` with `mcp` and `bot` targets, index baked in at build time | ✅ Done (PR #63) |
+| H4 | MCP server on Cloud Run | Live since 2026-12-07 (PR #64) and verified from Claude Code. Outstanding: a claude.ai connector; the first attempt could not reach the server |
 | H5 | `deploy/gcp/`: bootstrap script, secret-fetching entrypoint, bot on an e2-micro VM | Not started |
 | H6 | Deploy workflow, weekly index refresh, runbook | Not started |
 
@@ -176,8 +181,8 @@ Issues from the phases above that this track depends on:
 | #41 | H3 | ✅ Done. pydantic is used but undeclared; a clean container install must not rely on it arriving transitively |
 | #10 | H4 | ✅ Done. HTTP transport can dispatch tools concurrently; the `configure()` lock and connection leak matter once it does |
 | #43 | H4 | ✅ Done. Attribution is a prerequisite for serving rules text from a public endpoint |
-| #20 | H4 | Recommended, not blocking: a public endpoint should not serve superseded legacy text beside its remaster replacement |
-| #59 | H4 | Recommended, not blocking: the OGL asks that Open Game Content be identified as such |
+| #20 | H4 | ✅ Done. A public endpoint should not serve superseded legacy text beside its remaster replacement |
+| #59 | H4 | ✅ Done. The OGL asks that Open Game Content be identified as such |
 | #29 | H5 | ✅ Done. An always-on bot must not block the event loop or leak connections |
 | #30 | H5 | ✅ Done. The concurrency cap protects memory; per-user rate limiting is still needed to protect the operator's quota |
 | #31 | H5 | ✅ Done. Errors on an unattended host must not crash the bot or leak operator guidance |
