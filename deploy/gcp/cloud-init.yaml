@@ -1,0 +1,107 @@
+#cloud-config
+
+# Boot configuration for the PF_Helper bot VM (Container-Optimized OS). bootstrap.sh
+# stores this file as the instance's `user-data` metadata.
+#
+# UNVERIFIED: this has not booted a real VM yet (rollout Phase 5 has not been run).
+# README.md in this directory lists what was checked against Google's documentation
+# and what was not.
+#
+# Container-Optimized OS runs `write_files` and `runcmd` on every boot, and /etc does
+# not survive a reboot, so the unit is written and started each time. That is also why
+# `systemctl enable` is not used: Google documents that it does not work from here.
+#
+# Nothing secret is in this file or in any other metadata. The container fetches its
+# secrets itself (entrypoint.py), using the VM's service account.
+
+write_files:
+  - path: /etc/pf-helper/run-bot.sh
+    permissions: "0755"
+    owner: root
+    content: |
+      #!/bin/bash
+      # Started by pf-helper-bot.service. Runs the bot container in the foreground, so
+      # the unit's state is the container's state and systemd restarts it when it exits.
+      set -euo pipefail
+
+      readonly NAME="pf-helper-bot"
+      # /mnt/stateful_partition survives reboots and image updates.
+      readonly STATE_DIR="/mnt/stateful_partition/pf-helper"
+      # The user the image runs as. A bind mount keeps the host's ownership, and nothing
+      # in the container runs as root to fix it.
+      readonly APP_UID_GID="10001:10001"
+      # Variable to secret name. Names only: the values never leave Secret Manager
+      # except into the container's own memory.
+      readonly SECRETS="DISCORD_BOT_TOKEN=discord-bot-token,CLAUDE_CODE_OAUTH_TOKEN=claude-oauth-token"
+
+      metadata() {
+        curl --silent --show-error --fail --max-time 10 \
+          --header "Metadata-Flavor: Google" \
+          "http://metadata.google.internal/computeMetadata/v1/$1"
+      }
+
+      # Which image to run is instance metadata, so this file is the same for every
+      # project and a rollback does not mean editing it.
+      image="$(metadata instance/attributes/pf-helper-image)"
+      [[ -n "$image" ]] || { echo "instance metadata has no pf-helper-image" >&2; exit 1; }
+
+      # docker-credential-gcr writes to $HOME/.docker, and root's own home is not
+      # writable here; the unit sets HOME.
+      # UNVERIFIED: that the directory the unit names works for this on a real VM.
+      mkdir -p "$HOME"
+      /usr/bin/docker-credential-gcr configure-docker --registries="${image%%/*}"
+
+      # A registry outage must not take down a bot whose image is already on the disk.
+      if ! /usr/bin/docker pull "$image"; then
+        echo "could not pull $image; starting the copy already on this VM, if there is one" >&2
+      fi
+
+      mkdir -p "$STATE_DIR/claude"
+      chown -R "$APP_UID_GID" "$STATE_DIR"
+      chmod 0700 "$STATE_DIR"
+
+      # Left behind only by a hard reset; `--rm` removes it otherwise.
+      /usr/bin/docker rm --force "$NAME" >/dev/null 2>&1 || true
+      # Each deploy leaves the previous image behind on a 30 GB disk.
+      /usr/bin/docker image prune --force >/dev/null 2>&1 || true
+
+      # --init: /ask starts one CLI process per question and something has to reap them.
+      # UNVERIFIED: that the bundled Claude CLI runs with every capability dropped and
+      # no-new-privileges set. If /ask fails here and works on a PC, try without them.
+      # No port is published: the bot only dials out.
+      # The log options cap what Docker keeps on disk; Cloud Logging has the history.
+      exec /usr/bin/docker run --rm --name "$NAME" \
+        --init \
+        --cap-drop ALL \
+        --security-opt no-new-privileges \
+        --log-opt max-size=10m --log-opt max-file=3 \
+        --volume "$STATE_DIR:/state" \
+        --env "PF_HELPER_GCP_SECRETS=$SECRETS" \
+        "$image"
+
+  - path: /etc/systemd/system/pf-helper-bot.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=PF_Helper Discord bot
+      Wants=network-online.target docker.service
+      After=network-online.target docker.service
+      # Never give up: a failed pull or a missing secret is retried until it is fixed.
+      StartLimitIntervalSec=0
+
+      [Service]
+      Environment=HOME=/var/lib/pf-helper
+      ExecStart=/bin/bash /etc/pf-helper/run-bot.sh
+      # `docker stop` sends the image's stop signal (SIGINT), which the bot handles.
+      # Without this, systemd's SIGTERM would reach a process that ignores it.
+      ExecStop=/usr/bin/docker stop -t 30 pf-helper-bot
+      TimeoutStopSec=60
+      Restart=always
+      # Each failed start reads the secrets again. A minute apart, a bot that cannot
+      # start takes days, not hours, to pass Secret Manager's free 10,000 reads a month.
+      RestartSec=60
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl start pf-helper-bot.service

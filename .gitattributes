@@ -3,3 +3,5 @@ Dockerfile text eol=lf
 # Shell scripts run on Linux (Cloud Shell, CI, containers). A CRLF checkout, which
 # autocrlf produces on Windows, breaks them there, so they are always LF.
 *.sh text eol=lf
+# The VM's boot config carries a bash script, which a CRLF would break the same way.
+deploy/gcp/cloud-init.yaml text eol=lf

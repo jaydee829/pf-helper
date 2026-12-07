@@ -22,6 +22,9 @@ REPO = Path(__file__).resolve().parent.parent
 GCP_DIR = REPO / "deploy" / "gcp"
 BOOTSTRAP = GCP_DIR / "bootstrap.sh"
 DEPLOY_MCP = GCP_DIR / "deploy-mcp.sh"
+DEPLOY_BOT = GCP_DIR / "deploy-bot.sh"
+CLOUD_INIT = GCP_DIR / "cloud-init.yaml"
+BOT_DOCKERFILE = GCP_DIR / "Dockerfile"
 
 PROJECT = "demo-project"
 PROJECT_NUMBER = "123456789012"
@@ -29,6 +32,11 @@ REGION = "us-central1"
 REPOSITORY_ID = "1254069261"
 MCP_SA = f"pf-helper-mcp@{PROJECT}.iam.gserviceaccount.com"
 DEPLOY_SA = f"pf-helper-deploy@{PROJECT}.iam.gserviceaccount.com"
+BOT_SA = f"pf-helper-bot@{PROJECT}.iam.gserviceaccount.com"
+ZONE = f"{REGION}-a"
+BOT_IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/pf-helper/bot"
+BOT_SECRETS = ("discord-bot-token", "claude-oauth-token")
+RESTART_ROLE = f"projects/{PROJECT}/roles/pfHelperBotRestart"
 DETERMINISTIC_HOST = f"pf-helper-mcp-{PROJECT_NUMBER}.{REGION}.run.app"
 HASH_HOST = "pf-helper-mcp-abc123xyz-uc.a.run.app"
 IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/pf-helper/mcp"
@@ -96,13 +104,42 @@ case "$all" in
     if [[ "$state" == existing ]]; then
       echo "pf-helper-mcp@__PROJECT__.iam.gserviceaccount.com"
       echo "pf-helper-deploy@__PROJECT__.iam.gserviceaccount.com"
+      echo "pf-helper-bot@__PROJECT__.iam.gserviceaccount.com"
     fi ;;
   *" secrets versions access "*) echo "__SENTINEL__" ;;
   *" secrets versions list "*)
-    for v in ${FAKE_VERSIONS:-}; do echo "$v"; done ;;
+    # FAKE_UNFILLED names one secret that has no version yet.
+    if [[ -z "${FAKE_UNFILLED:-}" || "$all" != *" $FAKE_UNFILLED "* ]]; then
+      for v in ${FAKE_VERSIONS:-}; do echo "$v"; done
+    fi ;;
   *" secrets list "*)
     if [[ "$state" == existing ]]; then
       echo "projects/__PROJECT_NUMBER__/secrets/mcp-access-token"
+      echo "projects/__PROJECT_NUMBER__/secrets/discord-bot-token"
+      echo "projects/__PROJECT_NUMBER__/secrets/claude-oauth-token"
+    fi ;;
+  *" compute networks subnets list "*)
+    if [[ "$state" == existing ]]; then echo "pf-helper-bot"; fi ;;
+  *" compute networks list "*)
+    if [[ "$state" == existing ]]; then echo "pf-helper-bot"; fi ;;
+  *" compute firewall-rules list "*)
+    # FAKE_FIREWALL: space-separated rules, each name|network|direction.
+    for rule in ${FAKE_FIREWALL:-}; do echo "${rule//|/$'\t'}"; done ;;
+  *" compute instances list "*)
+    if [[ "${FAKE_VM:-0}" == 1 || -e "$FAKE_LOG.vm" ]]; then
+      printf 'pf-helper-bot	%s
+' "${FAKE_VM_ZONE:-us-central1-a}"
+    fi ;;
+  *" compute instances create "*)
+    for arg in "$@"; do
+      if [[ "$arg" == --metadata-from-file=user-data=* ]]; then
+        cp "${arg#--metadata-from-file=user-data=}" "$FAKE_LOG.user-data"
+      fi
+    done
+    : >"$FAKE_LOG.vm" ;;
+  *" iam roles list "*)
+    if [[ "$state" == existing ]]; then
+      echo "projects/__PROJECT__/roles/pfHelperBotRestart"
     fi ;;
   *" workload-identity-pools providers list "*)
     if [[ "$state" == existing ]]; then
@@ -412,6 +449,22 @@ class Sandbox:
             **fake,
         )
 
+    def deploy_bot(self, *args: str, state: str = "existing", **fake: str) -> Result:
+        """Run deploy-bot.sh for the demo project, building from a stub Dockerfile."""
+        fake.setdefault("VERSIONS", "1")
+        return self.run(
+            DEPLOY_BOT,
+            "--project",
+            PROJECT,
+            "--source",
+            self.source.as_posix(),
+            "--image-tag",
+            "0123abc",
+            *args,
+            state=state,
+            **fake,
+        )
+
     def ci_deploy(self, *args: str, **fake: str) -> Result:
         """Run deploy-mcp.sh as the workflow does, against a service that exists."""
         fake.setdefault("SERVICE", "1")
@@ -433,6 +486,7 @@ def _mutations(result: Result) -> list[list[str]]:
     """The gcloud calls that would change something in the cloud."""
     verbs = {"create", "create-oidc", "update-oidc", "enable", "enable-enforce", "deploy", "update"}
     verbs |= {"add-iam-policy-binding", "set-iam-policy", "add", "delete", "destroy"}
+    verbs |= {"add-metadata", "stop", "start"}
     changing = [args for args in result.tool("gcloud") if verbs & set(args[:5])]
     changing += [a for a in result.tool("gcloud") if a[:2] == ["auth", "configure-docker"]]
     return changing
@@ -460,7 +514,7 @@ def _condition_allows(condition: str, claims: dict[str, str]) -> bool:
 # --- the files themselves ----------------------------------------------------------
 
 
-@pytest.mark.parametrize("script", [BOOTSTRAP, DEPLOY_MCP], ids=lambda p: p.name)
+@pytest.mark.parametrize("script", [BOOTSTRAP, DEPLOY_MCP, DEPLOY_BOT], ids=lambda p: p.name)
 def test_script_parses_and_has_unix_line_endings(script: Path):
     data = script.read_bytes()
     assert data.startswith(b"#!/usr/bin/env bash\n")
@@ -495,14 +549,6 @@ def test_bootstrap_rejects_bad_arguments_with_one_line(sandbox: Sandbox, args, m
     assert result.calls == []
 
 
-def test_bootstrap_bot_stage_refuses_and_touches_nothing(sandbox: Sandbox):
-    result = sandbox.bootstrap("--stage", "bot")
-    assert result.returncode != 0
-    assert "not implemented" in result.stderr
-    assert "Phase 5" in result.stderr
-    assert result.calls == []
-
-
 def test_bootstrap_dry_run_calls_nothing_and_prints_the_plan(sandbox: Sandbox):
     result = sandbox.bootstrap("--stage", "all", "--dry-run")
     assert result.returncode == 0, result.output
@@ -517,6 +563,12 @@ def test_bootstrap_dry_run_calls_nothing_and_prints_the_plan(sandbox: Sandbox):
         "gcloud iam service-accounts create pf-helper-deploy",
         "gcloud iam workload-identity-pools create pf-helper-github",
         "providers create-oidc github-actions",
+        "gcloud iam service-accounts create pf-helper-bot",
+        "gcloud secrets create discord-bot-token",
+        "gcloud secrets create claude-oauth-token",
+        "gcloud compute networks create pf-helper-bot",
+        "gcloud compute instances create pf-helper-bot",
+        "gcloud iam roles create pfHelperBotRestart",
     ):
         assert expected in result.stdout
 
@@ -545,9 +597,11 @@ def test_bootstrap_on_an_empty_project_creates_everything(sandbox: Sandbox):
     result = sandbox.bootstrap("--stage", "all")
     assert result.returncode == 0, result.output
 
-    (enable,) = result.gcloud("services", "enable")
+    # The bot stage enables its own two, so it can run where base ran before it existed.
+    enable, bot_enable = result.gcloud("services", "enable")
     for api in ("run.googleapis.com", "secretmanager.googleapis.com", "sts.googleapis.com"):
         assert api in enable
+    assert "compute.googleapis.com" in bot_enable
 
     (repo,) = result.gcloud("artifacts", "repositories", "create")
     assert repo[3] == "pf-helper"
@@ -574,7 +628,7 @@ def test_bootstrap_on_an_empty_project_creates_everything(sandbox: Sandbox):
     ]
 
     created_accounts = [args[3] for args in result.gcloud("iam", "service-accounts", "create")]
-    assert created_accounts == ["pf-helper-mcp", "pf-helper-deploy"]
+    assert created_accounts == ["pf-helper-mcp", "pf-helper-deploy", "pf-helper-bot"]
     assert len(result.gcloud("iam", "workload-identity-pools", "create")) == 1
     assert len(result.gcloud("iam", "workload-identity-pools", "providers", "create-oidc")) == 1
     # Nothing relies on whichever project gcloud happens to have configured.
@@ -585,10 +639,13 @@ def test_bootstrap_creates_the_secret_empty_and_never_touches_a_value(sandbox: S
     result = sandbox.bootstrap("--stage", "all")
     assert result.returncode == 0, result.output
 
-    (secret,) = result.gcloud("secrets", "create")
-    assert secret[2] == "mcp-access-token"
-    assert not any(arg.startswith("--data-file") for arg in secret)
-    assert result.gcloud("secrets", "versions") == []
+    created = result.gcloud("secrets", "create")
+    assert [secret[2] for secret in created] == ["mcp-access-token", *BOT_SECRETS]
+    assert not any(arg.startswith("--data-file") for secret in created for arg in secret)
+    # Asking which versions exist is allowed; adding or reading one is not.
+    assert {tuple(args[:3]) for args in result.gcloud("secrets", "versions")} <= {
+        ("secrets", "versions", "list")
+    }
     assert SENTINEL_TOKEN not in result.output
 
     # The owner is told how to enter it, piped from a generator so it is never typed.
@@ -625,14 +682,18 @@ def test_bootstrap_refuses_to_write_back_a_policy_without_bindings(sandbox: Sand
 
 
 def test_bootstrap_second_run_creates_nothing(sandbox: Sandbox):
-    result = sandbox.bootstrap("--stage", "all", state="existing", SERVICE="1")
+    result = sandbox.bootstrap(
+        "--stage", "all", state="existing", SERVICE="1", VM="1", VERSIONS="1"
+    )
     assert result.returncode == 0, result.output
 
     changing = _mutations(result)
-    # Enabling an API that is on, and adding a binding that is there, change nothing;
-    # everything else must have been skipped.
-    assert {" ".join(args[:2]) for args in changing if "add-iam-policy-binding" not in args} == {
-        "services enable"
+    # Enabling an API that is on, adding a binding that is there and storing the same
+    # boot config again change nothing; everything else must have been skipped.
+    assert {" ".join(args[:3]) for args in changing if "add-iam-policy-binding" not in args} == {
+        "services enable run.googleapis.com",
+        "services enable compute.googleapis.com",
+        "compute instances add-metadata",
     }
     assert not any("create" in arg for args in result.tool("gcloud") for arg in args[:5])
     assert result.gcloud("projects", "set-iam-policy") == []
@@ -736,9 +797,11 @@ def test_deploy_identity_holds_single_resource_roles_and_no_secret_access(
     assert result.returncode == 0, result.output
 
     grants = _bindings(result)
-    # No grant of any kind is made on the project itself.
-    assert all(kind != "projects" for kind, *_ in grants)
-    assert result.gcloud("projects", "add-iam-policy-binding") == []
+    # The one grant on the project itself is the bot's right to write logs, a role
+    # that cannot be granted on anything smaller.
+    assert [grant for grant in grants if grant[0] == "projects"] == [
+        ("projects", PROJECT, f"serviceAccount:{BOT_SA}", "roles/logging.logWriter")
+    ]
 
     deploy_grants = {(k, r, role) for k, r, member, role in grants if "pf-helper-deploy" in member}
     assert deploy_grants == {
@@ -749,8 +812,11 @@ def test_deploy_identity_holds_single_resource_roles_and_no_secret_access(
     assert not any("secret" in role.lower() for _, _, role in deploy_grants)
 
     secret_grants = [(r, member, role) for kind, r, member, role in grants if kind == "secrets"]
+    accessor = "roles/secretmanager.secretAccessor"
     assert secret_grants == [
-        ("mcp-access-token", f"serviceAccount:{MCP_SA}", "roles/secretmanager.secretAccessor")
+        ("mcp-access-token", f"serviceAccount:{MCP_SA}", accessor),
+        ("discord-bot-token", f"serviceAccount:{BOT_SA}", accessor),
+        ("claude-oauth-token", f"serviceAccount:{BOT_SA}", accessor),
     ]
 
 
@@ -981,3 +1047,455 @@ def test_deploy_can_use_the_recommended_public_access_form(sandbox: Sandbox):
     (deploy,) = result.gcloud("run", "deploy")
     assert "--no-invoker-iam-check" in deploy
     assert "--allow-unauthenticated" not in deploy
+
+
+# --- bootstrap.sh: the bot stage -------------------------------------------------------
+
+
+def _metadata(args: list[str]) -> dict[str, str]:
+    """The `--metadata=key=value,...` pairs of one gcloud call."""
+    return dict(pair.split("=", 1) for pair in _flag(args, "metadata").split(","))
+
+
+def test_bot_stage_first_pass_prepares_everything_but_the_vm(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "bot")
+    assert result.returncode == 0, result.output
+
+    (enable,) = result.gcloud("services", "enable")
+    assert "compute.googleapis.com" in enable
+    assert "logging.googleapis.com" in enable
+
+    assert [args[3] for args in result.gcloud("iam", "service-accounts", "create")] == [
+        "pf-helper-bot"
+    ]
+    created = result.gcloud("secrets", "create")
+    assert [secret[2] for secret in created] == list(BOT_SECRETS)
+    assert not any(arg.startswith("--data-file") for secret in created for arg in secret)
+
+    (network,) = result.gcloud("compute", "networks", "create")
+    assert network[3] == "pf-helper-bot"
+    # Custom mode: no subnets, and so no address space, in regions the bot is not in.
+    assert _flag(network, "subnet-mode") == "custom"
+    (subnet,) = result.gcloud("compute", "networks", "subnets", "create")
+    assert _flag(subnet, "network") == "pf-helper-bot"
+    assert _flag(subnet, "region") == REGION
+
+    # No VM until both secrets hold a value: it would only restart in a loop.
+    assert result.gcloud("compute", "instances", "create") == []
+    assert "has no value yet" in result.stdout
+    assert "--stage bot" in result.stdout
+
+
+def test_bot_stage_never_opens_the_firewall(sandbox: Sandbox):
+    for fake in ({}, {"VERSIONS": "1"}):
+        result = sandbox.bootstrap("--stage", "bot", state="existing", **fake)
+        assert result.returncode == 0, result.output
+        writes = [
+            args
+            for args in result.gcloud("compute", "firewall-rules")
+            if args[2] not in {"list", "describe"}
+        ]
+        assert writes == []
+        sandbox.log.unlink()
+
+
+def test_bot_stage_reports_inbound_rules_somebody_added(sandbox: Sandbox):
+    rules = "allow-ssh|pf-helper-bot|INGRESS other|default|INGRESS out|pf-helper-bot|EGRESS"
+    result = sandbox.bootstrap("--stage", "bot", state="existing", FIREWALL=rules)
+    assert result.returncode == 0, result.output
+    assert "allow-ssh" in result.stdout
+    assert "gcloud compute firewall-rules delete allow-ssh" in result.stdout
+    # A rule on another network, or one for outbound traffic, is not the bot's concern.
+    assert "firewall-rules delete other" not in result.stdout
+    assert "firewall-rules delete out" not in result.stdout
+
+
+def test_bot_identity_can_read_its_two_secrets_pull_images_and_write_logs(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "bot")
+    assert result.returncode == 0, result.output
+
+    bot = f"serviceAccount:{BOT_SA}"
+    grants = _bindings(result)
+    assert all(member == bot for _, _, member, _ in grants)
+    assert {(kind, resource, role) for kind, resource, _, role in grants} == {
+        ("secrets", "discord-bot-token", "roles/secretmanager.secretAccessor"),
+        ("secrets", "claude-oauth-token", "roles/secretmanager.secretAccessor"),
+        ("artifacts repositories", "pf-helper", "roles/artifactregistry.reader"),
+        ("projects", PROJECT, "roles/logging.logWriter"),
+    }
+    # It cannot read the MCP server's token.
+    assert not any(resource == "mcp-access-token" for _, resource, _, _ in grants)
+
+
+def test_bot_stage_never_reads_generates_or_prints_a_secret(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "bot", state="existing", VERSIONS="1")
+    assert result.returncode == 0, result.output
+    assert {tuple(args[:3]) for args in result.gcloud("secrets", "versions")} == {
+        ("secrets", "versions", "list")
+    }
+    assert SENTINEL_TOKEN not in result.output
+    assert not any(SENTINEL_TOKEN in arg for call in result.calls for arg in call)
+    # The owner is shown how to enter each value without it reaching the screen or
+    # the shell history.
+    for secret in BOT_SECRETS:
+        assert (
+            f"gcloud secrets versions add {secret} --data-file=- --project={PROJECT}"
+            in result.stdout
+        )
+    assert "read -rs" in result.stdout
+    # Unlike the MCP token, these are issued elsewhere and must not be invented here.
+    assert "openssl" not in result.stdout
+
+
+def test_bot_vm_is_created_free_tier_shaped_shielded_and_without_secrets(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "bot", state="existing", VERSIONS="1")
+    assert result.returncode == 0, result.output
+
+    (vm,) = result.gcloud("compute", "instances", "create")
+    assert vm[3] == "pf-helper-bot"
+    assert _flag(vm, "project") == PROJECT
+    assert _flag(vm, "zone") == ZONE
+    assert _flag(vm, "machine-type") == "e2-micro"
+    assert _flag(vm, "boot-disk-size") == "30GB"
+    assert _flag(vm, "boot-disk-type") == "pd-standard"
+    assert _flag(vm, "image-family") == "cos-stable"
+    assert _flag(vm, "image-project") == "cos-cloud"
+    assert _flag(vm, "network") == "pf-helper-bot"
+    assert _flag(vm, "subnet") == "pf-helper-bot"
+    assert _flag(vm, "service-account") == BOT_SA
+    assert _flag(vm, "scopes") == "cloud-platform"
+    for switch in ("--shielded-secure-boot", "--shielded-vtpm", "--shielded-integrity-monitoring"):
+        assert switch in vm
+    # It needs an external address to dial out; spot capacity would stop it at will.
+    assert "--no-address" not in vm
+    assert not any("preemptible" in arg.lower() or "spot" in arg.lower() for arg in vm)
+
+    metadata = _metadata(vm)
+    assert metadata == {
+        "pf-helper-image": f"{BOT_IMAGE}:live",
+        "google-logging-enabled": "true",
+        "enable-oslogin": "TRUE",
+        "block-project-ssh-keys": "TRUE",
+    }
+    stored = Path(f"{sandbox.log}.user-data").read_bytes()
+    assert stored == CLOUD_INIT.read_bytes()
+    assert SENTINEL_TOKEN not in " ".join(vm)
+
+
+def test_bot_vm_waits_until_every_secret_has_a_value(sandbox: Sandbox):
+    result = sandbox.bootstrap(
+        "--stage", "bot", state="existing", VERSIONS="1", UNFILLED="claude-oauth-token"
+    )
+    assert result.returncode == 0, result.output
+    assert result.gcloud("compute", "instances", "create") == []
+    assert "claude-oauth-token" in result.stdout
+    assert "has no value yet" in result.stdout
+
+
+def test_an_existing_bot_vm_gets_its_boot_config_refreshed_not_recreated(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "bot", state="existing", VERSIONS="1", VM="1")
+    assert result.returncode == 0, result.output
+    assert result.gcloud("compute", "instances", "create") == []
+    assert result.gcloud("compute", "instances", "delete") == []
+    (refresh,) = result.gcloud("compute", "instances", "add-metadata")
+    assert refresh[3] == "pf-helper-bot"
+    assert _flag(refresh, "zone") == ZONE
+    assert _flag(refresh, "metadata-from-file").startswith("user-data=")
+    # Which image the VM runs is left alone: a rollback may have pinned it.
+    assert not any(arg.startswith("--metadata=") for arg in refresh)
+    assert "next start" in result.stdout
+
+
+def test_deploy_identity_may_only_restart_the_one_vm(sandbox: Sandbox):
+    fresh = sandbox.bootstrap("--stage", "bot")
+    assert fresh.returncode == 0, fresh.output
+    (role,) = fresh.gcloud("iam", "roles", "create")
+    assert role[3] == "pfHelperBotRestart"
+    assert set(_flag(role, "permissions").split(",")) == {
+        "compute.instances.get",
+        "compute.instances.start",
+        "compute.instances.stop",
+    }
+    # There is no VM to grant it on yet.
+    assert fresh.gcloud("compute", "instances", "add-iam-policy-binding") == []
+
+    sandbox.log.unlink()
+    result = sandbox.bootstrap("--stage", "bot", state="existing", VERSIONS="1", VM="1")
+    assert result.returncode == 0, result.output
+    assert result.gcloud("iam", "roles", "create") == []
+    (grant,) = result.gcloud("compute", "instances", "add-iam-policy-binding")
+    assert grant[3] == "pf-helper-bot"
+    assert _flag(grant, "zone") == ZONE
+    assert _flag(grant, "member") == f"serviceAccount:{DEPLOY_SA}"
+    assert _flag(grant, "role") == RESTART_ROLE
+    # Still nothing for the deploy identity on the project or on any secret.
+    assert not any(
+        "pf-helper-deploy" in member and kind in {"projects", "secrets"}
+        for kind, _, member, _ in _bindings(result)
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--region", "europe-west1"], "free tier"),
+        (["--machine-type", "e2-small"], "free tier"),
+        (["--zone", "us-east1-b"], "is not in region"),
+    ],
+)
+def test_bot_stage_refuses_a_shape_outside_the_free_tier(sandbox: Sandbox, args, message):
+    result = sandbox.bootstrap("--stage", "bot", *args)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert result.calls == []
+
+
+def test_bot_stage_accepts_a_paid_shape_when_told_to(sandbox: Sandbox):
+    result = sandbox.bootstrap(
+        "--stage",
+        "bot",
+        "--machine-type",
+        "e2-small",
+        "--outside-free-tier",
+        state="existing",
+        VERSIONS="1",
+    )
+    assert result.returncode == 0, result.output
+    (vm,) = result.gcloud("compute", "instances", "create")
+    assert _flag(vm, "machine-type") == "e2-small"
+
+
+def test_the_other_stages_do_not_care_about_the_free_tier_region(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "mcp", "--region", "europe-west1")
+    assert result.returncode == 0, result.output
+
+
+def test_bot_stage_dry_run_calls_nothing(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "bot", "--dry-run")
+    assert result.returncode == 0, result.output
+    assert result.calls == []
+    assert "gcloud compute instances create pf-helper-bot" in result.stdout
+    assert "--machine-type=e2-micro" in result.stdout
+
+
+# --- the VM's boot configuration -------------------------------------------------------
+
+
+def _cloud_init_file(path: str) -> str:
+    """The `content` of one `write_files` entry in cloud-init.yaml, without its indent."""
+    lines = CLOUD_INIT.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  - path: {path}")
+    body = lines.index("    content: |", start) + 1
+    collected = []
+    for line in lines[body:]:
+        if line.strip() and not line.startswith("      "):
+            break
+        collected.append(line[6:])
+    return "\n".join(collected).rstrip() + "\n"
+
+
+def test_cloud_init_is_a_cloud_config_with_unix_line_endings():
+    data = CLOUD_INIT.read_bytes()
+    assert data.startswith(b"#cloud-config\n")
+    assert b"\r" not in data, "the embedded script fails on the VM with CRLF; see .gitattributes"
+    assert b"\t" not in data, "YAML does not allow tabs for indentation"
+    rules = (REPO / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "deploy/gcp/cloud-init.yaml text eol=lf" in rules
+
+
+def test_cloud_init_starts_the_unit_on_every_boot():
+    text = CLOUD_INIT.read_text(encoding="utf-8")
+    runcmd = text[text.index("\nruncmd:") :]
+    assert "systemctl daemon-reload" in runcmd
+    assert "systemctl start pf-helper-bot.service" in runcmd
+    # Google documents that `systemctl enable` does not work from cloud-init here.
+    assert "systemctl enable" not in runcmd
+
+
+def test_the_unit_restarts_the_bot_and_stops_it_with_the_images_signal():
+    unit = _cloud_init_file("/etc/systemd/system/pf-helper-bot.service")
+    assert "Restart=always" in unit
+    assert "StartLimitIntervalSec=0" in unit
+    assert "ExecStart=/bin/bash /etc/pf-helper/run-bot.sh" in unit
+    # systemd's own SIGTERM would be ignored by the bot; `docker stop` sends SIGINT.
+    assert "ExecStop=/usr/bin/docker stop" in unit
+    # docker-credential-gcr needs a HOME it can write to.
+    assert "Environment=HOME=" in unit
+
+
+def test_the_start_script_parses_and_runs_the_container_as_designed(tmp_path: Path):
+    script = _cloud_init_file("/etc/pf-helper/run-bot.sh")
+    assert script.startswith("#!/bin/bash\n")
+    path = tmp_path / "run-bot.sh"
+    path.write_text(script, encoding="utf-8", newline="\n")
+    checked = subprocess.run([BASH, "-n", path.as_posix()], capture_output=True, check=False)
+    assert checked.returncode == 0, checked.stderr.decode()
+
+    assert "docker-credential-gcr configure-docker" in script
+    assert "docker pull" in script
+    # The state directory survives reboots and belongs to the user the image runs as.
+    assert 'STATE_DIR="/mnt/stateful_partition/pf-helper"' in script
+    assert 'APP_UID_GID="10001:10001"' in script
+    assert 'chown -R "$APP_UID_GID" "$STATE_DIR"' in script
+    assert '--volume "$STATE_DIR:/state"' in script
+    assert (
+        "DISCORD_BOT_TOKEN=discord-bot-token,CLAUDE_CODE_OAUTH_TOKEN=claude-oauth-token" in script
+    )
+    # `exec`, so the unit tracks the container; no published port; no value passed in.
+    assert "exec /usr/bin/docker run" in script
+    docker_run = script[script.index("exec /usr/bin/docker run") :]
+    assert "--publish" not in docker_run and " -p " not in docker_run
+    assert "ANTHROPIC_API_KEY" not in script
+    assert "--privileged" not in script
+    # The start command is the image's own, so the entrypoint and `pf-helper bot` run.
+    assert script.rstrip().endswith('"$image"')
+
+
+def test_the_uid_in_cloud_init_matches_the_generic_image():
+    dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    assert "ARG APP_UID=10001" in dockerfile
+    assert "ARG APP_GID=10001" in dockerfile
+
+
+# --- the image the VM runs -------------------------------------------------------------
+
+
+def _instructions(dockerfile: Path) -> list[str]:
+    lines = dockerfile.read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if line.strip() and not line.startswith("#")]
+
+
+def test_the_vm_image_is_the_generic_bot_image_plus_the_entrypoint():
+    assert b"\r" not in BOT_DOCKERFILE.read_bytes()
+    assert _instructions(BOT_DOCKERFILE) == [
+        "ARG BOT_IMAGE=pf-helper-bot",
+        "FROM ${BOT_IMAGE}",
+        "COPY --chmod=0444 entrypoint.py /opt/pf-helper-gcp/entrypoint.py",
+        'ENTRYPOINT ["python", "/opt/pf-helper-gcp/entrypoint.py"]',
+        # ENTRYPOINT clears an inherited CMD, so the bot's command has to be restated,
+        # and in exec form, or a shell would sit between the bot and its stop signal.
+        'CMD ["pf-helper", "bot"]',
+    ]
+    assert (GCP_DIR / "entrypoint.py").is_file()
+
+
+def test_the_generic_dockerfile_still_knows_nothing_of_the_entrypoint():
+    assert "entrypoint" not in (REPO / "Dockerfile").read_text(encoding="utf-8").lower()
+
+
+# --- deploy-bot.sh ---------------------------------------------------------------------
+
+
+def test_deploy_bot_requires_a_project(sandbox: Sandbox):
+    result = sandbox.run(DEPLOY_BOT)
+    assert result.returncode != 0
+    assert "--project is required" in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+    assert result.calls == []
+
+
+def test_deploy_bot_dry_run_calls_nothing(sandbox: Sandbox):
+    result = sandbox.deploy_bot("--dry-run")
+    assert result.returncode == 0, result.output
+    assert result.calls == []
+    assert "docker build" in result.stdout
+    assert "gcloud compute instances stop pf-helper-bot" in result.stdout
+    assert "gcloud compute instances start pf-helper-bot" in result.stdout
+
+
+def test_deploy_bot_builds_both_layers_pushes_and_restarts_the_vm(sandbox: Sandbox):
+    result = sandbox.deploy_bot(VM="1")
+    assert result.returncode == 0, result.output
+
+    generic, layered = [args for args in result.tool("docker") if args[0] == "build"]
+    assert generic[generic.index("--target") + 1] == "bot"
+    assert generic[generic.index("--platform") + 1] == "linux/amd64"
+    assert generic[generic.index("-t") + 1] == "pf-helper-bot:0123abc"
+    assert generic[-1] == sandbox.source.as_posix()
+    cache_bust = generic[generic.index("--build-arg") + 1]
+    assert cache_bust.removeprefix("INDEX_CACHE_BUST=").isdigit()
+
+    # The Google-specific layer is built from deploy/gcp/, on top of exactly that image.
+    assert layered[layered.index("--build-arg") + 1] == "BOT_IMAGE=pf-helper-bot:0123abc"
+    assert layered[layered.index("-t") + 1] == f"{BOT_IMAGE}:0123abc"
+    assert Path(layered[layered.index("-f") + 1]).name == "Dockerfile"
+    assert Path(layered[layered.index("-f") + 1]).parent.name == "gcp"
+    assert "--target" not in layered
+
+    assert ["tag", f"{BOT_IMAGE}:0123abc", f"{BOT_IMAGE}:live"] in result.tool("docker")
+    pushes = [args[1] for args in result.tool("docker") if args[0] == "push"]
+    assert pushes == [f"{BOT_IMAGE}:0123abc", f"{BOT_IMAGE}:live"]
+
+    restart = [args[2] for args in result.gcloud("compute", "instances")]
+    assert restart == ["list", "stop", "start"]
+    for verb in ("stop", "start"):
+        (call,) = result.gcloud("compute", "instances", verb)
+        assert call[3] == "pf-helper-bot"
+        assert _flag(call, "zone") == ZONE
+        assert _flag(call, "project") == PROJECT
+    assert "gcloud logging read" in result.stdout
+
+
+def test_deploy_bot_without_a_vm_pushes_and_says_what_to_run_next(sandbox: Sandbox):
+    result = sandbox.deploy_bot()
+    assert result.returncode == 0, result.output
+    assert len([args for args in result.tool("docker") if args[0] == "push"]) == 2
+    assert result.gcloud("compute", "instances", "stop") == []
+    assert result.gcloud("compute", "instances", "start") == []
+    assert (
+        f"bootstrap.sh --project {PROJECT} --region {REGION} --zone {ZONE} --stage bot"
+        in result.stdout
+    )
+
+
+def test_deploy_bot_can_leave_the_vm_running(sandbox: Sandbox):
+    result = sandbox.deploy_bot("--no-restart", VM="1")
+    assert result.returncode == 0, result.output
+    assert result.gcloud("compute", "instances", "stop") == []
+    assert result.gcloud("compute", "instances", "start") == []
+
+
+def test_deploy_bot_stops_before_building_when_a_secret_is_empty(sandbox: Sandbox):
+    result = sandbox.deploy_bot(VM="1", UNFILLED="discord-bot-token")
+    assert result.returncode != 0
+    assert "discord-bot-token" in result.stderr
+    assert "no enabled version" in result.stderr
+    assert result.tool("docker") == [["info"]]
+    assert result.gcloud("compute", "instances", "stop") == []
+
+
+def test_deploy_bot_never_reads_or_prints_a_secret(sandbox: Sandbox):
+    result = sandbox.deploy_bot(VM="1")
+    assert result.returncode == 0, result.output
+    assert {tuple(args[:3]) for args in result.gcloud("secrets")} == {
+        ("secrets", "versions", "list")
+    }
+    assert SENTINEL_TOKEN not in result.output
+    assert not any(SENTINEL_TOKEN in arg for call in result.calls for arg in call)
+    # No value, and no variable that would carry one, reaches a build.
+    assert not any("TOKEN" in arg for args in result.tool("docker") for arg in args)
+
+
+def test_deploy_bot_does_not_start_a_vm_it_failed_to_stop(sandbox: Sandbox):
+    result = sandbox.deploy_bot(VM="1", FAIL=" compute instances stop ")
+    assert result.returncode != 0
+    assert result.gcloud("compute", "instances", "start") == []
+
+
+def test_deploy_bot_zone_must_be_in_the_region(sandbox: Sandbox):
+    result = sandbox.deploy_bot("--zone", "us-east1-b")
+    assert result.returncode != 0
+    assert "is not in region" in result.stderr
+    assert result.calls == []
+
+
+def test_bot_stage_will_not_make_a_second_vm_in_another_zone(sandbox: Sandbox):
+    # Listings give the zone as a full URL; only one e2-micro is free.
+    elsewhere = f"https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-f"
+    result = sandbox.bootstrap(
+        "--stage", "bot", state="existing", VERSIONS="1", VM="1", VM_ZONE=elsewhere
+    )
+    assert result.returncode != 0
+    assert "already exists in zone 'us-central1-f'" in result.stderr
+    assert result.gcloud("compute", "instances", "create") == []
+    assert result.gcloud("compute", "instances", "add-metadata") == []
