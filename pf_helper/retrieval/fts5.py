@@ -18,8 +18,14 @@ def _excerpt(text: str) -> str:
 
 
 class Fts5Retriever(Retriever):
-    def __init__(self, db_path: str | Path):
-        self._conn = db.connect(db_path)
+    def __init__(self, db_path: str | Path) -> None:
+        """Open the index at ``db_path`` read-only.
+
+        Raises:
+            pf_helper.store.db.IndexUnavailableError: The index is missing or
+                cannot be served; the message says how to rebuild it.
+        """
+        self._conn = db.open_index(db_path)
 
     def close(self) -> None:
         self._conn.close()
