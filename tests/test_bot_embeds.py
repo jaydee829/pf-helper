@@ -127,3 +127,46 @@ def test_close_names_picks_very_close_only():
 
 def test_close_names_empty_when_nothing_close():
     assert _close_names("Zxqwv", ["Grab", "Trip"]) == []
+
+
+def test_lookup_embed_says_what_a_renamed_entry_used_to_be_called():
+    d = EntryDetail(
+        id="trait:spellshape",
+        name="Spellshape",
+        category="trait",
+        text="Actions with the spellshape trait tweak your spells.",
+        former_names=["Metamagic"],
+        license="ORC",
+    )
+    e = lookup_embed(d)
+    assert e.description.startswith("*Formerly: Metamagic*\n\n")
+    assert "tweak your spells" in e.description
+    assert e.footer.text.startswith("ORC License · ")
+
+
+def test_lookup_embed_has_no_formerly_line_for_an_entry_that_kept_its_name():
+    d = EntryDetail(id="trait:x", name="X", category="trait", text="Body.")
+    assert lookup_embed(d).description == "Body."
+
+
+def test_search_embed_marks_licence_and_former_names_per_hit():
+    hits = [
+        SearchHit(
+            id="trait:spellshape",
+            name="Spellshape",
+            category="trait",
+            excerpt="tweak...",
+            source_url="https://2e.aonprd.com/Traits.aspx?ID=1",
+            license="ORC",
+            former_names=["Metamagic"],
+        ),
+        SearchHit(id="feat:old", name="Old Feat", category="feat", excerpt="old...", license="OGL"),
+        SearchHit(id="rules:r", name="Rule", category="rules", excerpt="r..."),
+    ]
+    first, second, third = search_embeds(hits).description.splitlines()[:3]
+    assert first.startswith(
+        "- [Spellshape](https://2e.aonprd.com/Traits.aspx?ID=1) (formerly Metamagic) · trait · ORC"
+    )
+    # No link to give: the name is shown plain rather than as an empty link.
+    assert second.startswith("- **Old Feat** · feat · OGL")
+    assert third.startswith("- **Rule** · rules — ")

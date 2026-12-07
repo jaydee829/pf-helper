@@ -13,6 +13,8 @@ from pf_helper.models import Entry
 
 # Columns the read path selects by name. An index built before one of these was
 # added opens cleanly and then fails on the first query, so it is checked up front.
+# `license` and `former_names` are deliberately not here: the read path treats
+# them as optional, so an index built before they existed keeps being served.
 _REQUIRED_ENTRY_COLUMNS = frozenset(
     {
         "id",
@@ -26,6 +28,10 @@ _REQUIRED_ENTRY_COLUMNS = frozenset(
         "source_url",
     }
 )
+
+
+# A name cannot contain a line break, and FTS5 treats one as a token separator.
+_FORMER_NAME_SEP = "\n"
 
 
 class IndexUnavailableError(Exception):
@@ -168,14 +174,17 @@ def insert_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
             e.text,
             json.dumps([list(pair) for pair in e.stats]),
             e.source_url,
+            e.license,
+            _FORMER_NAME_SEP.join(e.former_names),
             e.raw_json,
         )
         for e in entries
     ]
     conn.executemany(
         "INSERT OR REPLACE INTO entries "
-        "(id, name, category, traits, level, source_book, text, stats_json, source_url, raw_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "(id, name, category, traits, level, source_book, text, stats_json, source_url, "
+        "license, former_names, raw_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
     # Sync strategy: this is an external-content FTS5 table with no triggers,
@@ -190,14 +199,52 @@ def insert_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
 def get_by_name(
     conn: sqlite3.Connection, name: str, category: str | None = None
 ) -> sqlite3.Row | None:
-    if category:
-        cur = conn.execute(
-            "SELECT * FROM entries WHERE name = ? COLLATE NOCASE AND category = ? LIMIT 1",
-            (name, category),
-        )
-    else:
-        cur = conn.execute("SELECT * FROM entries WHERE name = ? COLLATE NOCASE LIMIT 1", (name,))
-    return cur.fetchone()
+    """Find one entry by exact name, falling back to a former name.
+
+    A current name always wins: the former-name lookup only runs when no entry
+    is called ``name``, so a renamed entry can never hide a live one.
+
+    Args:
+        conn: An open index connection.
+        name: The name to look for, matched case-insensitively.
+        category: Restrict the lookup to one category.
+
+    Returns:
+        The matching row, or None.
+    """
+    where = "category = ?" if category else "1 = 1"
+    params: tuple[str, ...] = (category,) if category else ()
+    row = conn.execute(
+        f"SELECT * FROM entries WHERE name = ? COLLATE NOCASE AND {where} LIMIT 1",
+        (name, *params),
+    ).fetchone()
+    if row is not None or not _has_column(conn, "former_names"):
+        return row
+    # instr over newline-fenced text rather than LIKE: a name may contain % or _.
+    # ORDER BY rowid keeps the answer stable should two entries share a former name.
+    return conn.execute(
+        "SELECT * FROM entries WHERE former_names != '' "
+        "AND instr(char(10) || lower(former_names) || char(10), "
+        "char(10) || lower(?) || char(10)) > 0 "
+        f"AND {where} ORDER BY rowid LIMIT 1",
+        (name, *params),
+    ).fetchone()
+
+
+def _has_column(conn: sqlite3.Connection, column: str) -> bool:
+    return any(row["name"] == column for row in conn.execute("PRAGMA table_info(entries)"))
+
+
+def row_license(row: sqlite3.Row) -> str | None:
+    """Licence tag of an entry row; None if unknown or the index predates the column."""
+    return (row["license"] or None) if "license" in row.keys() else None
+
+
+def row_former_names(row: sqlite3.Row) -> list[str]:
+    """Former names of an entry row; empty if none or the index predates the column."""
+    if "former_names" not in row.keys():
+        return []
+    return [n for n in (row["former_names"] or "").split(_FORMER_NAME_SEP) if n]
 
 
 def fts_search(

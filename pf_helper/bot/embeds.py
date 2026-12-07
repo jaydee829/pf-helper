@@ -5,12 +5,22 @@ from __future__ import annotations
 import discord
 
 from pf_helper.answer.base import Answer
-from pf_helper.attribution import SHORT_ATTRIBUTION
+from pf_helper.attribution import NOTICE_LINK, footer_text
 from pf_helper.models import EntryDetail, SearchHit
 
 _DESC_LIMIT = 4096
 _FIELD_LIMIT = 1024
 _MSG_LIMIT = 2000
+# Discord's cap on title + description + field names and values + footer.
+_EMBED_LIMIT = 6000
+# Room for statblock fields in a lookup embed. With every other part at its
+# largest this still leaves the description some two thousand characters.
+_STATS_LIMIT = 1500
+
+# The notices link closes a description as its own paragraph. It is added after
+# the text above it has been cut to size, never before: a masked link cut in
+# half shows as raw markdown and goes nowhere.
+_NOTICE_SUFFIX = f"\n\n{NOTICE_LINK}"
 
 
 def truncate(text: str, limit: int) -> str:
@@ -21,11 +31,37 @@ def split_message(text: str, limit: int = _MSG_LIMIT) -> list[str]:
     return [text[i : i + limit] for i in range(0, len(text), limit)] or [""]
 
 
+def _fit_lines(lines: list[str], limit: int) -> str:
+    """Join as many whole lines as fit in ``limit``, so no link is cut mid-way."""
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        cost = len(line) + (1 if kept else 0)
+        if used + cost > limit:
+            break
+        kept.append(line)
+        used += cost
+    return "\n".join(kept)
+
+
+def _hit_line(hit: SearchHit) -> str:
+    name = f"[{hit.name}]({hit.source_url})" if hit.source_url else f"**{hit.name}**"
+    tags = [hit.category]
+    if hit.license:
+        tags.append(hit.license)
+    former = f" (formerly {', '.join(hit.former_names)})" if hit.former_names else ""
+    return f"- {name}{former} · {' · '.join(tags)} — {truncate(hit.excerpt, 120)}"
+
+
 def lookup_embed(detail: EntryDetail) -> discord.Embed:
+    """Embed for one entry: its text, statblock fields, links and licence."""
+    former = ""
+    if detail.former_names:
+        former = truncate(f"*Formerly: {', '.join(detail.former_names)}*", 300) + "\n\n"
     embed = discord.Embed(
         title=detail.name,
         url=detail.source_url or None,
-        description=truncate(detail.text, _DESC_LIMIT - 200),
+        description=former + truncate(detail.text, _DESC_LIMIT - 200 - len(former)),
     )
     embed.add_field(name="Category", value=detail.category, inline=True)
     if detail.level is not None:
@@ -34,30 +70,42 @@ def lookup_embed(detail: EntryDetail) -> discord.Embed:
         embed.add_field(
             name="Traits", value=truncate(", ".join(detail.traits), _FIELD_LIMIT), inline=False
         )
+    stats_room = _STATS_LIMIT
     for label, value in detail.stats.items():
         # Stay under Discord's 25-field embed limit, reserving room for the
-        # Source/AON fields below (PF2e stats are few, but the dict is unbounded).
-        if len(embed.fields) >= 22:
+        # Source/Links fields below (PF2e stats are few, but the dict is unbounded).
+        value = truncate(value, _FIELD_LIMIT)
+        stats_room -= len(label) + len(value)
+        if len(embed.fields) >= 22 or stats_room < 0:
             break
-        embed.add_field(name=label, value=truncate(value, _FIELD_LIMIT), inline=True)
+        embed.add_field(name=label, value=value, inline=True)
     if detail.source_book:
         embed.add_field(name="Source", value=detail.source_book, inline=False)
+    links = NOTICE_LINK
     if detail.source_url:
-        embed.add_field(name="AON", value=f"[Full entry]({detail.source_url})", inline=False)
-    embed.set_footer(text=SHORT_ATTRIBUTION)
+        with_entry = f"[Full entry on AON]({detail.source_url}) · {NOTICE_LINK}"
+        # The title already links to the entry, so that link is the one to drop.
+        links = with_entry if len(with_entry) <= _FIELD_LIMIT else NOTICE_LINK
+    embed.add_field(name="Links", value=links, inline=False)
+    embed.set_footer(text=footer_text(detail.license))
+    overflow = len(embed) - _EMBED_LIMIT
+    if overflow > 0:
+        # The description is what gives way: the fields hold the statblock and
+        # the notices link, and the footer is the attribution.
+        embed.description = truncate(embed.description, max(0, len(embed.description) - overflow))
     return embed
 
 
 def search_embeds(hits: list[SearchHit]) -> discord.Embed:
+    """Embed listing search hits, or a "no matches" embed when there are none."""
     if not hits:
         return discord.Embed(title="No matches", description="Nothing found. Try different terms.")
-    lines = [
-        f"- [{h.name}]({h.source_url}) · {h.category} — {truncate(h.excerpt, 120)}" for h in hits
-    ]
+    lines = [_hit_line(h) for h in hits]
     embed = discord.Embed(
-        title="Search results", description=truncate("\n".join(lines), _DESC_LIMIT)
+        title="Search results",
+        description=_fit_lines(lines, _DESC_LIMIT - len(_NOTICE_SUFFIX)) + _NOTICE_SUFFIX,
     )
-    embed.set_footer(text=SHORT_ATTRIBUTION)
+    embed.set_footer(text=footer_text())
     return embed
 
 
@@ -70,30 +118,31 @@ def lookup_miss_embed(name: str, suggestions: list[str], hits: list[SearchHit]) 
         if lines:
             lines.append("")
         lines.append("Closest matches:")
-        lines += [
-            f"- [{h.name}]({h.source_url}) · {h.category} — {truncate(h.excerpt, 120)}"
-            for h in hits
-        ]
+        lines += [_hit_line(h) for h in hits]
     else:
         lines.append("Nothing found. Try `/search`.")
+    # The excerpts are rules text; a bare list of suggested names is not.
+    suffix = _NOTICE_SUFFIX if hits else ""
     embed = discord.Embed(
-        title=f"No exact match for '{name}'",
-        description=truncate("\n".join(lines), _DESC_LIMIT),
+        title=truncate(f"No exact match for '{name}'", 256),
+        description=_fit_lines(lines, _DESC_LIMIT - len(suffix)) + suffix,
     )
     if hits:
-        # The excerpts are rules text; a bare list of suggested names is not.
-        embed.set_footer(text=SHORT_ATTRIBUTION)
+        embed.set_footer(text=footer_text())
     return embed
 
 
 def answer_embed(answer: Answer) -> discord.Embed:
+    """Embed for an /ask answer: the text, its sources, and how it was answered."""
     embed = discord.Embed(description=truncate(answer.text, _DESC_LIMIT - 200))
     if answer.sources:
-        links = "\n".join(f"[{name}]({url})" for name, url in answer.sources)
-        embed.add_field(
-            name="Sources (Archives of Nethys)", value=truncate(links, _FIELD_LIMIT), inline=False
-        )
-    footer = [SHORT_ATTRIBUTION]
+        links = _fit_lines([f"[{name}]({url})" for name, url in answer.sources], _FIELD_LIMIT)
+        if links:
+            embed.add_field(name="Sources (Archives of Nethys)", value=links, inline=False)
+    # Its own field rather than the end of the description: the answer is the
+    # model's markdown and can end in a list or a code block.
+    embed.add_field(name="Notices", value=NOTICE_LINK, inline=False)
+    footer = [footer_text()]
     if answer.engine == "cache" and answer.match_score is not None:
         footer.insert(0, f"answered via cache · similar question ({answer.match_score:.2f})")
     elif answer.engine:

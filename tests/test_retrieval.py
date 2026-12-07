@@ -129,3 +129,64 @@ def test_retriever_close_releases_the_index_file(tmp_path):
     r = _retriever(tmp_path)
     r.close()
     (tmp_path / "pf2e.db").unlink()  # on Windows this fails while a connection is open
+
+
+def test_retriever_serves_an_index_built_before_license_and_former_names(tmp_path):
+    # The owner's live index predates both columns; upgrading the code must not
+    # take the server down. The values simply appear after the next ingest.
+    from tests.test_db import _index_without_new_columns
+
+    r = Fts5Retriever(_index_without_new_columns(tmp_path / "pf2e.db"))
+    try:
+        detail = r.get("Frightened", category=None)
+        assert detail is not None
+        assert detail.license is None
+        assert detail.former_names == []
+        assert r.get("No Such Entry", category=None) is None
+        (hit,) = r.search("fear", category=None, limit=5)
+        assert hit.license is None
+        assert hit.former_names == []
+    finally:
+        r.close()
+
+
+def test_retriever_reports_license_and_former_names(tmp_path):
+    from pf_helper.models import Entry
+    from pf_helper.store import db
+
+    path = tmp_path / "pf2e.db"
+    conn = db.connect(path)
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                Entry(
+                    id="trait:spellshape",
+                    name="Spellshape",
+                    category="trait",
+                    traits=(),
+                    level=None,
+                    source_book="Player Core",
+                    text="Actions that tweak your spells.",
+                    raw_json="{}",
+                    license="ORC",
+                    former_names=("Metamagic",),
+                )
+            ],
+        )
+    finally:
+        conn.close()
+    r = Fts5Retriever(path)
+    try:
+        detail = r.get("Metamagic", category=None)
+        assert detail is not None
+        assert (detail.name, detail.license, detail.former_names) == (
+            "Spellshape",
+            "ORC",
+            ["Metamagic"],
+        )
+        (hit,) = r.search("metamagic", category=None, limit=5)
+        assert (hit.name, hit.license, hit.former_names) == ("Spellshape", "ORC", ["Metamagic"])
+    finally:
+        r.close()

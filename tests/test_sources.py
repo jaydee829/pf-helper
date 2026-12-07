@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from pf_helper.ingest.sources import AonSource, FoundrySource
@@ -105,6 +106,9 @@ class _FakeLinkIndex:
     def url_for(self, category, name):
         return self._m.get((category, name))
 
+    def renames(self):
+        return {}
+
 
 def test_foundry_uses_exact_link_when_index_matches():
     idx = _FakeLinkIndex({("feat", "Test Feat"): "https://2e.aonprd.com/Feats.aspx?ID=99"})
@@ -118,3 +122,348 @@ def test_foundry_falls_back_to_search_link_when_index_misses():
     src = FoundrySource(FIXTURE_ROOT, link_index=idx)
     cond = next(e for e in src.iter_entries() if e.name == "Frightened")
     assert cond.source_url == "https://2e.aonprd.com/Search.aspx?q=Frightened"
+
+
+def test_foundry_item_license_comes_from_system_publication():
+    feat = next(e for e in FoundrySource(FIXTURE_ROOT).iter_entries() if e.name == "Test Feat")
+    assert feat.license == "ORC"
+
+
+def test_foundry_actor_license_and_source_come_from_details_publication():
+    # Creatures and hazards are actors: Foundry keeps their publication block
+    # under `system.details`, not beside it as items do.
+    by_name = {e.name: e for e in FoundrySource(FIXTURE_ROOT).iter_entries()}
+    assert by_name["Test Beast"].license == "ORC"
+    assert by_name["Test Beast"].source_book == "Monster Core"
+    # The hazard's embedded action is ORC; the hazard itself is what is indexed.
+    assert by_name["Test Haunt"].license == "OGL"
+    assert by_name["Test Haunt"].source_book == "Pathfinder Bestiary"
+
+
+def test_foundry_entry_without_a_license_is_unknown():
+    cond = next(e for e in FoundrySource(FIXTURE_ROOT).iter_entries() if e.name == "Frightened")
+    assert cond.license is None
+
+
+def test_foundry_unrecognised_license_value_is_unknown(tmp_path):
+    pack = tmp_path / "pf2e" / "feats"
+    pack.mkdir(parents=True)
+    for i, value in enumerate(["CC-BY", "", None, 3, "orc"]):
+        doc = {
+            "_id": f"id{i}",
+            "name": f"Feat {i}",
+            "type": "feat",
+            "system": {"publication": {"license": value, "title": "X"}},
+        }
+        (pack / f"feat-{i}.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert [e.license for e in FoundrySource(tmp_path).iter_entries()] == [None] * 5
+
+
+def _aon_dir(tmp_path, category, docs):
+    for doc in docs:
+        doc.setdefault("category", category)
+        doc.setdefault("markdown", f"Text of {doc['name']}.")
+    (tmp_path / f"{category}.json").write_text(json.dumps(docs), encoding="utf-8")
+    return tmp_path
+
+
+def test_aon_license_follows_the_edition_link(tmp_path):
+    _aon_dir(
+        tmp_path,
+        "language",
+        [
+            # Legacy and superseded by an entry this cache does not hold.
+            {"id": "language-1", "name": "Oldspeak", "remaster_id": ["language-900"]},
+            # A remastered entry that replaced a legacy one.
+            {"id": "language-2", "name": "Fey", "legacy_id": ["language-901"]},
+            # Neither link: nothing in the data says which licence it is under.
+            {"id": "language-3", "name": "Tanuki"},
+            # AON's "0" placeholder is not a link to anything.
+            {"id": "language-4", "name": "Wayang", "remaster_id": ["0"]},
+        ],
+    )
+    licenses = {e.name: e.license for e in AonSource(tmp_path).iter_entries()}
+    assert licenses == {"Oldspeak": "OGL", "Fey": "ORC", "Tanuki": None, "Wayang": None}
+
+
+def _aon_entries(tmp_path, docs_by_category):
+    for category, docs in docs_by_category.items():
+        _aon_dir(tmp_path, category, docs)
+    src = AonSource(tmp_path)
+    return {e.id: e for e in src.iter_entries()}, src.report
+
+
+def test_aon_superseded_duplicate_is_left_out(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "trait": [
+                {"id": "trait-1", "name": "Aberration", "remaster_id": ["trait-500"]},
+                {"id": "trait-500", "name": "Aberration", "legacy_id": ["trait-1"]},
+            ]
+        },
+    )
+    assert list(entries) == ["trait:aberration-trait-500"]
+    assert entries["trait:aberration-trait-500"].former_names == ()
+    assert report.skipped == {"trait": 1}
+    assert report.duplicates == {"trait": 1} and not report.renamed
+
+
+def test_aon_name_differing_only_in_case_or_punctuation_is_a_duplicate(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "heritage": [
+                {"id": "heritage-1", "name": "Fey-Touched Gnome", "remaster_id": ["heritage-2"]},
+                {"id": "heritage-2", "name": "Fey-touched Gnome"},
+            ]
+        },
+    )
+    assert [e.former_names for e in entries.values()] == [()]
+    assert report.duplicates == {"heritage": 1}
+
+
+def test_aon_renamed_entry_keeps_its_old_name_on_the_replacement(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "trait": [
+                {"id": "trait-10", "name": "Metamagic", "remaster_id": ["trait-600"]},
+                {"id": "trait-600", "name": "Spellshape", "legacy_id": ["trait-10"]},
+            ],
+            "archetype": [
+                # Two legacy entries folded into one.
+                {"id": "archetype-1", "name": "Hellknight Armiger", "remaster_id": ["archetype-9"]},
+                {
+                    "id": "archetype-2",
+                    "name": "Hellknight Signifer",
+                    "remaster_id": ["archetype-9"],
+                },
+                {"id": "archetype-9", "name": "Hellknight"},
+            ],
+        },
+    )
+    assert {e.name: e.former_names for e in entries.values()} == {
+        "Spellshape": ("Metamagic",),
+        "Hellknight": ("Hellknight Armiger", "Hellknight Signifer"),
+    }
+    assert report.renamed == {"trait": 1, "archetype": 2}
+    assert report.former_names == {"trait": 1, "archetype": 2}
+    # The legacy text itself is gone.
+    assert not any("Metamagic" == e.name for e in entries.values())
+
+
+def test_aon_former_name_never_shadows_a_live_entry_of_that_name(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "domain": [
+                # Legacy "Void" became "Nothingness", but a different, current
+                # domain is called "Void" today.
+                {"id": "domain-1", "name": "Void", "remaster_id": ["domain-50"]},
+                {"id": "domain-50", "name": "Nothingness"},
+                {"id": "domain-60", "name": "Void"},
+            ]
+        },
+    )
+    assert {e.name: e.former_names for e in entries.values()} == {"Nothingness": (), "Void": ()}
+    assert report.renamed == {"domain": 1} and not report.former_names
+
+
+def test_aon_former_name_shared_by_two_replacements_is_dropped(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "curse": [
+                {"id": "curse-1", "name": "Old Hex", "remaster_id": ["curse-10"]},
+                {"id": "curse-2", "name": "Old Hex", "remaster_id": ["curse-11"]},
+                {"id": "curse-10", "name": "Hex of Ash"},
+                {"id": "curse-11", "name": "Hex of Salt"},
+            ]
+        },
+    )
+    assert all(e.former_names == () for e in entries.values())
+    assert not report.former_names
+
+
+def test_aon_rules_sections_get_no_former_names(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "rules": [
+                {"id": "rules-1", "name": "Rolling Initiative", "remaster_id": ["rules-9"]},
+                {"id": "rules-9", "name": "Starting Encounters"},
+            ]
+        },
+    )
+    assert [(e.name, e.former_names) for e in entries.values()] == [("Starting Encounters", ())]
+    assert report.skipped == {"rules": 1}
+
+
+def test_aon_legacy_entry_without_a_replacement_in_the_caches_is_kept_as_ogl(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "ritual": [
+                # The replacement is in a category this source does not fetch.
+                {"id": "ritual-1", "name": "Planar Rite", "remaster_id": ["spell-77"]},
+                # The replacement is itself superseded, so it is not in the index.
+                {"id": "ritual-2", "name": "Old Rite", "remaster_id": ["ritual-3"]},
+                {"id": "ritual-3", "name": "Newer Rite", "remaster_id": ["spell-78"]},
+            ]
+        },
+    )
+    assert {e.name: e.license for e in entries.values()} == {
+        "Planar Rite": "OGL",
+        "Old Rite": "OGL",
+        "Newer Rite": "OGL",
+    }
+    assert report.kept_legacy == {"ritual": 3} and not report.skipped
+
+
+def test_aon_zero_placeholder_is_not_a_replacement(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {"language": [{"id": "language-1", "name": "Tanuki", "remaster_id": ["0"]}]},
+    )
+    assert [e.name for e in entries.values()] == ["Tanuki"]
+    assert not report.skipped and not report.kept_legacy
+
+
+def test_aon_legacy_class_feature_is_matched_within_its_remastered_class(tmp_path):
+    # AON points a legacy class feature at the remastered *class*, which this
+    # source never fetches, so the match is by class and feature name.
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "class-feature": [
+                {
+                    "id": "class-feature-1",
+                    "name": "Alchemy",
+                    "class": "Alchemist",
+                    "remaster_id": ["class-56"],
+                },
+                {
+                    "id": "class-feature-2",
+                    "name": "Alertness",
+                    "class": "Alchemist",
+                    "remaster_id": ["class-56"],
+                },
+                {
+                    "id": "class-feature-300",
+                    "name": "Alchemy",
+                    "class": "Alchemist",
+                    "legacy_id": ["class-1"],
+                },
+                # Same feature name in another class is not a replacement.
+                {
+                    "id": "class-feature-400",
+                    "name": "Alertness",
+                    "class": "Fighter",
+                    "legacy_id": ["class-7"],
+                },
+            ]
+        },
+    )
+    kept = {(e.name, e.id.rsplit("-", 1)[-1], e.license) for e in entries.values()}
+    assert kept == {
+        ("Alchemy", "300", "ORC"),
+        ("Alertness", "2", "OGL"),
+        ("Alertness", "400", "ORC"),
+    }
+    assert report.duplicates == {"class-feature": 1}
+    assert report.kept_legacy == {"class-feature": 1}
+
+
+def test_aon_report_is_reset_between_passes(tmp_path):
+    _aon_dir(
+        tmp_path,
+        "trait",
+        [
+            {"id": "trait-1", "name": "Aberration", "remaster_id": ["trait-500"]},
+            {"id": "trait-500", "name": "Aberration"},
+        ],
+    )
+    src = AonSource(tmp_path)
+    list(src.iter_entries())
+    list(src.iter_entries())
+    assert src.report.skipped == {"trait": 1}
+
+
+def test_aon_malformed_documents_are_ignored(tmp_path):
+    (tmp_path / "trait.json").write_text(
+        json.dumps(
+            [
+                "not a dict",
+                {"id": "trait-1", "category": "trait"},
+                {"id": 7, "name": "Numeric Id", "category": "trait"},
+                {"id": "trait-2", "name": "Good", "category": "trait", "remaster_id": "junk"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert [e.name for e in AonSource(tmp_path).iter_entries()] == ["Good"]
+
+
+def _foundry_pack(tmp_path, docs):
+    pack = tmp_path / "pf2e" / "spells"
+    pack.mkdir(parents=True)
+    for i, (doc_type, name) in enumerate(docs):
+        doc = {"_id": f"id{i}", "name": name, "type": doc_type, "system": {}}
+        (pack / f"doc-{i}.json").write_text(json.dumps(doc), encoding="utf-8")
+    return tmp_path
+
+
+class _RenameIndex(_FakeLinkIndex):
+    def __init__(self, renames):
+        super().__init__({})
+        self._renames = renames
+
+    def renames(self):
+        return self._renames
+
+
+def test_foundry_entry_gets_its_former_name_from_the_link_index(tmp_path):
+    root = _foundry_pack(tmp_path, [("spell", "Force Barrage"), ("spell", "Heal")])
+    src = FoundrySource(root, _RenameIndex({("spell", "force-barrage"): ("Magic Missile",)}))
+    assert {e.name: e.former_names for e in src.iter_entries()} == {
+        "Force Barrage": ("Magic Missile",),
+        "Heal": (),
+    }
+    assert src.former_names == {"spell": 1}
+    assert not src.former_names_skipped
+
+
+def test_foundry_old_name_that_is_still_an_entry_is_not_a_former_name(tmp_path):
+    # Foundry ships the legacy Acid Arrow beside the remastered Acid Grip.
+    root = _foundry_pack(tmp_path, [("spell", "Acid Grip"), ("spell", "Acid Arrow")])
+    src = FoundrySource(root, _RenameIndex({("spell", "acid-grip"): ("Acid Arrow", "Old Grip")}))
+    assert {e.name: e.former_names for e in src.iter_entries()} == {
+        "Acid Grip": ("Old Grip",),
+        "Acid Arrow": (),
+    }
+    assert src.former_names_skipped["old name is still an entry"] == 1
+
+
+def test_foundry_former_name_needs_exactly_one_entry_with_the_current_name(tmp_path):
+    root = _foundry_pack(
+        tmp_path,
+        [("npc", "Orc Scrapper"), ("npc", "Orc Scrapper"), ("spell", "Calm")],
+    )
+    src = FoundrySource(
+        root,
+        _RenameIndex(
+            {
+                ("creature", "orc-scrapper"): ("Orc Brute",),
+                ("creature", "cinder-dragon"): ("Red Dragon",),
+                # Right name, wrong category.
+                ("feat", "calm"): ("Calm Emotions",),
+            }
+        ),
+    )
+    assert all(e.former_names == () for e in src.iter_entries())
+    assert src.former_names_skipped == {
+        "current name not unique in Foundry": 1,
+        "current name not in Foundry": 2,
+    }
+    assert not src.former_names
