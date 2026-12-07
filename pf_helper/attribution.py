@@ -2,11 +2,14 @@
 
 The full notices (ORC Notice, Open Game License copy, per-book credits) live in
 `NOTICE.md` and `licenses/` at the repository root. A Discord embed or an MCP
-tool result cannot hold them, so the bot and the server each carry one short
-line that names the owner, the licences and the sources, and links to the rest.
+tool result cannot hold them. The MCP server carries one paragraph that names
+the owner, the licences and the sources; a Discord embed carries a one-line
+footer and, in its body, a link to the notices.
 """
 
 from __future__ import annotations
+
+from pf_helper.models import LICENSE_OGL, LICENSE_ORC
 
 # Deliberately the upstream repository even for a fork or a private deployment:
 # the notices describe the content, which is the same whoever hosts it.
@@ -16,12 +19,33 @@ NOTICE_URL = "https://github.com/jaydee829/pf-helper/blob/main/NOTICE.md"
 # Paizo's Community Use Policy notice; keep it intact if this line is edited.
 _UNOFFICIAL = "PF_Helper is not published, endorsed, or specifically approved by Paizo."
 
-# Discord does not turn a footer URL into a link, so the scheme only costs space.
-SHORT_ATTRIBUTION = (
-    f"{_UNOFFICIAL} Pathfinder rules content © Paizo Inc. and other credited "
-    "publishers, under the ORC License or OGL 1.0a, via FoundryVTT pf2e and "
-    f"Archives of Nethys. Notices: {NOTICE_URL.removeprefix('https://')}"
-)
+# A Discord footer shows neither markdown nor links, so the link to the notices
+# goes in the embed body, where a masked link is clickable.
+NOTICE_LINK = f"[Licences & credits]({NOTICE_URL})"
+
+FOOTER_ATTRIBUTION = "Unofficial fan tool · Rules © Paizo Inc. & credited publishers"
+
+# It sits under every reply, so it has to stay one short line. A test holds
+# `footer_text` to this for every licence tag.
+FOOTER_MAX_LENGTH = 80
+
+_FOOTER_LICENSE_TAGS = {LICENSE_ORC: "ORC License", LICENSE_OGL: "OGL (legacy)"}
+
+
+def footer_text(license: str | None = None) -> str:
+    """Footer line for a Discord embed that shows rules text.
+
+    Args:
+        license: Licence tag of the single entry the embed shows (`ORC` or
+            `OGL`). Leave it out for an embed that draws on several entries, or
+            when the entry's licence is unknown.
+
+    Returns:
+        The attribution line, led by the licence where one is known.
+    """
+    tag = _FOOTER_LICENSE_TAGS.get(license or "")
+    return f"{tag} · {FOOTER_ATTRIBUTION}" if tag else FOOTER_ATTRIBUTION
+
 
 SERVER_INSTRUCTIONS = (
     "PF_Helper serves Pathfinder Second Edition rules text for lookup. "
@@ -29,7 +53,10 @@ SERVER_INSTRUCTIONS = (
     "publishers credited in the notices, and is published under the ORC License "
     "(remastered content) or the Open Game License 1.0a (legacy content). It "
     "reaches this server through the FoundryVTT pf2e system and Archives of "
-    "Nethys. Cite each entry's `source_url` when you answer from it. The "
+    "Nethys. Each entry's `license` field says which of the two licences it is "
+    "under (`ORC` or `OGL`; null when unknown): tell the user when you answer "
+    "from a legacy (OGL) entry. `former_names` lists what a renamed entry used "
+    "to be called. Cite each entry's `source_url` when you answer from it. The "
     f"required notices and credits are at {NOTICE_URL}; point people there if "
     "they ask about licensing or reuse."
 )
