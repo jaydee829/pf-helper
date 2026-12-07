@@ -7,11 +7,62 @@ import sqlite3
 from collections.abc import Iterable
 from importlib import resources
 from pathlib import Path
+from urllib.parse import quote
 
 from pf_helper.models import Entry
 
+# Columns the read path selects by name. An index built before one of these was
+# added opens cleanly and then fails on the first query, so it is checked up front.
+_REQUIRED_ENTRY_COLUMNS = frozenset(
+    {
+        "id",
+        "name",
+        "category",
+        "traits",
+        "level",
+        "source_book",
+        "text",
+        "stats_json",
+        "source_url",
+    }
+)
+
+
+class IndexUnavailableError(Exception):
+    """The rules index cannot be served: it is missing, damaged, or out of date.
+
+    ``str()`` of the error is a complete message for the person running the
+    program, including the command that fixes it.
+
+    Attributes:
+        path: Where the index was expected.
+        reason: What is wrong with it, without the advice on how to fix it.
+        missing: True when there is no index at all, rather than a bad one.
+    """
+
+    def __init__(self, path: Path, reason: str, *, missing: bool = False) -> None:
+        self.path = path
+        self.reason = reason
+        self.missing = missing
+        if missing:
+            message = (
+                f"No rules index at {path}. "
+                "Run `pf-helper setup` (or `pf-helper ingest`) to build it."
+            )
+        else:
+            message = (
+                f"The rules index at {path} cannot be used: {reason}. "
+                "Run `pf-helper ingest` to rebuild it."
+            )
+        super().__init__(message)
+
 
 def connect(path: str | Path) -> sqlite3.Connection:
+    """Open the index read-write, creating the file and its folder if needed.
+
+    This is the build path. To serve an existing index use `open_index`, which
+    never creates or changes anything.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # check_same_thread=False: the server may serve tool calls from a worker
@@ -19,6 +70,84 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def open_index(path: str | Path) -> sqlite3.Connection:
+    """Open an existing index read-only, after checking that it can be served.
+
+    Args:
+        path: Location of the index database.
+
+    Returns:
+        A read-only connection. The caller closes it.
+
+    Raises:
+        IndexUnavailableError: The file is missing, is not a SQLite database,
+            lacks the tables or columns this version reads, or holds no entries.
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise IndexUnavailableError(path, "there is no file there", missing=True)
+    if path.stat().st_size == 0:
+        raise IndexUnavailableError(path, "the file is empty")
+    try:
+        # mode=ro: serving must not create a missing index or write to a live one.
+        # Builds swap a finished file into place, so there is never a half-written
+        # journal here that a read-only connection would be unable to roll back.
+        conn = sqlite3.connect(_read_only_uri(path), uri=True, check_same_thread=False)
+    except sqlite3.Error as exc:
+        raise IndexUnavailableError(path, f"SQLite could not open it ({exc})") from exc
+    try:
+        conn.row_factory = sqlite3.Row
+        _check_index(conn, path)
+    except BaseException:
+        # An open connection keeps the file locked on Windows, which would block
+        # the very rebuild the error asks for.
+        conn.close()
+        raise
+    return conn
+
+
+def _read_only_uri(path: Path) -> str:
+    # Not Path.as_uri(): for a network share it puts the server name in the URI's
+    # authority, which SQLite refuses. Keeping the whole path in the path part
+    # (so `file:////server/share/...`) works for drive, share and POSIX paths.
+    posix = path.resolve().as_posix()
+    if not posix.startswith("/"):
+        posix = "/" + posix
+    return f"file://{quote(posix, safe='/:')}?mode=ro"
+
+
+def validate_index(path: str | Path) -> None:
+    """Check that the index at ``path`` can be served, without keeping it open.
+
+    Args:
+        path: Location of the index database.
+
+    Raises:
+        IndexUnavailableError: See `open_index`.
+    """
+    open_index(path).close()
+
+
+def _check_index(conn: sqlite3.Connection, path: Path) -> None:
+    try:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(entries)")}
+        if not columns:
+            raise IndexUnavailableError(path, "it has no `entries` table")
+        missing = sorted(_REQUIRED_ENTRY_COLUMNS - columns)
+        if missing:
+            raise IndexUnavailableError(
+                path,
+                f"it was built by an older version (no {', '.join(missing)} column)",
+            )
+        if conn.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
+            raise IndexUnavailableError(path, "it has no entries")
+        # A real MATCH, so a missing or unreadable search table is found now
+        # rather than on the first search.
+        conn.execute("SELECT rowid FROM entries_fts WHERE entries_fts MATCH ? LIMIT 1", ('"a"',))
+    except sqlite3.Error as exc:
+        raise IndexUnavailableError(path, f"SQLite could not read it ({exc})") from exc
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
