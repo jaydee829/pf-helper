@@ -87,9 +87,9 @@ def test_answer_embed_fuzzy_footer():
     assert "cache" in e.footer.text and "0.83" in e.footer.text
 
 
-def test_answer_embed_plain_footer_unchanged():
+def test_answer_embed_plain_footer_leads_with_engine():
     e = answer_embed(Answer(text="x", sources=[("n", "u")], engine="agent"))
-    assert e.footer.text == "answered via agent"
+    assert e.footer.text.startswith("answered via agent · ")
 
 
 def test_lookup_miss_embed_suggestions_and_hits():

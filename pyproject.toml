@@ -3,6 +3,10 @@ name = "pf-helper"
 version = "0.1.0"
 description = "Local MCP server exposing Pathfinder 2e rules to Claude."
 readme = "README.md"
+license = "MIT"
+# Listed explicitly: the default globs would also pick up NOTICE.md, which is
+# about the game content and not the licence of this package.
+license-files = ["LICENSE"]
 authors = [
     { name = "Justin Merrick", email = "jaydee829@gmail.com" }
 ]
