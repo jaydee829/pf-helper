@@ -6,7 +6,7 @@ accurate access to Pathfinder Second Edition rules, sourced from the
 retrieval — Claude reasons; this server searches.
 
 ## Requirements
-- Python 3.14+
+- Python 3.12+
 - [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/)
 - git
 - Claude Desktop and/or Claude Code
@@ -92,7 +92,7 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 - **Client doesn't list the server:** confirm the `command` path exists and runs
   in a terminal (it will block waiting on stdio — that means it launched; Ctrl-C
   to exit). The MCP log lives next to the config, under `...\Claude\logs\`.
-- **Wrong Python:** `uv run python --version` should be 3.14+.
+- **Wrong Python:** `uv run python --version` should be 3.12+.
 
 ## Development
 - Install dev tooling: `uv sync` (includes `ruff` and `pytest`).
