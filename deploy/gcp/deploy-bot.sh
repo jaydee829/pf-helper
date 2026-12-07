@@ -2,7 +2,7 @@
 # Manual deploy of the PF_Helper Discord bot: build the generic `bot` image, add the
 # Google Cloud entrypoint on top of it (deploy/gcp/Dockerfile), push the result to
 # Artifact Registry as `bot:<tag>` and `bot:live`, and restart the VM so that it pulls
-# `bot:live`. Used until the GitHub workflow exists; safe to run again.
+# `bot:live`. Used until the GitHub workflow has a bot job; safe to run again.
 #
 # UNVERIFIED: this script has never been run against a real project (rollout Phase 5
 # has not been run). Its commands were written from Google's and Docker's

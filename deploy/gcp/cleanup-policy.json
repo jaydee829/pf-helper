@@ -1,0 +1,17 @@
+[
+  {
+    "name": "keep-three-newest",
+    "action": {"type": "Keep"},
+    "mostRecentVersions": {"keepCount": 3}
+  },
+  {
+    "name": "keep-live",
+    "action": {"type": "Keep"},
+    "condition": {"tagState": "tagged", "tagPrefixes": ["live"]}
+  },
+  {
+    "name": "delete-older-than-a-week",
+    "action": {"type": "Delete"},
+    "condition": {"tagState": "any", "olderThan": "7d"}
+  }
+]

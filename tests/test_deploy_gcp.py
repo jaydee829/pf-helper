@@ -39,6 +39,18 @@ BOT_SECRETS = ("discord-bot-token", "claude-oauth-token")
 RESTART_ROLE = f"projects/{PROJECT}/roles/pfHelperBotRestart"
 DETERMINISTIC_HOST = f"pf-helper-mcp-{PROJECT_NUMBER}.{REGION}.run.app"
 HASH_HOST = "pf-helper-mcp-abc123xyz-uc.a.run.app"
+IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/pf-helper/mcp"
+# What the fake Cloud Run service says it is running: an earlier deploy, by digest.
+DEPLOYED_IMAGE = f"{IMAGE}@sha256:{'9' * 64}"
+STATS_PATH = "/app/data/index-stats.json"
+
+
+def index_stats(**categories: int) -> str:
+    """An `index-stats.json` body, as the Dockerfile writes it."""
+    return json.dumps({"entries": sum(categories.values()), "categories": categories})
+
+
+DEFAULT_STATS = index_stats(spell=600, feat=400)
 
 # Pinned here on purpose: this string is the Google-side gate on who may deploy, so a
 # change to it in the script should have to be made twice.
@@ -152,9 +164,16 @@ case "$all" in
       echo "$pool"
     fi ;;
   *" run services list "*)
-    if ((service_up)); then echo "pf-helper-mcp"; fi ;;
+    # FAKE_LIST_EMPTY: a listing that misses a service which does exist.
+    if ((service_up)) && [[ "${FAKE_LIST_EMPTY:-0}" != 1 ]]; then echo "pf-helper-mcp"; fi ;;
   *" run services describe "*)
+    if ! ((service_up)); then
+      echo "ERROR: (gcloud.run.services.describe) Cannot find service [pf-helper-mcp]" >&2
+      exit 1
+    fi
     case "$all" in
+      *containers*)
+        echo "${FAKE_DEPLOYED_IMAGE-__DEPLOYED_IMAGE__}" ;;
       *format=json*)
         printf '{"metadata": {"annotations": {"run.googleapis.com/urls": '
         printf '"[\\"https://__DET__\\",\\"https://__HASH__\\"]"}}, '
@@ -172,6 +191,32 @@ if [[ "$1 $2" == "image inspect" ]]; then
   ref="${!#}"
   echo "elsewhere.example/mcp@sha256:$(printf '0%.0s' {1..64})"
   echo "${ref%:*}@sha256:$(printf '1%.0s' {1..64})"
+fi
+if [[ "$1" == "pull" && "${FAKE_PULL_FAIL:-0}" == 1 ]]; then
+  echo "Error response from daemon: simulated pull failure" >&2
+  exit 1
+fi
+# `docker run ... --entrypoint cat IMAGE PATH`: the index stats an image carries. An
+# image named by digest is the one being served; one named by tag was just built.
+if [[ "$1" == "run" ]]; then
+  # Held in a variable: JSON written straight into ${VAR-default} would end the
+  # expansion at its first closing brace.
+  default_stats='__STATS__'
+  ref="${@: -2:1}"
+  if [[ "$ref" == *@sha256:* ]]; then
+    stats="${FAKE_PREVIOUS_STATS-$default_stats}"
+  else
+    stats="${FAKE_NEW_STATS-$default_stats}"
+  fi
+  case "$stats" in
+    MISSING)
+      echo "cat: ${!#}: No such file or directory" >&2
+      exit 1 ;;
+    BROKEN)
+      echo "docker: Error response from daemon: simulated failure" >&2
+      exit 125 ;;
+    *) printf '%s\n' "$stats" ;;
+  esac
 fi
 exit 0
 """
@@ -312,7 +357,12 @@ class Sandbox:
             "__SENTINEL__": SENTINEL_TOKEN,
             "__DET__": DETERMINISTIC_HOST,
             "__HASH__": HASH_HOST,
+            "__DEPLOYED_IMAGE__": DEPLOYED_IMAGE,
+            "__STATS__": DEFAULT_STATS,
         }
+        # Settings passed to the script as they are (no FAKE_ prefix), for the few
+        # tests that stand in for a GitHub runner.
+        self.extra_env: dict[str, str] = {}
         for name, body in (
             ("gcloud", _FAKE_GCLOUD),
             ("docker", _FAKE_DOCKER),
@@ -342,7 +392,13 @@ class Sandbox:
             json.dumps(_AUDITED_POLICY if state == "existing" else _BASE_POLICY),
             encoding="utf-8",
         )
-        env = {key: value for key, value in os.environ.items() if not key.startswith("PF_HELPER_")}
+        # GITHUB_*: on a real runner the script would otherwise write these tests'
+        # gate reports onto the CI run's own summary page.
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("PF_HELPER_", "GITHUB_"))
+        }
         env.update(
             FAKE_LOG=self.log.as_posix(),
             FAKE_POLICY=self.policy.as_posix(),
@@ -353,6 +409,7 @@ class Sandbox:
             PF_HELPER_GCP_SMOKE_WAIT_SECONDS="0",
         )
         env.update({f"FAKE_{key}": value for key, value in fake.items()})
+        env.update(self.extra_env)
         # PATH is extended inside bash, from the working directory: Git Bash puts its
         # own tool directories ahead of an inherited PATH, and one of them holds a
         # real curl.
@@ -407,6 +464,13 @@ class Sandbox:
             state=state,
             **fake,
         )
+
+    def ci_deploy(self, *args: str, **fake: str) -> Result:
+        """Run deploy-mcp.sh as the workflow does, against a service that exists."""
+        fake.setdefault("SERVICE", "1")
+        # No secret version exists as far as the pipeline can tell: it must not ask.
+        fake.setdefault("VERSIONS", "")
+        return self.deploy("--ci", "--project-number", PROJECT_NUMBER, *args, **fake)
 
     def written_policy(self) -> dict:
         """The IAM policy the script handed to `set-iam-policy`."""
