@@ -23,3 +23,6 @@ pf2e-peek/
 
 # Written into the workspace by google-github-actions/auth during a deploy run.
 gha-creds-*.json
+
+# Agent worktrees: untracked checkouts that make the tree look dirty to the deploy script
+.claude/worktrees/
