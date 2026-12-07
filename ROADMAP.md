@@ -169,7 +169,7 @@ issues.
 | H3 | Generic `Dockerfile` with `mcp` and `bot` targets, index baked in at build time | ✅ Done (PR #63) |
 | H4 | MCP server on Cloud Run | ✅ Done 2026-12-07 (PR #64): live, and verified from Claude Code and a claude.ai connector |
 | H5 | `deploy/gcp/`: bootstrap script, secret-fetching entrypoint, bot on an e2-micro VM | Not started |
-| H6 | Deploy workflow, weekly index refresh, runbook | Not started |
+| H6 | Deploy workflow, weekly index refresh, runbook | Built for the MCP server, **not yet run**: workflow, index sanity gate and runbook are in the repo; the owner's GitHub setup and a first real run are outstanding (`deploy/gcp/README.md`, step 9). The bot's deploy job waits for H5 |
 
 H4 needs only the MCP parts of H2 and H3, so the MCP server can go live before
 the bot.

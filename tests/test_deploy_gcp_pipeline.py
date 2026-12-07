@@ -15,11 +15,14 @@ import pytest
 
 from tests.test_deploy_gcp import (
     BASH,
+    DEPLOY_SA,
     DEPLOYED_IMAGE,
     DETERMINISTIC_HOST,
     HASH_HOST,
     IMAGE,
     MCP_SA,
+    PROJECT,
+    PROJECT_NUMBER,
     SENTINEL_TOKEN,
     STATS_PATH,
     Result,
@@ -259,3 +262,25 @@ def test_ci_dry_run_shows_no_secret_or_access_flag(sandbox: Sandbox):
     assert "--update-secrets" not in result.stdout
     assert "--allow-unauthenticated" not in result.stdout
     assert "index sanity gate (enforce)" in result.stdout
+
+
+# --- bootstrap.sh: what it hands the workflow ----------------------------------------
+
+
+def test_bootstrap_prints_the_workflow_variables_with_this_projects_values(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "deploy", state="existing")
+    assert result.returncode == 0, result.output
+    provider = (
+        f"projects/{PROJECT_NUMBER}/locations/global/workloadIdentityPools/"
+        "pf-helper-github/providers/github-actions"
+    )
+    for name, value in {
+        "GCP_PROJECT_ID": PROJECT,
+        "GCP_PROJECT_NUMBER": PROJECT_NUMBER,
+        "GCP_REGION": "us-central1",
+        "GCP_WORKLOAD_IDENTITY_PROVIDER": provider,
+        "GCP_DEPLOY_SERVICE_ACCOUNT": DEPLOY_SA,
+    }.items():
+        assert f'gh variable set {name} --body "{value}"' in result.stdout
+    # Printed for the owner to run; the script itself never touches GitHub.
+    assert not any(call[0] == "gh" for call in result.calls)

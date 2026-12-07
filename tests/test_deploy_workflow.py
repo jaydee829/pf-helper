@@ -18,6 +18,7 @@ runs and the environment it names are fed to the Workload Identity condition fro
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -97,20 +98,27 @@ def _job_if(job: str) -> str:
     return " ".join(line.strip() for line in _block(job, "if", 0) or [])
 
 
-def _if_allows(expression: str, event: str, ref: str = "refs/heads/main") -> bool:
+def _if_allows(
+    expression: str, event: str, ref: str = "refs/heads/main", enabled: str = "true"
+) -> bool:
     """Evaluate a job's `if:` for one event, the way `_condition_allows` reads Google's.
 
-    The expressions use only `==`, `!=`, `&&` and `github.<name>`, which read the same
-    in Python once `&&` is renamed. Anything else raises, and the test fails.
+    The expressions use only `==`, `!=`, `&&`, `github.<name>` and `vars.<name>`, which
+    read the same in Python once `&&` is renamed. Anything else raises, and the test
+    fails. `enabled` is the owner's on/off variable; GitHub reads an unset one as "".
     """
 
     class Github:
         event_name = event
         repository_id = REPOSITORY_ID
 
+    class Vars:
+        PF_HELPER_DEPLOY_ENABLED = enabled
+
     Github.ref = ref
     python = expression.replace("&&", " and ").replace("||", " or ")
-    return bool(eval(python, {"__builtins__": {}}, {"github": Github}))  # noqa: S307
+    names = {"github": Github, "vars": Vars}
+    return bool(eval(python, {"__builtins__": {}}, names))  # noqa: S307
 
 
 def _run_scripts(text: str) -> list[str]:
@@ -189,6 +197,7 @@ def problems(workflow: str, action: str) -> list[str]:
         try:
             runs_on = {event for event in EVENTS if _if_allows(condition, event)}
             off_main = any(_if_allows(condition, event, "refs/heads/other") for event in EVENTS)
+            unarmed = any(_if_allows(condition, event, enabled="") for event in EVENTS)
         except Exception as exc:  # noqa: BLE001 - any unreadable condition is a finding
             found.append(f"job {name}: `if:` could not be evaluated ({exc!r}): {condition}")
             continue
@@ -196,6 +205,8 @@ def problems(workflow: str, action: str) -> list[str]:
             found.append(f"job {name}: runs on {sorted(runs_on)}, expected {sorted(events)}")
         if off_main:
             found.append(f"job {name}: can run from a branch other than main")
+        if unarmed:
+            found.append(f"job {name}: runs before the owner has switched deploys on")
         if f"github.repository_id == '{REPOSITORY_ID}'" not in condition:
             found.append(f"job {name}: is not limited to this repository's numeric ID")
         if "persist-credentials: false" not in job:
@@ -313,6 +324,7 @@ def test_the_deploy_workflow_keeps_its_protections(workflow: str, action: str):
             "job deploy: runs on",
         ),
         ("      && github.repository_id == '1254069261'\n", "", "numeric ID"),
+        ("      && vars.PF_HELPER_DEPLOY_ENABLED == 'true'\n", "", "switched deploys on"),
         ("@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "@v7", "not pinned"),
         ("@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "@3d3c42e # v7.0.1", "not pinned"),
         ("          persist-credentials: false\n", "", "checkout leaves a token"),
@@ -396,3 +408,31 @@ def test_no_other_workflow_can_reach_the_deploy_credentials():
             f"{path.name} names a deploy environment"
         )
         assert "google-github-actions" not in code, f"{path.name} authenticates to Google"
+
+
+def test_bootstrap_prints_exactly_the_variables_the_workflow_reads(workflow: str):
+    # The owner sets the variables from what bootstrap.sh prints; a name that differs
+    # between the two shows up only as a failed first run.
+    read = set(re.findall(r"vars\.([A-Z_]+)", _code(workflow)))
+    # The on/off switch is set by hand as the last setup step, not from the bootstrap.
+    read.discard("PF_HELPER_DEPLOY_ENABLED")
+    bootstrap = (REPO / "deploy" / "gcp" / "bootstrap.sh").read_text(encoding="utf-8")
+    printed = set(re.findall(r"gh variable set ([A-Z_]+) --body", bootstrap))
+    assert read == printed
+    assert len(read) == 5
+
+
+def test_cleanup_policy_keeps_what_a_rollback_and_the_service_need():
+    policy = json.loads((REPO / "deploy" / "gcp" / "cleanup-policy.json").read_text("utf-8"))
+    by_name = {rule["name"]: rule for rule in policy}
+    assert len(by_name) == len(policy) == 3
+    keep = [rule for rule in policy if rule["action"] == {"type": "Keep"}]
+    delete = [rule for rule in policy if rule["action"] == {"type": "Delete"}]
+    assert len(keep) == 2 and len(delete) == 1
+    assert by_name["keep-three-newest"]["mostRecentVersions"] == {"keepCount": 3}
+    # No package prefix: with one, only matching packages would be kept at all.
+    assert "packageNamePrefixes" not in json.dumps(policy)
+    assert by_name["keep-live"]["condition"] == {"tagState": "tagged", "tagPrefixes": ["live"]}
+    # A delete rule with no age would remove a just-pushed image that a keep rule
+    # failed to match.
+    assert delete[0]["condition"]["olderThan"] == "7d"

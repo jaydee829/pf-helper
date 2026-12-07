@@ -18,6 +18,11 @@
 # access token never passes through here. The five settings are repository
 # *variables*; this repository is public, so they and these logs are too.
 #
+# Both jobs are skipped until the repository variable PF_HELPER_DEPLOY_ENABLED is
+# `true`. GitHub creates an environment that a job names and that does not exist,
+# with no protection rules; the switch keeps this workflow from doing that before
+# the owner has made `production` with its required reviewer.
+#
 # Owner setup, reading a failed run, and rolling back: deploy/gcp/README.md, step 9.
 # tests/test_deploy_workflow.py pins the security-relevant shape of this file.
 name: Deploy
@@ -68,6 +73,7 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && github.ref == 'refs/heads/main'
       && github.repository_id == '1254069261'
+      && vars.PF_HELPER_DEPLOY_ENABLED == 'true'
     environment: production
     permissions:
       contents: read
@@ -94,6 +100,7 @@ jobs:
       github.event_name == 'schedule'
       && github.ref == 'refs/heads/main'
       && github.repository_id == '1254069261'
+      && vars.PF_HELPER_DEPLOY_ENABLED == 'true'
     environment: production-refresh
     permissions:
       contents: read

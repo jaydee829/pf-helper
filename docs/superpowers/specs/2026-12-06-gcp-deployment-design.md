@@ -5,8 +5,8 @@
 2026-12-07 for the owner's decisions after PR #8 merged. Every choice under
 "Decisions" was agreed in conversation; the memory figures behind the `/ask`
 concurrency cap are provisional until measured on the VM. As of 2026-12-07
-Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phases 5 and 6
-are not started. See "Rollout".
+Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phase 5 is not
+started; Phase 6 is built for the MCP server but has not been run. See "Rollout".
 **Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
 lockdown (PR #49) and the pluggable `/ask` provider (PR #8), both merged. See
 "Rollout".
@@ -467,6 +467,45 @@ An Artifact Registry cleanup policy keeps the last three images.
 
 Project ID, region and identity names are GitHub **variables**, not secrets.
 
+### Deploy workflow as built (Phase 6, 2026-12-07)
+
+Built for the MCP server only, and **not yet run against the real project**. The
+list above is the design; this is what the code does, and where it differs or the
+design was silent. The owner's steps are in `deploy/gcp/README.md`, step 9.
+
+| Point | As built | Why |
+|---|---|---|
+| Scope | The MCP server. Steps 2 and 6 for the bot are not built; the workflow file marks where that job goes | Phase 5 (the VM) is being built separately |
+| Shape | Two jobs sharing one local composite action. `deploy` (push, manual) names `production`; `refresh` (schedule) names `production-refresh`. Each job's `if:` also requires the `main` ref and this repository's numeric ID | An environment written as a literal can be checked by a test against the provider condition; an expression choosing between the two could not |
+| On/off switch | Both jobs are skipped unless the repository variable `PF_HELPER_DEPLOY_ENABLED` is `true`; the owner sets it as the last setup step | GitHub creates an environment that a job names and that does not exist, with no protection rules. Without the switch, merging the workflow would create an unprotected `production` |
+| "After CI passes" | Not enforced by the workflow. A push to `main` starts it directly | The only trigger that waits for another workflow is `workflow_run`, which this design rules out. The guards are branch protection (pull request, CI green) and the approval on `production`. **On 2026-12-07 `main` had no branch protection**; the runbook has the owner switch it on |
+| Push filter | A push starts a deploy only if it changes the image or how it is deployed (`pf_helper/**`, `Dockerfile`, `.dockerignore`, `pyproject.toml`, `uv.lock`, the deploy script, the gate, the workflow) | A documentation merge should not ask for an approval, and an unanswered approval holds up the weekly refresh |
+| Concurrency | One group for the whole workflow, never cancelling a run in progress | Simplest form GitHub documents. A run waiting for approval holds the group, so the owner approves or rejects rather than leaving it |
+| Reuse | The workflow calls `deploy/gcp/deploy-mcp.sh --ci`; it contains no `gcloud` of its own | One reviewed, tested path for manual and automated deploys |
+| What `--ci` leaves alone | The token version (no `--update-secrets`, no Secret Manager call), public access (neither flag), and whether the service exists (it refuses to create one). It does set the image, the runtime identity, the instance and memory limits and the Host allow-list on every deploy | The deploy identity cannot read secrets or set access policy, and rotation stays a manual act. Limits are re-applied so a change made by hand does not persist unnoticed |
+| Gate: where | In `deploy-mcp.sh`, between build and push, so manual deploys are checked too. The comparison is `deploy/gcp/index_gate.py` (standard library, unit-tested) | Step 3 says "before anything is pushed" |
+| Gate: previous counts | Read from the image the service's current configuration names, pulled by digest, with `docker run --entrypoint cat` | It is the last image deployed, and its digest is the one thing the service itself vouches for |
+| Gate: rule | Fails on a **drop** of more than 5% (exactly 5% passes; growth passes), on a category that had entries and now has none, and on stats that are malformed or cannot be fetched. A new category passes. No service yet, or a running image from before the stats file, passes with nothing to compare | "Within 5%" in step 3 was read as a floor: growth is what a healthy refresh looks like. Anything the gate could not find out is a failure, so that an outage cannot look like a first deploy |
+| Gate: override | `--index-gate warn` deploys despite a failure and still prints the report. In the workflow it is an input of the manual run only, so it needs the owner's approval; the weekly refresh always enforces | An expected drop (removing superseded entries, say) needs a way through that is not editing the threshold |
+| Gate failure, visibly | The run fails; the report is on the run's summary page and raised as an error annotation; nothing is pushed and the service is untouched | |
+| Tags | `<commit>-<run ID>-<attempt>` from the workflow; `live` is moved after the smoke test passes | The weekly refresh rebuilds the same commit, so the commit alone names several images |
+| Smoke test | After the deploy, as in step 7. If it fails, the new revision is already serving and the owner rolls back by hand | Testing before traffic moves (`--no-traffic`, a tagged URL, then migrate) is a possible follow-up; it needs the Host allow-list to admit the tagged hostname |
+| Variables | Five: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `GCP_REGION`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT`. `bootstrap.sh` prints the `gh variable set` commands | The project number is added to the list above: the deploy identity has no role on the project and cannot look it up, and the Host allow-list needs it |
+| Cleanup policy | `deploy/gcp/cleanup-policy.json` (keep the three newest and anything tagged `live`; delete the rest after a week), applied by the owner in dry-run first. Not applied by `bootstrap.sh` | A rule that deletes images was not put into a script that is re-run freely before it had been seen working once |
+| New roles for `pf-helper-deploy` | None. The `deploy` stage is unchanged apart from what it prints | Its three existing grants cover every call `--ci` makes, as documented; the first run confirms or refutes that |
+| Pinning test | `tests/test_deploy_workflow.py` reads the workflow as text, not as parsed YAML | The project has no YAML parser among its dependencies, and adding one is the owner's call |
+
+Known remainders, beyond those under "Deployment protections":
+
+- Re-running a scheduled run by hand repeats it as a `schedule` event, so it reaches
+  `production-refresh` without approval. It rebuilds the commit that run was started
+  for; it cannot introduce new code.
+- After a manual rollback the service is pinned to a revision, and later deploys
+  create revisions that get no traffic until the owner sends traffic to the latest
+  again. The runbook says to pause the workflow meanwhile.
+- After a rollback from a bad index, the gate's next comparison is against that bad
+  index, because it reads the last image deployed, not the one serving.
+
 ### Deployment protections
 
 This repository is public, so the workflow's run logs are too, and anything
@@ -549,7 +588,8 @@ an approval, is the only writer.
 | `deploy/gcp/Dockerfile` (new) | Generic `bot` image plus the entrypoint |
 | `deploy/gcp/bootstrap.sh`, `deploy/gcp/cloud-init.yaml` (new) | Google Cloud setup and VM boot config, including the Google-side protections |
 | `deploy/gcp/README.md` (new) | Owner runbook: bootstrap, entering secrets, adding the connector, rotation |
-| `.github/workflows/deploy.yml` (new) | Build, push, deploy, weekly refresh, with the GitHub-side protections |
+| `.github/workflows/deploy.yml`, `.github/actions/deploy-mcp/action.yml` (new) | Build, push, deploy, weekly refresh, with the GitHub-side protections |
+| `deploy/gcp/index_gate.py`, `deploy/gcp/cleanup-policy.json` (new) | The index sanity gate's comparison; the image cleanup policy |
 
 Each change ships with unit tests: the bearer middleware (missing, wrong and
 correct token; refusal to start without one), the tool error for an unusable
@@ -588,7 +628,7 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 | 3 | Generic image | Done 2026-12-07 (PR #63). The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
 | 4 | MCP server on Cloud Run | Done 2026-12-07 (PR #64): `tools/list` and a `search` call succeed through the Cloud Run service from Claude Code and from a claude.ai custom connector, and a request without the token gets `401` |
 | 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | The bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
-| 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index |
+| 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index. **Built 2026-12-07 for the MCP server, not yet run**: the workflow, `deploy-mcp.sh --ci`, the index gate and the runbook exist and are tested against fake tools only; no environment or variable has been created and no run has started. The bot half waits for Phase 5. See "Deploy workflow as built" |
 
 Phase 4 needs only the MCP parts of Phases 2 and 3 and nothing from Phase 1,
 because the MCP server makes no LLM calls; it can go first. Phase 5 needs

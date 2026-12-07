@@ -651,9 +651,15 @@ Done. Next steps:
 3. Then re-run:   deploy/gcp/bootstrap.sh --project $PROJECT_ID --region $REGION --stage deploy
    (grants '$DEPLOY_SA' its rights on the Cloud Run service, which now exists)
 
-Values for the later GitHub deploy workflow (not secrets):
-  workload identity provider: projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$WIF_POOL/providers/$WIF_PROVIDER
-  service account:            $(sa_email "$DEPLOY_SA")
+Repository variables for the GitHub deploy workflow (.github/workflows/deploy.yml).
+They are not secrets, and in a public repository they are public. Set them once,
+from a checkout of the repository (README.md here, step 9, has the rest):
+
+  gh variable set GCP_PROJECT_ID --body "$PROJECT_ID"
+  gh variable set GCP_PROJECT_NUMBER --body "$PROJECT_NUMBER"
+  gh variable set GCP_REGION --body "$REGION"
+  gh variable set GCP_WORKLOAD_IDENTITY_PROVIDER --body "projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$WIF_POOL/providers/$WIF_PROVIDER"
+  gh variable set GCP_DEPLOY_SERVICE_ACCOUNT --body "$(sa_email "$DEPLOY_SA")"
 EOF
 }
 
