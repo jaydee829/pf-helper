@@ -195,3 +195,137 @@ def test_open_index_handles_awkward_path_characters(tmp_path):
     folder = tmp_path / "rules index #1 100%"
     folder.mkdir()
     db.validate_index(_built_index(folder))
+
+
+def test_license_and_former_names_roundtrip(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                _entry(
+                    id="trait:spellshape",
+                    name="Spellshape",
+                    category="trait",
+                    license="ORC",
+                    former_names=("Metamagic", "Meta, Magic"),
+                )
+            ],
+        )
+        row = db.get_by_name(conn, "Spellshape")
+        assert db.row_license(row) == "ORC"
+        # A comma inside a name must survive storage.
+        assert db.row_former_names(row) == ["Metamagic", "Meta, Magic"]
+    finally:
+        conn.close()
+
+
+def _renamed_index(tmp_path: Path) -> sqlite3.Connection:
+    conn = db.connect(tmp_path / "t.db")
+    db.create_schema(conn)
+    db.insert_entries(
+        conn,
+        [
+            _entry(
+                id="trait:spellshape",
+                name="Spellshape",
+                category="trait",
+                text="Actions that tweak your spells.",
+                former_names=("Metamagic",),
+            ),
+            _entry(
+                id="trait:void",
+                name="Void",
+                category="trait",
+                text="Drains life.",
+                former_names=("Negative",),
+            ),
+            # A live entry in another category whose former name collides with
+            # the live trait above.
+            _entry(
+                id="domain:nothingness",
+                name="Nothingness",
+                category="domain",
+                text="Emptiness.",
+                former_names=("Void",),
+            ),
+        ],
+    )
+    return conn
+
+
+def test_get_by_name_falls_back_to_a_former_name(tmp_path):
+    conn = _renamed_index(tmp_path)
+    try:
+        assert db.get_by_name(conn, "metamagic")["name"] == "Spellshape"
+        assert db.get_by_name(conn, "Metamagic", category="trait")["name"] == "Spellshape"
+        assert db.get_by_name(conn, "Metamagic", category="spell") is None
+    finally:
+        conn.close()
+
+
+def test_get_by_name_prefers_a_current_name_over_a_former_one(tmp_path):
+    conn = _renamed_index(tmp_path)
+    try:
+        # "Void" is a live trait and also what a domain used to be called.
+        assert db.get_by_name(conn, "Void")["id"] == "trait:void"
+        assert db.get_by_name(conn, "Void", category="domain")["name"] == "Nothingness"
+    finally:
+        conn.close()
+
+
+def test_former_name_lookup_matches_whole_names_only(tmp_path):
+    conn = _renamed_index(tmp_path)
+    try:
+        assert db.get_by_name(conn, "Meta") is None
+        assert db.get_by_name(conn, "%") is None
+        assert db.get_by_name(conn, "") is None
+    finally:
+        conn.close()
+
+
+def test_fts_search_finds_an_entry_by_its_former_name(tmp_path):
+    conn = _renamed_index(tmp_path)
+    try:
+        hits = db.fts_search(conn, "metamagic", limit=5)
+        assert [h["name"] for h in hits] == ["Spellshape"]
+    finally:
+        conn.close()
+
+
+def _index_without_new_columns(path: Path) -> Path:
+    """An index as built before `license` and `former_names` existed."""
+    old = sqlite3.connect(path)
+    old.executescript(
+        "CREATE TABLE entries (id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,"
+        " traits TEXT NOT NULL, level INTEGER, source_book TEXT, text TEXT NOT NULL,"
+        " stats_json TEXT NOT NULL DEFAULT '[]', source_url TEXT NOT NULL DEFAULT '',"
+        " raw_json TEXT NOT NULL);"
+        "CREATE VIRTUAL TABLE entries_fts USING fts5(name, category UNINDEXED, traits, text,"
+        " content='entries', content_rowid='rowid');"
+        "INSERT INTO entries VALUES ('condition:frightened', 'Frightened', 'condition',"
+        " 'emotion,fear', NULL, 'Player Core', 'You are gripped by fear.', '[]',"
+        " 'https://2e.aonprd.com/Conditions.aspx?ID=76', '{}');"
+        "INSERT INTO entries_fts(entries_fts) VALUES('rebuild');"
+    )
+    old.commit()
+    old.close()
+    return path
+
+
+def test_index_built_before_the_new_columns_still_opens_and_reads(tmp_path):
+    conn = db.open_index(_index_without_new_columns(tmp_path / "pf2e.db"))
+    try:
+        row = db.get_by_name(conn, "Frightened")
+        assert db.row_license(row) is None
+        assert db.row_former_names(row) == []
+        # A miss must reach the former-name fallback without tripping on the
+        # column that is not there.
+        assert db.get_by_name(conn, "Nonexistent") is None
+        assert db.get_by_name(conn, "Nonexistent", category="condition") is None
+        (hit,) = db.fts_search(conn, "fear", limit=5)
+        assert db.row_license(hit) is None
+        assert db.row_former_names(hit) == []
+    finally:
+        conn.close()

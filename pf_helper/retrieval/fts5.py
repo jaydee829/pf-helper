@@ -56,6 +56,8 @@ class Fts5Retriever(Retriever):
                 level=row["level"],
                 excerpt=_excerpt(row["text"]),
                 source_url=row["source_url"],
+                license=db.row_license(row),
+                former_names=db.row_former_names(row),
             )
             for row in rows
         ]
@@ -77,4 +79,6 @@ class Fts5Retriever(Retriever):
             stats=stats,
             text=row["text"],
             source_url=row["source_url"],
+            license=db.row_license(row),
+            former_names=db.row_former_names(row),
         )
