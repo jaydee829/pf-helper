@@ -2,9 +2,9 @@
 
 **Date:** 2026-12-06
 **Status:** Draft for review, revised 2026-12-06 for layering and ordering and
-2026-12-07 for the owner's decisions after PR #8 merged. The choices under
-"Decisions" were agreed in conversation; items marked *(proposed)* are still
-open to change. Nothing here is built yet.
+2026-12-07 for the owner's decisions after PR #8 merged. Every choice under
+"Decisions" was agreed in conversation; the memory figures behind the `/ask`
+concurrency cap are provisional until measured on the VM. Nothing here is built yet.
 **Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
 lockdown (PR #49) and the pluggable `/ask` provider (PR #8), both merged. See
 "Rollout".
@@ -36,10 +36,11 @@ touching anything Google-specific. "Layering" says how that is kept true.
 | `/ask` provider on the cloud bot | **Claude, on the subscription token** from `claude setup-token`; the bot image keeps the bundled CLI | Owner's decision, confirmed after PR #8: a personal server used by the owner and a few friends (see "Subscription token") |
 | MCP host | **Cloud Run service**, scale to zero | Free at this scale; gives a public HTTPS URL with no certificate to manage |
 | MCP clients | **Claude Code and Claude Desktop / claude.ai**, one URL, one shared bearer token | Custom connectors accept an API key sent as `Authorization: Bearer`, so OAuth is not needed |
-| Images | One generic Dockerfile, two targets: `bot` and `mcp`; the VM runs `bot` plus a startup script from `deploy/gcp/` *(proposed)* | The public-facing MCP image should not carry the Claude CLI or Discord code, and neither generic image should carry Google code |
+| Images | One generic Dockerfile, two targets: `bot` and `mcp`; the VM runs `bot` plus a startup script from `deploy/gcp/` | The public-facing MCP image should not carry the Claude CLI or Discord code, and neither generic image should carry Google code |
 | Secret delivery on the VM | Fetched from Secret Manager inside the container at start, by a startup script in `deploy/gcp/` | Keeps values off the disk, out of instance metadata and out of `docker inspect`, and keeps Google code out of the package |
 | Infrastructure tooling | One idempotent `gcloud` script for first-time setup | Two resources do not justify Terraform and a state bucket |
-| Concurrent `/ask` calls | Capped, with the cap sized from the host's memory at start unless set explicitly; the sizing rule is *(proposed)* | 1 GiB on the VM must not be exhausted, and a larger host should scale up without a code change (see "Memory") |
+| Deploy workflow | **In this repository**, behind the protections under "Deployment protections" | A second private repository would bring back the version-matching problem; the risks of a public repo can be closed in place |
+| Concurrent `/ask` calls | Capped, with the cap sized from the host's memory at start unless set explicitly | 1 GiB on the VM must not be exhausted, and a larger host should scale up without a code change (see "Memory") |
 
 ## Non-goals
 
@@ -222,7 +223,7 @@ Discord's "thinking" state; the follow-up window is 15 minutes.
 
 The cap comes from `PF_HELPER_ASK_CONCURRENCY`, which takes a number or `auto`
 (the default). A number is used as given. `auto` sizes the cap once, when the
-bot starts *(proposed)*:
+bot starts:
 
 1. Read the memory available to the process: the container's limit
    (`memory.max` in cgroup v2) when one is set, otherwise `MemAvailable` from
@@ -371,7 +372,7 @@ inherit it. That change is in the core package because it helps anywhere.
 |---|---|---|
 | `pf-helper-bot` | VM runtime | Read two secrets, pull images, write logs |
 | `pf-helper-mcp` | Cloud Run runtime | Read one secret |
-| `pf-helper-deploy` | GitHub Actions, via Workload Identity Federation limited to this repo's `main` | Push images, deploy the Cloud Run service, stop and start the VM |
+| `pf-helper-deploy` | GitHub Actions, via Workload Identity Federation limited to this repo's approved deploy job (see "Deployment protections") | Push images to the one repository, deploy the one Cloud Run service, stop and start the one VM |
 
 ### Subscription token
 
@@ -403,14 +404,15 @@ The options are compared in `docs/ask-providers.md`.
 `deploy/gcp/bootstrap.sh`, run once by the owner under their own `gcloud` login.
 Idempotent. It enables the APIs, creates the Artifact Registry repository, the
 three identities and their bindings, the three empty secrets, the Workload
-Identity Federation pool, the firewall posture and the VM with its cloud-init.
+Identity Federation pool and its attribute condition, the firewall posture, the
+billing budget, the Secret Manager audit-log setting and the VM with its cloud-init.
 It prints the commands for entering the secret values and does not read them.
 
 ### Deploy workflow
 
-`.github/workflows/deploy.yml`, triggered by a push to `main` after CI passes,
-by a weekly schedule, and manually. Whether it lives in this repository is
-open; see "Risks and open questions".
+`.github/workflows/deploy.yml`, in this repository, triggered by a push to
+`main` after CI passes, by a weekly schedule, and manually. It never runs on a
+pull request. See "Deployment protections" for what guards it.
 
 1. Authenticate through Workload Identity Federation.
 2. Build the generic `mcp` and `bot` targets, then `deploy/gcp/Dockerfile` on
@@ -424,6 +426,54 @@ If AON or GitHub is down the build fails and the previous images keep running.
 An Artifact Registry cleanup policy keeps the last three images.
 
 Project ID, region and identity names are GitHub **variables**, not secrets.
+
+### Deployment protections
+
+This repository is public, so the workflow's run logs are too, and anything
+that reaches `main` would otherwise deploy on its own. The protections come in
+pairs: each GitHub-side control has a Google-side control that holds even if
+the GitHub one is misconfigured or bypassed. Confirm claim names, role names
+and flags against current GitHub and Google docs when implementing.
+
+**GitHub side**
+
+| Control | What it stops |
+|---|---|
+| Triggers are `push` to `main`, `schedule` and `workflow_dispatch` only; never `pull_request` or `pull_request_target` | Code from a fork or an unmerged branch running with deploy rights |
+| The deploy job runs in a GitHub environment, `production`, limited to the `main` branch and requiring the owner's approval | A merge, a compromised action or a scheduled run deploying without a person agreeing to it |
+| Branch protection on `main`: changes arrive by pull request with CI passing; no force pushes | Unreviewed code reaching the branch that deploys |
+| Every action pinned to a full commit SHA | A retagged or compromised action release |
+| Workflow permissions default to none; the deploy job alone gets `contents: read` and `id-token: write` | Any other job requesting a Google token |
+| One deploy at a time (`concurrency` group, no cancellation mid-deploy) | Two runs racing to restart the VM |
+| Fork pull requests need approval before any workflow runs (repository setting) | Drive-by workflow runs from new contributors |
+
+The weekly index refresh waits for the same approval. That is deliberate: it
+rebuilds from two external sites and should not ship unattended.
+
+**Google side**
+
+| Control | What it stops |
+|---|---|
+| The Workload Identity provider's attribute condition requires this repository (matched by its numeric ID, which survives a rename and cannot be reused), the `main` ref and the `production` environment | Any other repository, branch or unapproved job exchanging a GitHub token for Google access, whatever the workflow file says |
+| Only `pf-helper-deploy` can be impersonated through the pool; the two runtime identities cannot | A deploy job acting as the bot or the MCP server and reading their secrets |
+| `pf-helper-deploy` holds roles on single resources, never on the project: writer on the one Artifact Registry repository, deployer on the one Cloud Run service, "act as" on `pf-helper-mcp` only, and a custom role with just get, stop and start on the one VM | A compromised deploy creating new resources, new identities or new bills |
+| `pf-helper-deploy` has no Secret Manager role | The pipeline reading a secret, even if the workflow is rewritten |
+| No service-account keys exist; where the project sits in an organization, the policy that forbids creating them is switched on | A long-lived credential that outlives the workflow |
+| Cloud Run: max instances 1, already set | Unauthenticated traffic to the public URL scaling up cost |
+| VM: Shielded VM, OS Login, project-wide SSH keys blocked, no inbound firewall rules | Access to the bot host by a path other than IAP |
+| A billing budget on the project with alerts at 50%, 90% and 100% of $10 | A cost surprise going unnoticed. A budget alerts; it does not cap spending |
+| Data Access audit logs switched on for Secret Manager | A secret being read without a record of who read it |
+| The Cloud Run service is deployed by image digest; `live` is a convenience tag that only `pf-helper-deploy` can move | The service running an image other than the one the approved run built |
+
+What stays visible in public logs: the project ID, the region, the identity
+names and the Cloud Run URL. None of them grants access on its own. The URL is
+guarded by the bearer token, and the attribute condition means that knowing
+the pool's name is not enough to use it.
+
+Known remainder: the VM pulls `bot:live` by tag at boot, so it trusts whatever
+the deploy identity last pushed. Pinning the VM to a digest would mean editing
+its boot config on every deploy; that is not worth it while one identity, behind
+an approval, is the only writer.
 
 ---
 
@@ -450,9 +500,9 @@ Project ID, region and identity names are GitHub **variables**, not secrets.
 |---|---|
 | `deploy/gcp/entrypoint.py` (new) | Secret fetch described above |
 | `deploy/gcp/Dockerfile` (new) | Generic `bot` image plus the entrypoint |
-| `deploy/gcp/bootstrap.sh`, `deploy/gcp/cloud-init.yaml` (new) | Google Cloud setup and VM boot config |
+| `deploy/gcp/bootstrap.sh`, `deploy/gcp/cloud-init.yaml` (new) | Google Cloud setup and VM boot config, including the Google-side protections |
 | `deploy/gcp/README.md` (new) | Owner runbook: bootstrap, entering secrets, adding the connector, rotation |
-| `.github/workflows/deploy.yml` (new) | Build, push, deploy, weekly refresh |
+| `.github/workflows/deploy.yml` (new) | Build, push, deploy, weekly refresh, with the GitHub-side protections |
 
 Each change ships with unit tests: the bearer middleware (missing, wrong and
 correct token; refusal to start without one), the state-directory default, the
@@ -512,11 +562,15 @@ Phases 1 to 3.
 - **Free-tier terms and prices can change.** The figures above are dated.
 - **Build depends on AON and GitHub being up.** A failed build keeps the old
   images; it does not take anything down.
-- **Where the deploy workflow lives.** In this public repository its run logs
-  are public and show the project ID and the service URL. The alternative is a
-  small private repository holding only the workflow and the `deploy/gcp/`
-  settings, building from a pinned commit of this one. Decide when Phase 6
-  starts.
+- **Repository settings are not in the repo.** The `production` environment,
+  its required reviewer and branch protection on `main` are set by the owner
+  in GitHub's settings, and nothing in the code can check them. The runbook
+  lists them, and the Google-side attribute condition is the backstop.
+- **The build job holds deploy rights while it runs the ingest.** Building the
+  image executes project dependencies and parses third-party content in the
+  same job that can push images. Splitting build from push would narrow this,
+  at the cost of passing a large image between jobs. Revisit if the project
+  takes outside contributions.
 - **The bot's figures assume the Claude provider.** Image size, memory and the
   concurrency cap were measured with it. Re-measure if the owner changes the
   provider the cloud bot uses.
