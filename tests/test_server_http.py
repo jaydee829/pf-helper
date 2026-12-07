@@ -159,6 +159,54 @@ async def test_get_is_answered_405_at_once_instead_of_opening_a_stream(index):
     assert (head.status_code, head.headers["allow"]) == (405, "POST")
 
 
+_MODERN_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": {"name": "pytest", "version": "0"},
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
+
+def _modern_headers(method: str) -> dict[str, str]:
+    # Without these the SDK does not treat the request as 2026-07-28 at all.
+    return {"MCP-Protocol-Version": "2026-07-28", "MCP-Method": method}
+
+
+async def test_listen_is_refused_at_once_instead_of_opening_a_stream(index):
+    # Clients on the 2026-07-28 protocol POST `subscriptions/listen` right after
+    # connecting, and the SDK answers with an event stream it holds open: the
+    # same idle, billed request as the GET stream, by another door. The index
+    # never changes while the server runs, so there is nothing to listen for.
+    app = srv.build_http_app(token=TOKEN)
+    transport = httpx2.ASGITransport(app=app)
+    async with (
+        srv.mcp.session_manager.run(),
+        httpx2.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8000", headers={**AUTH, **ACCEPT}
+        ) as client,
+    ):
+        # The timeout is the assertion that nothing is held open.
+        async with asyncio.timeout(5):
+            listen = await client.post(
+                "/mcp",
+                json=_rpc(
+                    "subscriptions/listen",
+                    {"_meta": _MODERN_META, "notifications": {"toolsListChanged": True}},
+                ),
+                headers=_modern_headers("subscriptions/listen"),
+            )
+            discover = await client.post(
+                "/mcp",
+                json=_rpc("server/discover", {"_meta": _MODERN_META}, id=2),
+                headers=_modern_headers("server/discover"),
+            )
+    assert listen.headers["content-type"].startswith("application/json")
+    assert listen.json()["error"]["code"] == -32601
+    # Advertising change notifications is what invites the listen in the first place.
+    capabilities = discover.json()["result"]["capabilities"]
+    assert capabilities["tools"]["listChanged"] is False
+    assert not capabilities.get("resources", {}).get("subscribe")
+
+
 def test_get_without_auth_is_405_only_when_auth_is_off(index):
     with _client(srv.build_http_app(token=None)) as client:
         assert client.get("/mcp").status_code == 405

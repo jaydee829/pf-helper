@@ -51,7 +51,12 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SCHEMES = ("https", "http")
 _SHORT_TOKEN = 16
 
-mcp = MCPServer("PF_Helper", instructions=SERVER_INSTRUCTIONS)
+# subscriptions=False: the index never changes while the server runs, so there is
+# no change event to publish. Left on, the SDK advertises change notifications,
+# and clients on the 2026-07-28 protocol answer by POSTing `subscriptions/listen`,
+# which is held open as an event stream for as long as the host allows. On a host
+# that bills while a request is open that keeps an instance running for nothing.
+mcp = MCPServer("PF_Helper", instructions=SERVER_INSTRUCTIONS, subscriptions=False)
 
 _cfg: Config = Config.from_env()
 _retriever: Retriever | None = None
