@@ -65,6 +65,8 @@ def run_setup(
 ) -> None:
     cfg = Config.from_env()
     print(f"Data dir:    {cfg.data_dir}")
+    if cfg.state_dir is not None:
+        print(f"State dir:   {cfg.state_dir}")
     print(f"Config file: {userconfig.config_path()}")
 
     if not cfg.db_path.exists() and (
