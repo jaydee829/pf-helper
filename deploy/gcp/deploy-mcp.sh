@@ -350,7 +350,7 @@ index_gate() {
   if ! image_stats "$new_ref" "$new" "$errors"; then
     problem="could not read $STATS_PATH from the image just built"
   elif [[ -z "$previous_ref" ]]; then
-    note "no service is running yet, so there is no previous index"
+    note "no served image to read (no service yet, or it reported none), so there is no previous index"
   elif ! docker pull --quiet --platform linux/amd64 "$previous_ref" >/dev/null; then
     problem="could not pull the image being served ($previous_ref) to read its index stats"
   else
