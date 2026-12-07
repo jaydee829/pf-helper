@@ -1,5 +1,6 @@
 import pytest
 
+from pf_helper.answer.base import EngineUnavailable
 from pf_helper.answer.engines import ContextRagAnswerer
 from pf_helper.models import EntryDetail, SearchHit
 
@@ -110,6 +111,39 @@ async def test_agent_tool_functions_record_sources(monkeypatch):
     assert ("Heal", hit.source_url) in sources.items()
     out2 = await get_fn({"name": "Heal", "category": "spell"})
     assert "Heal a creature." in out2["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["", "   \n  "])
+async def test_rag_empty_answer_is_a_failure_not_a_blank_reply(monkeypatch, reply):
+    # Posting "" would be an empty Discord embed; failing gets the /lookup suggestion.
+    detail = EntryDetail(
+        id="c:frightened",
+        name="Frightened",
+        category="condition",
+        text="status penalty",
+        source_url="https://x/Frightened",
+    )
+    hit = SearchHit(
+        id=detail.id,
+        name=detail.name,
+        category=detail.category,
+        excerpt="...",
+        source_url=detail.source_url,
+    )
+    _patch_query(monkeypatch, {}, reply=reply)
+    with pytest.raises(EngineUnavailable):
+        await ContextRagAnswerer(FakeRetriever([hit], {"Frightened": detail})).answer("frightened?")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["", "   \n  "])
+async def test_agent_empty_answer_falls_back(monkeypatch, reply):
+    from pf_helper.answer.engines import AgentMcpAnswerer
+
+    _patch_query(monkeypatch, {}, reply=reply)
+    with pytest.raises(EngineUnavailable):
+        await AgentMcpAnswerer(FakeRetriever([], {})).answer("can I do X?")
 
 
 def _assert_locked_down(opts):

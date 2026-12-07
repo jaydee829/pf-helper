@@ -18,7 +18,8 @@ from claude_agent_sdk import (
     tool,
 )
 
-from pf_helper.answer.base import Answer, Answerer
+from pf_helper.answer.base import Answer, Answerer, EngineUnavailable
+from pf_helper.answer.tools import get_entry_payload, search_payload
 from pf_helper.retrieval.base import Retriever
 
 _ENTRY_TEXT_CAP = 1500  # keep each entry's text bounded in the RAG prompt
@@ -80,7 +81,11 @@ class ContextRagAnswerer(Answerer):
         )
         prompt = f"Entries:\n{context}\n\nQuestion: {question}"
         options = _locked_down_options(system_prompt=_SYS_RAG, max_turns=1)
-        text = await _collect_text(prompt, options)
+        text = (await _collect_text(prompt, options)).strip()
+        if not text:
+            # Nothing to post. As the last engine in the chain, failing here gets the
+            # caller the "try /lookup or /search" reply instead of an empty message.
+            raise EngineUnavailable("The /ask model returned an empty answer.")
         sources = [(d.name, d.source_url) for d in details]
         return Answer(text=text, sources=sources, engine="rag")
 
@@ -103,32 +108,13 @@ class AgentMcpAnswerer(Answerer):
         sources: dict[str, str] = {}
 
         async def do_search(args):
-            hits = retriever.search(args["query"], category=args.get("category") or None, limit=8)
-            for h in hits:
-                sources[h.name] = h.source_url
-            payload = [
-                {
-                    "name": h.name,
-                    "category": h.category,
-                    "source_url": h.source_url,
-                    "excerpt": h.excerpt,
-                }
-                for h in hits
-            ]
+            payload = search_payload(retriever, sources, args["query"], args.get("category"))
             return {"content": [{"type": "text", "text": json.dumps(payload)}]}
 
         async def do_get(args):
-            d = retriever.get(args["name"], category=args.get("category") or None)
-            if d is None:
-                return {"content": [{"type": "text", "text": "null"}]}
-            sources[d.name] = d.source_url
-            payload = {
-                "name": d.name,
-                "category": d.category,
-                "source_url": d.source_url,
-                "text": d.text,
-            }
-            return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+            payload = get_entry_payload(retriever, sources, args["name"], args.get("category"))
+            text = json.dumps(payload) if payload is not None else "null"
+            return {"content": [{"type": "text", "text": text}]}
 
         return do_search, do_get, sources
 
@@ -151,5 +137,8 @@ class AgentMcpAnswerer(Answerer):
             mcp_servers={"pf2e": server},
             allowed_tools=["mcp__pf2e__search", "mcp__pf2e__get_entry"],
         )
-        text = await _collect_text(question, options)
+        text = (await _collect_text(question, options)).strip()
+        if not text:
+            # Ran out of turns still calling tools, or said nothing: fall back to engine B.
+            raise EngineUnavailable("The /ask agent produced no answer.")
         return Answer(text=text, sources=list(sources.items()), engine="agent")
