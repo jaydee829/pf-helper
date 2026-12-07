@@ -148,9 +148,13 @@ was copied from and when.
   PF_Helper. The Community Use Policy lets non-commercial projects
   "descriptively reference" such names; whether it covers the passages of
   setting text that appear inside indexed entries has not been established.
-- **Display.** A Discord embed or an MCP tool result cannot hold these notices.
-  An embed carries a one-line footer and a link here; the MCP server's
-  instructions carry the Paizo notice above and point here. The ORC License
+- **Display.** A Discord embed or an MCP tool result cannot hold all of these
+  notices. The Paizo notice above is carried in full, with the contact link,
+  by each of the two: the bot's `/about` command shows it, and the MCP
+  server's instructions, sent once per session, include it. A reply that shows
+  rules text carries a one-line footer and a link here, and the MCP server's
+  instructions point here too. The ORC and OGL notices are not carried in
+  either; they are reached through that link. The ORC License
   asks for its notices "in a reasonable manner based on the medium, means, and
   context"; the OGL says "You MUST include a copy of this License with every
   copy of the Open Game Content You Distribute". Whether a link meets the
