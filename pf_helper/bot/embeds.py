@@ -5,6 +5,7 @@ from __future__ import annotations
 import discord
 
 from pf_helper.answer.base import Answer
+from pf_helper.attribution import SHORT_ATTRIBUTION
 from pf_helper.models import EntryDetail, SearchHit
 
 _DESC_LIMIT = 4096
@@ -43,6 +44,7 @@ def lookup_embed(detail: EntryDetail) -> discord.Embed:
         embed.add_field(name="Source", value=detail.source_book, inline=False)
     if detail.source_url:
         embed.add_field(name="AON", value=f"[Full entry]({detail.source_url})", inline=False)
+    embed.set_footer(text=SHORT_ATTRIBUTION)
     return embed
 
 
@@ -52,9 +54,11 @@ def search_embeds(hits: list[SearchHit]) -> discord.Embed:
     lines = [
         f"- [{h.name}]({h.source_url}) · {h.category} — {truncate(h.excerpt, 120)}" for h in hits
     ]
-    return discord.Embed(
+    embed = discord.Embed(
         title="Search results", description=truncate("\n".join(lines), _DESC_LIMIT)
     )
+    embed.set_footer(text=SHORT_ATTRIBUTION)
+    return embed
 
 
 def lookup_miss_embed(name: str, suggestions: list[str], hits: list[SearchHit]) -> discord.Embed:
@@ -72,10 +76,14 @@ def lookup_miss_embed(name: str, suggestions: list[str], hits: list[SearchHit]) 
         ]
     else:
         lines.append("Nothing found. Try `/search`.")
-    return discord.Embed(
+    embed = discord.Embed(
         title=f"No exact match for '{name}'",
         description=truncate("\n".join(lines), _DESC_LIMIT),
     )
+    if hits:
+        # The excerpts are rules text; a bare list of suggested names is not.
+        embed.set_footer(text=SHORT_ATTRIBUTION)
+    return embed
 
 
 def answer_embed(answer: Answer) -> discord.Embed:
@@ -85,8 +93,10 @@ def answer_embed(answer: Answer) -> discord.Embed:
         embed.add_field(
             name="Sources (Archives of Nethys)", value=truncate(links, _FIELD_LIMIT), inline=False
         )
+    footer = [SHORT_ATTRIBUTION]
     if answer.engine == "cache" and answer.match_score is not None:
-        embed.set_footer(text=f"answered via cache · similar question ({answer.match_score:.2f})")
+        footer.insert(0, f"answered via cache · similar question ({answer.match_score:.2f})")
     elif answer.engine:
-        embed.set_footer(text=f"answered via {answer.engine}")
+        footer.insert(0, f"answered via {answer.engine}")
+    embed.set_footer(text=" · ".join(footer))
     return embed

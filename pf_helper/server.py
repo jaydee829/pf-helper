@@ -13,6 +13,7 @@ from pathlib import Path
 
 from mcp.server import MCPServer
 
+from pf_helper.attribution import SERVER_INSTRUCTIONS
 from pf_helper.config import Config
 from pf_helper.models import Category, EntryDetail, SearchHit
 from pf_helper.retrieval.base import Retriever
@@ -20,7 +21,7 @@ from pf_helper.retrieval.factory import build_retriever
 
 _log = logging.getLogger(__name__)
 
-mcp = MCPServer("PF_Helper")
+mcp = MCPServer("PF_Helper", instructions=SERVER_INSTRUCTIONS)
 
 _cfg: Config = Config.from_env()
 _retriever: Retriever | None = None
