@@ -72,3 +72,15 @@ def test_heritage_in_link_categories():
     from pf_helper.ingest.aon_links import AON_LINK_CATEGORIES
 
     assert "heritage" in AON_LINK_CATEGORIES  # so the fetch loop pulls heritage.json
+
+
+def test_zero_placeholder_remaster_id_is_not_treated_as_superseded(tmp_path):
+    # AON writes remaster_id ["0"] on legacy entries that were never replaced.
+    # Foundry still ships them, so they need their exact link.
+    _write(
+        tmp_path,
+        "feat",
+        [{"name": "Necrotic Infusion", "url": "/Feats.aspx?ID=280", "remaster_id": ["0"]}],
+    )
+    idx = build_link_index(tmp_path)
+    assert idx.url_for("feat", "Necrotic Infusion") == "https://2e.aonprd.com/Feats.aspx?ID=280"

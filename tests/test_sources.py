@@ -181,3 +181,222 @@ def test_aon_license_follows_the_edition_link(tmp_path):
     )
     licenses = {e.name: e.license for e in AonSource(tmp_path).iter_entries()}
     assert licenses == {"Oldspeak": "OGL", "Fey": "ORC", "Tanuki": None, "Wayang": None}
+
+
+def _aon_entries(tmp_path, docs_by_category):
+    for category, docs in docs_by_category.items():
+        _aon_dir(tmp_path, category, docs)
+    src = AonSource(tmp_path)
+    return {e.id: e for e in src.iter_entries()}, src.report
+
+
+def test_aon_superseded_duplicate_is_left_out(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "trait": [
+                {"id": "trait-1", "name": "Aberration", "remaster_id": ["trait-500"]},
+                {"id": "trait-500", "name": "Aberration", "legacy_id": ["trait-1"]},
+            ]
+        },
+    )
+    assert list(entries) == ["trait:aberration-trait-500"]
+    assert entries["trait:aberration-trait-500"].former_names == ()
+    assert report.skipped == {"trait": 1}
+    assert report.duplicates == {"trait": 1} and not report.renamed
+
+
+def test_aon_name_differing_only_in_case_or_punctuation_is_a_duplicate(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "heritage": [
+                {"id": "heritage-1", "name": "Fey-Touched Gnome", "remaster_id": ["heritage-2"]},
+                {"id": "heritage-2", "name": "Fey-touched Gnome"},
+            ]
+        },
+    )
+    assert [e.former_names for e in entries.values()] == [()]
+    assert report.duplicates == {"heritage": 1}
+
+
+def test_aon_renamed_entry_keeps_its_old_name_on_the_replacement(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "trait": [
+                {"id": "trait-10", "name": "Metamagic", "remaster_id": ["trait-600"]},
+                {"id": "trait-600", "name": "Spellshape", "legacy_id": ["trait-10"]},
+            ],
+            "archetype": [
+                # Two legacy entries folded into one.
+                {"id": "archetype-1", "name": "Hellknight Armiger", "remaster_id": ["archetype-9"]},
+                {
+                    "id": "archetype-2",
+                    "name": "Hellknight Signifer",
+                    "remaster_id": ["archetype-9"],
+                },
+                {"id": "archetype-9", "name": "Hellknight"},
+            ],
+        },
+    )
+    assert {e.name: e.former_names for e in entries.values()} == {
+        "Spellshape": ("Metamagic",),
+        "Hellknight": ("Hellknight Armiger", "Hellknight Signifer"),
+    }
+    assert report.renamed == {"trait": 1, "archetype": 2}
+    assert report.former_names == {"trait": 1, "archetype": 2}
+    # The legacy text itself is gone.
+    assert not any("Metamagic" == e.name for e in entries.values())
+
+
+def test_aon_former_name_never_shadows_a_live_entry_of_that_name(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "domain": [
+                # Legacy "Void" became "Nothingness", but a different, current
+                # domain is called "Void" today.
+                {"id": "domain-1", "name": "Void", "remaster_id": ["domain-50"]},
+                {"id": "domain-50", "name": "Nothingness"},
+                {"id": "domain-60", "name": "Void"},
+            ]
+        },
+    )
+    assert {e.name: e.former_names for e in entries.values()} == {"Nothingness": (), "Void": ()}
+    assert report.renamed == {"domain": 1} and not report.former_names
+
+
+def test_aon_former_name_shared_by_two_replacements_is_dropped(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "curse": [
+                {"id": "curse-1", "name": "Old Hex", "remaster_id": ["curse-10"]},
+                {"id": "curse-2", "name": "Old Hex", "remaster_id": ["curse-11"]},
+                {"id": "curse-10", "name": "Hex of Ash"},
+                {"id": "curse-11", "name": "Hex of Salt"},
+            ]
+        },
+    )
+    assert all(e.former_names == () for e in entries.values())
+    assert not report.former_names
+
+
+def test_aon_rules_sections_get_no_former_names(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "rules": [
+                {"id": "rules-1", "name": "Rolling Initiative", "remaster_id": ["rules-9"]},
+                {"id": "rules-9", "name": "Starting Encounters"},
+            ]
+        },
+    )
+    assert [(e.name, e.former_names) for e in entries.values()] == [("Starting Encounters", ())]
+    assert report.skipped == {"rules": 1}
+
+
+def test_aon_legacy_entry_without_a_replacement_in_the_caches_is_kept_as_ogl(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "ritual": [
+                # The replacement is in a category this source does not fetch.
+                {"id": "ritual-1", "name": "Planar Rite", "remaster_id": ["spell-77"]},
+                # The replacement is itself superseded, so it is not in the index.
+                {"id": "ritual-2", "name": "Old Rite", "remaster_id": ["ritual-3"]},
+                {"id": "ritual-3", "name": "Newer Rite", "remaster_id": ["spell-78"]},
+            ]
+        },
+    )
+    assert {e.name: e.license for e in entries.values()} == {
+        "Planar Rite": "OGL",
+        "Old Rite": "OGL",
+        "Newer Rite": "OGL",
+    }
+    assert report.kept_legacy == {"ritual": 3} and not report.skipped
+
+
+def test_aon_zero_placeholder_is_not_a_replacement(tmp_path):
+    entries, report = _aon_entries(
+        tmp_path,
+        {"language": [{"id": "language-1", "name": "Tanuki", "remaster_id": ["0"]}]},
+    )
+    assert [e.name for e in entries.values()] == ["Tanuki"]
+    assert not report.skipped and not report.kept_legacy
+
+
+def test_aon_legacy_class_feature_is_matched_within_its_remastered_class(tmp_path):
+    # AON points a legacy class feature at the remastered *class*, which this
+    # source never fetches, so the match is by class and feature name.
+    entries, report = _aon_entries(
+        tmp_path,
+        {
+            "class-feature": [
+                {
+                    "id": "class-feature-1",
+                    "name": "Alchemy",
+                    "class": "Alchemist",
+                    "remaster_id": ["class-56"],
+                },
+                {
+                    "id": "class-feature-2",
+                    "name": "Alertness",
+                    "class": "Alchemist",
+                    "remaster_id": ["class-56"],
+                },
+                {
+                    "id": "class-feature-300",
+                    "name": "Alchemy",
+                    "class": "Alchemist",
+                    "legacy_id": ["class-1"],
+                },
+                # Same feature name in another class is not a replacement.
+                {
+                    "id": "class-feature-400",
+                    "name": "Alertness",
+                    "class": "Fighter",
+                    "legacy_id": ["class-7"],
+                },
+            ]
+        },
+    )
+    kept = {(e.name, e.id.rsplit("-", 1)[-1], e.license) for e in entries.values()}
+    assert kept == {
+        ("Alchemy", "300", "ORC"),
+        ("Alertness", "2", "OGL"),
+        ("Alertness", "400", "ORC"),
+    }
+    assert report.duplicates == {"class-feature": 1}
+    assert report.kept_legacy == {"class-feature": 1}
+
+
+def test_aon_report_is_reset_between_passes(tmp_path):
+    _aon_dir(
+        tmp_path,
+        "trait",
+        [
+            {"id": "trait-1", "name": "Aberration", "remaster_id": ["trait-500"]},
+            {"id": "trait-500", "name": "Aberration"},
+        ],
+    )
+    src = AonSource(tmp_path)
+    list(src.iter_entries())
+    list(src.iter_entries())
+    assert src.report.skipped == {"trait": 1}
+
+
+def test_aon_malformed_documents_are_ignored(tmp_path):
+    (tmp_path / "trait.json").write_text(
+        json.dumps(
+            [
+                "not a dict",
+                {"id": "trait-1", "category": "trait"},
+                {"id": 7, "name": "Numeric Id", "category": "trait"},
+                {"id": "trait-2", "name": "Good", "category": "trait", "remaster_id": "junk"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert [e.name for e in AonSource(tmp_path).iter_entries()] == ["Good"]

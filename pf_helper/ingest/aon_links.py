@@ -1,10 +1,11 @@
 """Build a name->AON-url index for the Foundry-overlapping categories.
 
 Foundry and AON share no IDs, so exact AON deep links for Foundry entries are
-resolved by matching normalized names within a category. AON entries that carry
-a `remaster_id` are superseded legacy duplicates and are dropped (prefer
-remaster, matching Foundry). A name still mapping to more than one URL after
-that is ambiguous and is omitted, so the caller falls back to a search link.
+resolved by matching normalized names within a category. AON entries whose
+`remaster_id` names a replacement are superseded legacy duplicates and are
+dropped (prefer remaster, matching Foundry); `AonSource` applies the same test.
+A name still mapping to more than one URL after that is ambiguous and is
+omitted, so the caller falls back to a search link.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pf_helper.ingest.sources import _slug
+from pf_helper.ingest.sources import _slug, remaster_targets
 
 # Categories to fetch from AON; most map 1:1 to Foundry's category values.
 # 'heritage' is the exception: AON keeps heritages in their own category, but
@@ -66,7 +67,7 @@ def build_link_index(link_dir: str | Path) -> AonLinkIndex:
         if not isinstance(docs, list):
             continue
         for doc in docs:
-            if not isinstance(doc, dict) or doc.get("remaster_id"):
+            if not isinstance(doc, dict) or remaster_targets(doc):
                 continue  # drop superseded legacy entries (prefer remaster)
             name = doc.get("name")
             url = doc.get("url")

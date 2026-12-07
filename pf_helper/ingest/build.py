@@ -17,7 +17,13 @@ from tempfile import TemporaryDirectory
 
 from pf_helper.config import Config
 from pf_helper.ingest.aon_links import AON_LINK_CATEGORIES, build_link_index
-from pf_helper.ingest.sources import AON_CATEGORIES, AonSource, FoundrySource, Source
+from pf_helper.ingest.sources import (
+    AON_CATEGORIES,
+    AonReport,
+    AonSource,
+    FoundrySource,
+    Source,
+)
 from pf_helper.store import db
 
 
@@ -124,14 +130,47 @@ def run_ingest(cfg: Config, refresh: bool = False) -> None:
     _ensure_aon_link_cache(cfg, refresh=refresh)
     link_index = build_link_index(cfg.aon_links_dir)
     print("Building index ...")
-    counts = build_index(
-        cfg,
-        [FoundrySource(cfg.foundry_packs_root, link_index), AonSource(cfg.aon_dir)],
-    )
+    aon = AonSource(cfg.aon_dir)
+    counts = build_index(cfg, [FoundrySource(cfg.foundry_packs_root, link_index), aon])
     total = sum(counts.values())
     print(f"Indexed {total} entries into {cfg.db_path}")
     for cat in sorted(counts):
         print(f"  {cat:18} {counts[cat]}")
+    for line in aon_report_lines(aon.report):
+        print(line)
+
+
+def aon_report_lines(report: AonReport) -> list[str]:
+    """Describe what the build did with superseded legacy AON entries.
+
+    Args:
+        report: The counts `AonSource` gathered while it was read.
+
+    Returns:
+        Lines to print after a build; empty when there was nothing superseded.
+    """
+    lines: list[str] = []
+    skipped = report.skipped
+    if skipped:
+        lines.append(
+            f"Left out {sum(skipped.values())} legacy AON entries that a remastered "
+            "entry in the index replaces:"
+        )
+        for cat in sorted(skipped):
+            detail = f"{report.duplicates[cat]} same name, {report.renamed[cat]} renamed"
+            lines.append(f"  {cat:18} {skipped[cat]} ({detail})")
+    if report.former_names:
+        lines.append(
+            f"Kept {sum(report.former_names.values())} of their old names as former names:"
+        )
+        lines += [f"  {cat:18} {n}" for cat, n in sorted(report.former_names.items())]
+    if report.kept_legacy:
+        lines.append(
+            f"Kept {sum(report.kept_legacy.values())} legacy AON entries whose replacement "
+            "is not in the index (marked OGL):"
+        )
+        lines += [f"  {cat:18} {n}" for cat, n in sorted(report.kept_legacy.items())]
+    return lines
 
 
 def ensure_index(cfg: Config) -> None:

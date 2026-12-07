@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -112,3 +113,59 @@ def test_ensure_index_skips_when_present(tmp_path, monkeypatch):
     cfg.db_path.write_text("db")  # index already there
     build_mod.ensure_index(cfg)
     assert calls == []
+
+
+def _write_aon(aon_dir, category, docs):
+    aon_dir.mkdir(parents=True, exist_ok=True)
+    for doc in docs:
+        doc.setdefault("category", category)
+        doc.setdefault("markdown", f"Text of {doc['name']}.")
+    (aon_dir / f"{category}.json").write_text(json.dumps(docs), encoding="utf-8")
+
+
+def test_superseded_aon_entry_is_reachable_by_its_old_name_after_a_build(tmp_path):
+    aon_dir = tmp_path / "aon-cache"
+    _write_aon(
+        aon_dir,
+        "trait",
+        [
+            {"id": "trait-10", "name": "Metamagic", "remaster_id": ["trait-600"]},
+            {"id": "trait-600", "name": "Spellshape", "legacy_id": ["trait-10"]},
+            {"id": "trait-1", "name": "Aberration", "remaster_id": ["trait-500"]},
+            {"id": "trait-500", "name": "Aberration", "legacy_id": ["trait-1"]},
+        ],
+    )
+    cfg = Config(data_dir=tmp_path / "data")
+    source = AonSource(aon_dir)
+    counts = build_index(cfg, [source])
+    assert counts == {"trait": 2}
+
+    retriever = Fts5Retriever(cfg.db_path)
+    try:
+        detail = retriever.get("Metamagic", category=None)
+        assert detail is not None
+        assert (detail.name, detail.former_names, detail.license) == (
+            "Spellshape",
+            ["Metamagic"],
+            "ORC",
+        )
+        assert [h.name for h in retriever.search("metamagic", None, 5)] == ["Spellshape"]
+    finally:
+        retriever.close()
+
+    lines = build_mod.aon_report_lines(source.report)
+    assert lines[0].startswith("Left out 2 legacy AON entries")
+    assert any("trait" in line and "2 (1 same name, 1 renamed)" in line for line in lines)
+    assert any(line.startswith("Kept 1 of their old names") for line in lines)
+
+
+def test_aon_report_lines_cover_kept_legacy_and_stay_quiet_when_empty(tmp_path):
+    aon_dir = tmp_path / "aon-cache"
+    _write_aon(aon_dir, "ritual", [{"id": "ritual-1", "name": "Rite", "remaster_id": ["spell-7"]}])
+    source = AonSource(aon_dir)
+    list(source.iter_entries())
+    lines = build_mod.aon_report_lines(source.report)
+    assert lines[0].startswith("Kept 1 legacy AON entries whose replacement is not in the index")
+    assert "ritual" in lines[1]
+
+    assert build_mod.aon_report_lines(AonSource(tmp_path / "nothing-here").report) == []

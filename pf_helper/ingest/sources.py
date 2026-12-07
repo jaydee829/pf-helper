@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import re
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote_plus
@@ -174,17 +176,66 @@ class FoundrySource(Source):
         )
 
 
+# AON pairs legacy and remastered `rules` pages section by section, and the
+# replacement is often a different section rather than the same one renamed
+# ("Rolling Initiative" -> "Starting Encounters", "Appendix" -> "Conditions
+# Appendix"). Serving those as former names would mislead.
+_NO_FORMER_NAME_CATEGORIES = frozenset({"rules"})
+
+
+@dataclass
+class AonReport:
+    """What `AonSource` did with superseded legacy documents, counted per category.
+
+    Attributes:
+        duplicates: Skipped; the replacement in the index has the same name.
+        renamed: Skipped; the replacement in the index has a different name.
+        kept_legacy: Kept; nothing in the caches replaces the document.
+        former_names: Old names attached to replacements, by the replacement's
+            category. Lower than `renamed` where an old name was not usable.
+    """
+
+    duplicates: Counter[str] = field(default_factory=Counter)
+    renamed: Counter[str] = field(default_factory=Counter)
+    kept_legacy: Counter[str] = field(default_factory=Counter)
+    former_names: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def skipped(self) -> Counter[str]:
+        """Documents left out of the index, per category."""
+        return self.duplicates + self.renamed
+
+
 class AonSource(Source):
     """Yields Entries from locally-cached AON Elasticsearch JSON.
 
     Reads `<aon_dir>/<category>.json` (a JSON array of AON `_source` objects)
     for each category in AON_CATEGORIES. Missing files are skipped.
+
+    AON keeps the legacy edition of an entry beside its remastered replacement
+    and links the two with `remaster_id`. A legacy document is left out when its
+    replacement is also here; if the replacement has a different name, the old
+    name is kept on it as a former name. A legacy document whose replacement is
+    not in the caches is the only copy there is, so it stays (marked OGL).
+
+    Attributes:
+        report: Counts from the most recent `iter_entries` pass.
     """
 
     def __init__(self, aon_dir: str | Path):
         self.aon_dir = Path(aon_dir)
+        self.report = AonReport()
 
     def iter_entries(self) -> Iterator[Entry]:
+        docs = list(self._iter_docs())
+        self.report = AonReport()
+        skip, former_names = self._plan(docs)
+        for position, doc in enumerate(docs):
+            if position in skip:
+                continue
+            yield self._to_entry(doc, tuple(former_names.get(doc["id"], ())))
+
+    def _iter_docs(self) -> Iterator[dict]:
         for category in AON_CATEGORIES:
             path = self.aon_dir / f"{category}.json"
             if not path.exists():
@@ -200,18 +251,68 @@ class AonSource(Source):
             if not isinstance(docs, list):
                 continue
             for doc in docs:
-                entry = self._to_entry(doc)
-                if entry is not None:
-                    yield entry
+                if isinstance(doc, dict) and all(
+                    isinstance(doc.get(key), str) and doc[key] for key in ("name", "category", "id")
+                ):
+                    yield doc
 
-    def _to_entry(self, doc: dict) -> Entry | None:
-        if not isinstance(doc, dict):
-            return None
-        name = doc.get("name")
-        category = doc.get("category")
-        aon_id = doc.get("id")
-        if not name or not category or not aon_id:
-            return None
+    def _plan(self, docs: list[dict]) -> tuple[set[int], dict[str, list[str]]]:
+        """Decide which documents to leave out and which former names to attach.
+
+        Returns:
+            The positions in ``docs`` to skip, and former names keyed by the AON
+            id of the document that carries them.
+        """
+        live = {doc["id"]: doc for doc in docs if not remaster_targets(doc)}
+        live_names: dict[str, set[str]] = {}
+        live_class_features: set[tuple[str, str, str]] = set()
+        for doc in live.values():
+            live_names.setdefault(doc["category"], set()).add(_slug(doc["name"]))
+            if isinstance(doc.get("class"), str):
+                live_class_features.add((doc["category"], doc["class"], _slug(doc["name"])))
+
+        skip: set[int] = set()
+        # (category, old name slug) -> {replacement id: old name as written}
+        claims: dict[tuple[str, str], dict[str, str]] = {}
+        for position, doc in enumerate(docs):
+            targets = remaster_targets(doc)
+            if not targets:
+                continue
+            category, old = doc["category"], _slug(doc["name"])
+            replacements = [live[t] for t in targets if t in live]
+            if replacements:
+                skip.add(position)
+                if any(_slug(r["name"]) == old for r in replacements):
+                    self.report.duplicates[category] += 1
+                else:
+                    self.report.renamed[category] += 1
+                    for r in replacements:
+                        claims.setdefault((r["category"], old), {})[r["id"]] = doc["name"]
+            elif (category, doc.get("class"), old) in live_class_features:
+                # AON links a legacy class feature to the remastered class as a
+                # whole (a category this source does not fetch), never to the
+                # matching feature. The same class having a live feature of the
+                # same name is that match.
+                skip.add(position)
+                self.report.duplicates[category] += 1
+            else:
+                self.report.kept_legacy[category] += 1
+
+        former_names: dict[str, list[str]] = {}
+        for (category, old), by_replacement in claims.items():
+            if category in _NO_FORMER_NAME_CATEGORIES:
+                continue
+            # A former name must never stand in for a live entry of that name,
+            # and one that two different entries used to share points nowhere.
+            if old in live_names.get(category, ()) or len(by_replacement) != 1:
+                continue
+            ((replacement_id, name),) = by_replacement.items()
+            former_names.setdefault(replacement_id, []).append(name)
+            self.report.former_names[category] += 1
+        return skip, former_names
+
+    def _to_entry(self, doc: dict, former_names: tuple[str, ...] = ()) -> Entry:
+        name, category, aon_id = doc["name"], doc["category"], doc["id"]
         traits = doc.get("trait")
         level = doc.get("level")
         url = doc.get("url") or ""
@@ -226,6 +327,7 @@ class AonSource(Source):
             raw_json=json.dumps(doc, separators=(",", ":")),
             source_url=f"https://2e.aonprd.com/{url.lstrip('/')}" if url else "",
             license=_aon_license(doc),
+            former_names=former_names,
             # AON gap categories are narrative; no structured statblock (stats=()).
         )
 
