@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS entries (
     text        TEXT NOT NULL,
     stats_json  TEXT NOT NULL DEFAULT '[]',  -- JSON array of [label, value] pairs
     source_url  TEXT NOT NULL DEFAULT '',     -- AON page link
+    license     TEXT,                         -- 'ORC', 'OGL', or NULL when unknown
+    former_names TEXT NOT NULL DEFAULT '',    -- pre-rename names, one per line
     raw_json    TEXT NOT NULL
 );
 
@@ -22,6 +24,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
     category UNINDEXED,
     traits,
     text,
+    former_names,
     content='entries',
     content_rowid='rowid'
 );

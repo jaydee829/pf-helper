@@ -53,10 +53,20 @@ holds content under both:
   pre-remaster books) is published under the **Open Game License 1.0a**.
 
 The two cannot be converted into each other. Foundry marks every compendium
-entry as `ORC` or `OGL` (`publication.license`). Archives of Nethys does not
-mark its entries with a licence. PF_Helper does not yet carry that marker
-through to what it serves, so an individual answer does not say which licence
-its text is under.
+entry as `ORC` or `OGL` (`publication.license`), and PF_Helper keeps that mark
+with the entry and serves it: as the `license` field of an MCP tool result,
+and on Discord in the footer of a looked-up entry and beside each search hit.
+
+Archives of Nethys does not mark its entries with a licence. What it does
+record is the link between the two editions of an entry, and PF_Helper marks
+an Archives of Nethys entry only from that: `OGL` for a legacy entry that
+points at its remastered replacement, `ORC` for a remastered entry that points
+back at the legacy one it replaced. An entry with neither link is served with
+no mark rather than a guessed one (see "Known gaps").
+
+Where Archives of Nethys holds both editions of an entry, PF_Helper indexes
+only the remastered one. Legacy content that has no remastered replacement in
+the index stays in it.
 
 ## ORC notice
 
@@ -121,8 +131,16 @@ was copied from and when.
   Core, for one, and list some authors as "TBD". The Archives of Nethys list
   is fuller but is published as an OGL Section 15; that page carries no ORC
   notice. The copies here are snapshots and go stale as books are released.
-- **Legacy and remastered text are served side by side** with no marker on the
-  entry saying which is which.
+- **Some entries carry no licence mark.** Every entry taken from Foundry is
+  marked `ORC` or `OGL`. An Archives of Nethys entry is marked only when the
+  site links it to its other edition; the rest are served with the licence
+  unknown. When this was measured (2026-12-07) that was 2,268 of the 5,372
+  Archives of Nethys entries in the index, against none of the 25,014 from
+  Foundry. Legacy and remastered text are still served side by side wherever
+  a legacy entry has no remastered replacement, and for those unmarked entries
+  nothing says which is which.
+- **An index built before the mark was added serves no marks at all** until it
+  is rebuilt with `pf-helper ingest`.
 - **Setting material.** Neither the ORC License nor the OGL licenses Paizo's
   trademarks, proper nouns or setting text (deities, places, organisations),
   and some indexed entries contain them. The FoundryVTT pf2e system uses that
@@ -130,12 +148,13 @@ was copied from and when.
   PF_Helper. The Community Use Policy lets non-commercial projects
   "descriptively reference" such names; whether it covers the passages of
   setting text that appear inside indexed entries has not been established.
-- **Display.** A Discord embed or an MCP tool result cannot hold these notices,
-  so they carry one line pointing here. The ORC License asks for its notices
-  "in a reasonable manner based on the medium, means, and context"; the OGL
-  says "You MUST include a copy of this License with every copy of the Open
-  Game Content You Distribute". Whether a link meets the second has not been
-  established.
+- **Display.** A Discord embed or an MCP tool result cannot hold these notices.
+  An embed carries a one-line footer and a link here; the MCP server's
+  instructions carry the Paizo notice above and point here. The ORC License
+  asks for its notices "in a reasonable manner based on the medium, means, and
+  context"; the OGL says "You MUST include a copy of this License with every
+  copy of the Open Game Content You Distribute". Whether a link meets the
+  second has not been established.
 - **Archives of Nethys' own terms.** Its licences page states the terms for
   Paizo's content but none for reuse of the site's own compilation or search
   index. PF_Helper has not asked for permission.

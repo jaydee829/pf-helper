@@ -75,3 +75,18 @@ def test_models_carry_source_url():
     detail = EntryDetail(id="a", name="A", category="trait", text="t", source_url="https://x")
     assert hit.source_url == "https://x"
     assert detail.source_url == "https://x"
+
+
+def test_license_and_former_names_default_to_unknown_and_are_described():
+    hit = SearchHit(id="a", name="A", category="trait", excerpt="e")
+    detail = EntryDetail(id="a", name="A", category="trait", text="t")
+    assert hit.license is None and detail.license is None
+    assert hit.former_names == [] and detail.former_names == []
+    # An MCP client model only sees the schema, so the description has to say
+    # what the values mean and that null is not a licence.
+    for model in (SearchHit, EntryDetail):
+        described = model.model_json_schema()["properties"]
+        assert "ORC" in described["license"]["description"]
+        assert "OGL" in described["license"]["description"]
+        assert "null" in described["license"]["description"]
+        assert "renamed" in described["former_names"]["description"]
