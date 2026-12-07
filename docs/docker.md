@@ -4,10 +4,10 @@ One `Dockerfile` at the repository root builds two images. Both carry a rules
 index that was built while the image was built, so a container starts without
 cloning or downloading anything.
 
-| Target | Runs | Contains | Does not contain |
+| Target | Runs | Contains | Does not have |
 |---|---|---|---|
 | `mcp` | `pf-helper serve --transport http` | Core package, rules index | discord.py, the Claude Agent SDK, any LLM client |
-| `bot` | `pf-helper bot` | Core package, rules index, the `/ask` provider's packages | An HTTP server |
+| `bot` | `pf-helper bot` | Core package, rules index, the `/ask` provider's packages | A listening port; it only dials out |
 
 The images are generic. They read every setting and credential from plain
 environment variables, and nothing in them is specific to a hosting provider.
