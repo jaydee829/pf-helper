@@ -1370,7 +1370,10 @@ def test_the_vm_image_is_the_generic_bot_image_plus_the_entrypoint():
     assert _instructions(BOT_DOCKERFILE) == [
         "ARG BOT_IMAGE=pf-helper-bot",
         "FROM ${BOT_IMAGE}",
-        "COPY --chmod=0444 entrypoint.py /opt/pf-helper-gcp/entrypoint.py",
+        # The mode also lands on the directory COPY creates. With 0444 that directory
+        # could not be entered, and the first real VM exited at once with "can't open
+        # file ... Permission denied".
+        "COPY --chmod=0555 entrypoint.py /opt/pf-helper-gcp/entrypoint.py",
         'ENTRYPOINT ["python", "/opt/pf-helper-gcp/entrypoint.py"]',
         # ENTRYPOINT clears an inherited CMD, so the bot's command has to be restated,
         # and in exec form, or a shell would sit between the bot and its stop signal.

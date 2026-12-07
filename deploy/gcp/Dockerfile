@@ -13,8 +13,10 @@ ARG BOT_IMAGE=pf-helper-bot
 FROM ${BOT_IMAGE}
 
 # COPY writes as root whatever USER is in force, so the user the bot runs as can read
-# the script and cannot change it.
-COPY --chmod=0444 entrypoint.py /opt/pf-helper-gcp/entrypoint.py
+# the script and cannot change it. 0555, not 0444: the mode is also given to the
+# directory COPY creates, and a directory without the execute bit cannot be entered,
+# so the bot's user could not open the script and the container exited at once.
+COPY --chmod=0555 entrypoint.py /opt/pf-helper-gcp/entrypoint.py
 
 # The script ends by replacing itself with the command below, so the bot is the process
 # that receives the stop signal the base image sets.
