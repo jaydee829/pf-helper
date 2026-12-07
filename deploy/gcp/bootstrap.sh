@@ -66,6 +66,9 @@ ENFORCE_NO_SA_KEYS=0
 # UNVERIFIED: how long that takes. If a binding fails with "does not exist", re-run.
 SA_SETTLE_SECONDS="${PF_HELPER_GCP_SA_SETTLE_SECONDS:-10}"
 
+# How many times a create is tried while the resource it depends on settles.
+SETTLE_ATTEMPTS="${PF_HELPER_GCP_SETTLE_ATTEMPTS:-6}"
+
 PROJECT_NUMBER=""
 TMP_DIR=""
 
@@ -148,6 +151,30 @@ listed() {
   shift
   out="$("$@")" || die "could not list resources with: $*"
   has_name "$wanted" <<<"$out"
+}
+
+# Run a create that depends on a resource made a moment ago. Google's control
+# plane is eventually consistent: the first real run of this script created a pool
+# and was told NOT_FOUND when it used it seconds later. Only the wait is repeated;
+# a failure that outlasts the attempts is left for the caller to report.
+run_until_settled() {
+  if ((DRY_RUN)); then
+    run "$@"
+    return 0
+  fi
+  local attempt
+  for ((attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt++)); do
+    if "$@"; then
+      return 0
+    fi
+    if ((attempt < SETTLE_ATTEMPTS)); then
+      note "not ready yet; trying again (attempt $((attempt + 1)) of $SETTLE_ATTEMPTS)"
+      if ((SA_SETTLE_SECONDS > 0)); then
+        sleep "$SA_SETTLE_SECONDS"
+      fi
+    fi
+  done
+  return 1
 }
 
 sa_email() {
@@ -484,6 +511,7 @@ stage_mcp() {
 # ---------------------------------------------------------------------------
 
 ensure_wif() {
+  local pool_created=0
   if ! ((DRY_RUN)) && listed "$WIF_POOL" gcloud iam workload-identity-pools list \
     --project="$PROJECT_ID" --location=global --format="value(name)"; then
     say "Workload identity pool '$WIF_POOL' exists"
@@ -494,10 +522,14 @@ ensure_wif() {
       --location=global \
       --display-name="PF_Helper GitHub Actions" \
       --description="GitHub Actions deploys of PF_Helper"
+    pool_created=1
   fi
 
+  # A pool made a moment ago has no providers, and asking for them can still be
+  # answered NOT_FOUND, so the question is only put to a pool that already existed.
   local provider_exists=0
-  if ! ((DRY_RUN)) && listed "$WIF_PROVIDER" gcloud iam workload-identity-pools providers list \
+  if ! ((DRY_RUN)) && ! ((pool_created)) && listed "$WIF_PROVIDER" \
+    gcloud iam workload-identity-pools providers list \
     --project="$PROJECT_ID" --location=global --workload-identity-pool="$WIF_POOL" \
     --format="value(name)"; then
     provider_exists=1
@@ -525,14 +557,15 @@ ensure_wif() {
     fi
   else
     say "Creating workload identity provider '$WIF_PROVIDER' for GitHub Actions"
-    run gcloud iam workload-identity-pools providers create-oidc "$WIF_PROVIDER" \
+    run_until_settled gcloud iam workload-identity-pools providers create-oidc "$WIF_PROVIDER" \
       --project="$PROJECT_ID" \
       --location=global \
       --workload-identity-pool="$WIF_POOL" \
       --display-name="GitHub Actions" \
       --issuer-uri="$GITHUB_ISSUER" \
       --attribute-mapping="$WIF_ATTRIBUTE_MAPPING" \
-      --attribute-condition="$WIF_ATTRIBUTE_CONDITION"
+      --attribute-condition="$WIF_ATTRIBUTE_CONDITION" ||
+      die "could not create workload identity provider '$WIF_PROVIDER'. If the error above is NOT_FOUND, the new pool is not visible yet: wait a minute and re-run with --stage deploy"
   fi
 }
 

@@ -95,6 +95,19 @@ case "$all" in
   *" workload-identity-pools providers list "*)
     if [[ "$state" == existing ]]; then
       echo "$pool/providers/github-actions"
+    else
+      # As the real service answers for a pool created a moment ago.
+      echo "ERROR: NOT_FOUND: Requested entity was not found." >&2
+      exit 1
+    fi ;;
+  *" workload-identity-pools providers create-oidc "*)
+    # The same lag can hit the create: fail the first FAKE_PROVIDER_LAG attempts.
+    tries_file="$FAKE_LOG.provider-tries"
+    tries=$(($(cat "$tries_file" 2>/dev/null || echo 0) + 1))
+    echo "$tries" >"$tries_file"
+    if ((tries <= ${FAKE_PROVIDER_LAG:-0})); then
+      echo "ERROR: NOT_FOUND: Requested entity was not found." >&2
+      exit 1
     fi ;;
   *" workload-identity-pools providers describe "*) echo "$FAKE_CONDITION" ;;
   *" workload-identity-pools list "*)
@@ -561,6 +574,33 @@ def test_bootstrap_stops_on_an_error_that_is_not_already_exists(sandbox: Sandbox
     # A failed lookup must not be read as "absent" and followed by a create.
     assert result.gcloud("artifacts", "repositories", "create") == []
     assert result.gcloud("iam", "service-accounts", "create") == []
+
+
+def test_a_new_pool_is_not_asked_for_its_providers(sandbox: Sandbox):
+    # Seen on the first real run: listing the providers of a pool created seconds
+    # earlier answers NOT_FOUND, which stopped the script half-way through.
+    result = sandbox.bootstrap("--stage", "deploy")
+    assert result.returncode == 0, result.output
+    assert result.gcloud("iam", "workload-identity-pools", "providers", "list") == []
+    assert len(result.gcloud("iam", "workload-identity-pools", "providers", "create-oidc")) == 1
+
+
+def test_provider_create_is_retried_while_the_new_pool_settles(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "deploy", PROVIDER_LAG="2")
+    assert result.returncode == 0, result.output
+    assert len(result.gcloud("iam", "workload-identity-pools", "providers", "create-oidc")) == 3
+    # The pool right is still granted afterwards.
+    assert any(
+        "roles/iam.workloadIdentityUser" in " ".join(args)
+        for args in result.gcloud("iam", "service-accounts", "add-iam-policy-binding")
+    )
+
+
+def test_provider_create_gives_up_when_the_pool_never_appears(sandbox: Sandbox):
+    result = sandbox.bootstrap("--stage", "deploy", PROVIDER_LAG="99")
+    assert result.returncode != 0
+    assert "re-run" in result.stderr
+    assert "Done." not in result.stdout
 
 
 def test_bootstrap_stops_when_a_create_fails(sandbox: Sandbox):

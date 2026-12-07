@@ -1,27 +1,12 @@
 # PF_Helper on Google Cloud: owner runbook
 
-> **DRAFT. These scripts have not yet been run against a real project.** They were
-> written from the documentation listed under [Sources](#sources) and tested against
-> fake `gcloud`, `docker` and `curl` commands (`tests/test_deploy_gcp.py`). Expect to
-> fix something on the first real run. Lines that could not be confirmed from
-> documentation are marked `# UNVERIFIED:` in the scripts and listed under
+> **Partly proven.** `bootstrap.sh` (stages `base`, `mcp` and `deploy`) was run
+> against a real project on 2026-12-07 and then re-run, which created nothing new.
+> `deploy-mcp.sh` has not yet been run for real: it was written from the
+> documentation listed under [Sources](#sources) and tested against fake `gcloud`,
+> `docker` and `curl` commands (`tests/test_deploy_gcp.py`). Lines that could not be
+> confirmed are marked `# UNVERIFIED:` in the scripts and listed under
 > [Not yet verified](#not-yet-verified). Use `--dry-run` first.
-
-This folder holds everything Google-specific. Nothing outside it knows about Google
-Cloud, and the `pf_helper` package runs the same anywhere (see the README's "Serve
-over HTTP" section for hosting it yourself on any machine).
-
-What is covered so far is **rollout Phase 4: the rules MCP server on Cloud Run**. The
-Discord bot's VM (Phase 5) and the GitHub deploy workflow (Phase 6) come later; the
-`bot` stage of the bootstrap script exists only to say so.
-
-| File | What it does |
-|---|---|
-| `bootstrap.sh` | One-time project setup. Safe to run again. |
-| `deploy-mcp.sh` | Builds the `mcp` image locally, pushes it and deploys the Cloud Run service. |
-
-Both scripts take `--dry-run`, which prints every command that would change something
-and runs nothing at all, not even read-only calls. Both stop at the first error.
 
 ## What you need to supply
 
@@ -291,7 +276,12 @@ check them; the provider condition from step 2 is the backstop if one is wrong.
 
 Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first real run:
 
-- **Whole scripts.** Never run against a real project.
+- **`deploy-mcp.sh` as a whole.** Never run against a real project. `bootstrap.sh`
+  has been: its first real run stopped once, when a workload identity pool created
+  seconds earlier answered NOT_FOUND for its providers. The script no longer asks a
+  new pool for its providers and retries the provider create while the pool settles.
+  That run also showed the budget's project-ID filter, the audit-log edit, the
+  listing field names and the no-organization path all work as written.
 - **Missing `environment` claim** (`bootstrap.sh`). A job with no environment carries
   no such claim. The condition cannot accept such a token, but whether Google reports
   that as "condition false" or as an evaluation error was not confirmed.
