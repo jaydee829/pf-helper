@@ -7,7 +7,8 @@
 #   docker build --target bot -t pf-helper-bot .                       (repository root)
 #   docker build --build-arg BOT_IMAGE=pf-helper-bot -t IMAGE deploy/gcp
 #
-# deploy-bot.sh runs both. UNVERIFIED on a real VM: see README.md in this directory.
+# deploy-bot.sh runs both. The image ran on a real VM on 2026-12-07; README.md in this
+# directory says what that proved and what it did not.
 
 ARG BOT_IMAGE=pf-helper-bot
 FROM ${BOT_IMAGE}

@@ -7,15 +7,20 @@
 > described under [Not yet verified](#not-yet-verified), which also lists what is
 > still untested. Use `--dry-run` first.
 >
-> **The deploy workflow (step 9) is built but has never run.** Neither has anything
-> added to `deploy-mcp.sh` for it: the index sanity gate and `--ci`. They are tested
-> against fake `gcloud` and `docker` only. Step 9 marks each claim that has not been
-> checked against the real services as UNVERIFIED.
+> **The deploy workflow (step 9) is built but has never deployed.** Neither has
+> anything added to `deploy-mcp.sh` for it: the index sanity gate and `--ci`. They are
+> tested against fake `gcloud` and `docker` only. Part of its GitHub setup was done for
+> real on 2026-12-07 (the two environments, branch protection on `main`, the fork
+> setting); the workflow is still switched off. Step 9 marks each claim that has not
+> been checked against the real services as UNVERIFIED.
 >
-> **The bot half is UNVERIFIED.** The `bot` stage of `bootstrap.sh`, `deploy-bot.sh`,
-> `cloud-init.yaml`, `Dockerfile` and `entrypoint.py` in this directory (rollout
-> Phase 5) are built and tested against stand-ins only. None has been run against a
-> real project. See [section 10](#10-the-discord-bot-on-a-vm).
+> **The bot half was run for real on 2026-12-07 and works.** The `bot` stage of
+> `bootstrap.sh` (both passes), `deploy-bot.sh`, `cloud-init.yaml`, `Dockerfile` and
+> `entrypoint.py` in this directory (rollout Phase 5) put the bot on a VM, where it
+> connected to Discord. One fault found on the way is fixed. Parts of it are still
+> UNVERIFIED: rolling back, rotating a secret, a shell on the VM and memory under
+> load among them. See [section 10](#10-the-discord-bot-on-a-vm) and
+> [Not yet verified](#not-yet-verified).
 
 ## What you need to supply
 
@@ -80,7 +85,7 @@ deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage all
 | `base` | Enables the APIs (Cloud Run, Artifact Registry, Secret Manager, IAM, IAM Credentials, Security Token Service, Resource Manager, Cloud Billing, Billing Budgets). Docker repository `pf-helper` in Artifact Registry. A monthly budget of $10 on this project with alerts at 50%, 90% and 100%. Data Access audit logs for Secret Manager. |
 | `mcp` | Service account `pf-helper-mcp` (what the server runs as). The **empty** secret `mcp-access-token`. Permission for `pf-helper-mcp`, and nobody else, to read that one secret. |
 | `deploy` | Service account `pf-helper-deploy` (what GitHub Actions will deploy as, in Phase 6), with rights on single resources only: push to the one repository, deploy the one Cloud Run service, run things as `pf-helper-mcp`. It gets **no** role on the project and **no** access to any secret. A Workload Identity Federation pool and GitHub provider that accept a token only from this repository (by numeric ID), on `refs/heads/main`, in the `production` environment, or in `production-refresh` when the run was started by the schedule. Only `pf-helper-deploy` can be used through the pool. |
-| `bot` | **UNVERIFIED, never run for real.** Service account `pf-helper-bot`, the **empty** secrets `discord-bot-token` and `claude-oauth-token`, a network with no inbound rules and the e2-micro VM. Run twice, with the secrets entered in between: see [section 10](#10-the-discord-bot-on-a-vm). |
+| `bot` | Run for real on 2026-12-07; section 10 says what is still UNVERIFIED. Service account `pf-helper-bot`, the **empty** secrets `discord-bot-token` and `claude-oauth-token`, a network with no inbound rules and the e2-micro VM. Run twice, with the secrets entered in between: see [section 10](#10-the-discord-bot-on-a-vm). |
 
 Things to know:
 
@@ -294,8 +299,8 @@ gcloud billing budgets list --billing-account=<BILLING_ACCOUNT_ID>
 gcloud billing budgets delete <BUDGET_NAME_FROM_THE_LIST>
 ```
 
-And for the bot (section 10; UNVERIFIED like the rest of it). Deleting the VM deletes
-its disk, and with it the answer cache and the query log:
+And for the bot (section 10). **UNVERIFIED**: none of these has been run. Deleting the
+VM deletes its disk, and with it the answer cache and the query log:
 
 ```bash
 gcloud compute instances delete pf-helper-bot --zone=<ZONE> --project=<PROJECT_ID>
@@ -321,12 +326,15 @@ neither costs anything on its own.
 
 ## 9. The deploy workflow (GitHub Actions)
 
-> **Built, never run.** `.github/workflows/deploy.yml` and the `--ci` mode of
-> `deploy-mcp.sh` have been tested only against fake `gcloud` and `docker`. Nothing in
-> this step has been done against the real repository or project: no environment or
-> variable has been created and no run has started. **UNVERIFIED** marks each command
-> or claim that the first real run will prove or disprove. Make that first run a manual
-> one that you watch (9.3).
+> **Built, partly set up, never deployed.** `.github/workflows/deploy.yml` and the
+> `--ci` mode of `deploy-mcp.sh` have been tested only against fake `gcloud` and
+> `docker`. On 2026-12-07 the owner did three parts of 9.2 against the real
+> repository with `gh`: the two environments (b), branch protection on `main` (d) and
+> the fork setting (e). Not done yet: the second bootstrap pass (a), the variables
+> (c), the cleanup policy (f) and the switch (g). The workflow is still switched off;
+> its only runs are two that a push started and that skipped both jobs.
+> **UNVERIFIED** marks each command or claim that the first real run will prove or
+> disprove. Make that first run a manual one that you watch (9.3).
 
 ### 9.1 What it does
 
@@ -396,7 +404,7 @@ environment*.
   branches and tags* and add `main`.
 - `production-refresh`: **no** reviewer. The same branch rule, `main` only.
 
-Or with `gh` (**UNVERIFIED**: written from GitHub's REST reference, not run):
+Or with `gh`. These ran exactly as written on 2026-12-07 and worked:
 
 ```bash
 OWNER_ID="$(gh api user --jq .id)"
@@ -430,6 +438,11 @@ gh api "repos/{owner}/{repo}/environments/production/deployment-branch-policies"
 gh api "repos/{owner}/{repo}/environments/production-refresh/deployment-branch-policies" --jq '.branch_policies[].name'
 ```
 
+On 2026-12-07 the first printed `production` with the rules `required_reviewers` and
+`branch_policy`, and `production-refresh` with `branch_policy` only; the other two
+each printed `main`. The reviewer rule named the owner, with `prevent_self_review`
+false.
+
 Do not skip the reviewer on `production`. Without it a merge deploys by itself, and
 Google cannot tell: it sees the environment's name, not its rules.
 
@@ -447,16 +460,18 @@ gh variable set GCP_DEPLOY_SERVICE_ACCOUNT --body "pf-helper-deploy@<PROJECT_ID>
 gh variable list
 ```
 
-**d. Protect `main`.** On 2026-12-07 `main` had no branch protection and no rulesets
-(read with `gh api repos/{owner}/{repo}/branches/main/protection`, which answered
-"Branch not protected"). Until it has, the approval on `production` is the only
-thing between a push to `main` and a deploy, and the weekly refresh builds whatever
-`main` holds with no approval at all. In the browser: *Settings > Branches > Add
-branch ruleset* (or *Add classic branch protection rule*) for `main`: require a pull
-request before merging, require the status checks `ruff`, `pytest`, `pytest
-(Windows)` and `pytest (Python 3.12)`, block force pushes and deletions, and do not
-exempt administrators. With `gh` (**UNVERIFIED**, not run; zero required approvals
-because there is one maintainer):
+**d. Protect `main`.** Until 2026-12-07 `main` had no branch protection and no
+rulesets (`gh api repos/{owner}/{repo}/branches/main/protection` answered "Branch not
+protected"). It was applied that day with the `gh` command below, so this step is
+done for this repository; the same GET now reads the rule back. Without it, the
+approval on `production` is the only thing between a push to `main` and a deploy, and
+the weekly refresh builds whatever `main` holds with no approval at all. In the
+browser: *Settings > Branches > Add branch ruleset* (or *Add classic branch
+protection rule*) for `main`: require a pull request before merging, require the
+status checks `ruff`, `pytest`, `pytest (Windows)` and `pytest (Python 3.12)`, block
+force pushes and deletions, and do not exempt administrators. With `gh` (ran as
+written on 2026-12-07 and worked; zero required approvals because there is one
+maintainer):
 
 ```bash
 gh api --method PUT "repos/{owner}/{repo}/branches/main/protection" --input - <<'EOF'
@@ -474,10 +489,20 @@ gh api --method PUT "repos/{owner}/{repo}/branches/main/protection" --input - <<
 EOF
 ```
 
+From then on a change reaches `main` only by a pull request whose four checks have
+passed, for administrators too.
+
 **e. Fork pull requests.** *Settings > Actions > General > Approval for running fork
 pull request workflows from contributors*: choose *Require approval for all external
 contributors*. The deploy workflow never runs on a pull request; this is for the
-other workflows.
+other workflows. With `gh` (ran on 2026-12-07 and worked; the setting was
+`first_time_contributors` before), and a GET on the same path to read it back:
+
+```bash
+gh api --method PUT "repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval" \
+  -f approval_policy=all_external_contributors
+gh api "repos/{owner}/{repo}/actions/permissions/fork-pr-contributor-approval"
+```
 
 **f. Image cleanup (recommended).** Each deploy pushes an image and nothing removes
 old ones. `cleanup-policy.json` here keeps the three newest images of each kind and
@@ -512,9 +537,13 @@ The switch exists because of how GitHub treats an environment that does not exis
 job that names it runs anyway, and GitHub creates the environment on the spot with
 no reviewer and no branch rule. Without the switch, merging the workflow would have
 created an unprotected `production`, and the first Monday an unprotected
-`production-refresh`. (**UNVERIFIED** that a skipped job creates no environment; if
-`gh api "repos/{owner}/{repo}/environments"` lists either one before you made it,
-give it its rules as in (b) before going on.)
+`production-refresh`. Seen on 2026-12-07: with the variable unset, two pushes to
+`main` started the workflow, both runs skipped the `deploy` job, and
+`gh api "repos/{owner}/{repo}/environments"` afterwards, before (b), listed no
+environment. So a `deploy` job skipped on a push creates none. **UNVERIFIED** for the
+`refresh` job skipped on its schedule: no Monday has passed with the workflow in the
+repository. If that command ever lists an environment you did not make, give it its
+rules as in (b) before going on.
 
 ### 9.3 Deploying
 
@@ -662,13 +691,18 @@ revert the commit on `main` by pull request and approve the deploy that follows.
 
 ## 10. The Discord bot on a VM
 
-> **UNVERIFIED: built, not yet run for real.** Nothing in this section has been run
-> against a real project: not the `bot` stage of `bootstrap.sh`, not `deploy-bot.sh`,
-> not `cloud-init.yaml` on a real VM, not `entrypoint.py` against the real metadata
-> server and Secret Manager. They are covered by tests that use stand-ins for `gcloud`,
-> `docker` and Google's endpoints, and the commands were written from Google's
-> documentation. [Not yet verified](#not-yet-verified) lists what that leaves open. Use
-> `--dry-run` first and expect to fix something.
+> **Run for real on 2026-12-07, and working.** The owner ran 10.1 to 10.5 against a
+> real project: both passes of the `bot` stage of `bootstrap.sh`, the two secrets,
+> `deploy-bot.sh` (twice) and the checks in 10.5. `cloud-init.yaml` booted the VM,
+> `entrypoint.py` read both secrets from inside the container, and the bot connected
+> to Discord. One fault was found and fixed on the way (10.5, "A container that exits
+> at once").
+>
+> **Still UNVERIFIED**, and marked so where it appears below: rolling back and rotating
+> a secret (10.6), a shell on the VM (10.7), how much memory is left during `/ask`
+> and under sustained use, and every command in this section that the run did not
+> need. [Not yet verified](#not-yet-verified) lists what was proven and what was not.
+> Use `--dry-run` first.
 
 What gets built:
 
@@ -707,7 +741,9 @@ table except the VM. The VM waits until both secrets hold a value, because a bot
 without them would only be restarted in a loop. The stage refuses a region or machine
 type outside the free tier (`us-west1`, `us-central1`, `us-east1`; `e2-micro`) unless
 you pass `--outside-free-tier`. The zone defaults to `<REGION>-a`; pass `--zone` to
-both scripts if you want another.
+both scripts if you want another. (**UNVERIFIED** on real Google Cloud: the real run
+triggered neither this refusal nor the refusal to create a second VM in another
+zone. Both are covered by tests against a stand-in `gcloud` only.)
 
 Enabling the Compute Engine API also gives the project a `default` network and a
 default service account, as it does on every project. The bot uses neither.
@@ -727,6 +763,8 @@ read -rs V && printf '%s' "$V" | gcloud secrets versions add discord-bot-token -
 read -rs V && printf '%s' "$V" | gcloud secrets versions add claude-oauth-token --data-file=- --project=<PROJECT_ID>; unset V
 ```
 
+Both lines worked as written on the real run.
+
 - **`discord-bot-token`**: in the Discord developer portal open your application,
   *Bot*, *Reset Token*, then *Copy*. If the PC bot uses the same application, resetting
   the token stops it, which is what you want once the VM takes over (see 10.4).
@@ -734,7 +772,8 @@ read -rs V && printf '%s' "$V" | gcloud secrets versions add claude-oauth-token 
   the screen; that cannot be avoided. Copy it, paste it at the `read` prompt, then clear
   the terminal and its scrollback. The token lasts one year.
 
-If the value is already on the clipboard you can skip the prompt:
+If the value is already on the clipboard you can skip the prompt (**UNVERIFIED**:
+the real run used the `read` lines above, and these are not confirmed by it):
 
 ```bash
 cat /dev/clipboard | gcloud secrets versions add discord-bot-token --data-file=- --project=<PROJECT_ID>   # Git Bash
@@ -784,6 +823,11 @@ This time both secrets hold a value, so the VM is created, and `pf-helper-deploy
 given the right to stop and start it. Re-running the stage later stores the current
 `cloud-init.yaml` on the VM again (it is used from the next start) and creates nothing.
 
+`gcloud` prints two warnings about the disk as it creates the VM: that a disk under
+200 GB may perform poorly, and that the 30 GB disk is larger than the 10 GB image.
+Both are harmless here. The bot does little disk I/O, 30 GB is the size the free tier
+covers, and the VM booted and ran with it.
+
 ### 10.5 Check that it is up
 
 Give it two or three minutes: the first boot pulls an image of about 310 MB, which
@@ -799,10 +843,14 @@ The first should print `RUNNING`. In the second (newest first), a healthy start 
 - `pf-helper gcp entrypoint: DISCORD_BOT_TOKEN set from secret 'discord-bot-token'`,
   and the same for `CLAUDE_CODE_OAUTH_TOKEN`. The names appear; the values never do.
 - `/ask answers at most N question(s) at once (...)`: the concurrency cap the bot chose
-  from the VM's free memory. Note `N`; the design expects 1 or 2.
+  from the VM's free memory. Note `N`; the design expects 1 or 2. On the real run it
+  was 1: 528 MiB available, less 150 MiB for the bot, at 300 MiB per question.
 - discord.py's lines about logging in and connecting to the gateway.
 
-Then use `/lookup`, `/search` and `/ask` in Discord.
+Each of the bot's own lines appears twice. That is a known cosmetic fault (two log
+formatters are active), not two bots.
+
+Then use `/about`, `/lookup`, `/search` and `/ask` in Discord.
 
 What a failed start looks like, repeated once a minute until it is fixed:
 
@@ -814,9 +862,42 @@ What a failed start looks like, repeated once a minute until it is fixed:
 | `the metadata server did not answer` | The container cannot reach the VM's metadata server | See below |
 | `Improper token has been passed` (discord.py) | The Discord token is wrong | Add a correct version, restart the VM |
 
-If the log query prints nothing at all, the container may never have started (a failed
-image pull, for instance), or log shipping may not be working. The VM's serial console
-needs neither:
+**A container that exits at once.** If the log query shows nothing from the bot, the
+container may have exited before its first line reached Cloud Logging, or never
+started (a failed image pull, for instance). The first real run hit the first case: a
+fault in `deploy/gcp/Dockerfile`, since fixed, left the bot's user unable to enter the
+directory holding the entrypoint. The container exited with code 2 about once a
+minute, and its own message (`can't open file ... Permission denied`) never arrived
+in Cloud Logging. Two things found it:
+
+1. **Docker's own events are logged even when the container says nothing.** Its
+   create, start and die lines, the last with the exit code, are in the instance's
+   `cos_system` logs, in `jsonPayload.MESSAGE` (capitals, unlike the container's
+   lines). They were read there on the real run. The command below is **UNVERIFIED**
+   as written; if it prints nothing, drop the `--format` flag or use the Logs
+   Explorer:
+
+   ```bash
+   gcloud logging read 'resource.type="gce_instance" AND logName:"cos_system"' --project=<PROJECT_ID> --freshness=15m --limit=100 --format="value(timestamp,jsonPayload.MESSAGE)"
+   ```
+
+2. **Run the same image on your PC with the VM's flags.** The image `deploy-bot.sh`
+   pushed is still in your local Docker under the same name. The flags are the ones in
+   `cloud-init.yaml`, less the name and the state directory:
+
+   ```bash
+   docker run --rm --init --cap-drop ALL --security-opt no-new-privileges \
+     --env PF_HELPER_GCP_SECRETS=DISCORD_BOT_TOKEN=discord-bot-token,CLAUDE_CODE_OAUTH_TOKEN=claude-oauth-token \
+     <REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/bot:live
+   ```
+
+   This is how the fault above was found: the error the VM never logged was printed
+   straight to the terminal. A PC has no metadata server, so an image without such a
+   fault should stop at the entrypoint's `the metadata server did not answer`
+   message, which is as far as this test goes. No secret is involved.
+
+The serial console did **not** show the container's error on the real run, so do not
+rely on it for this. Whether it shows the unit's output at all is **UNVERIFIED**:
 
 ```bash
 gcloud compute instances get-serial-port-output pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE> | tail -n 80
@@ -824,7 +905,9 @@ gcloud compute instances get-serial-port-output pf-helper-bot --project=<PROJECT
 
 ### 10.6 Restart, roll back, rotate
 
-**Restart** (also how the VM picks up a newly pushed `bot:live`):
+**Restart** (also how the VM picks up a newly pushed `bot:live`). `deploy-bot.sh`
+ran these two commands on the real run, under the owner's own login, and the VM then
+pulled the new image:
 
 ```bash
 gcloud compute instances stop pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE>
@@ -832,6 +915,7 @@ gcloud compute instances start pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE
 ```
 
 **Roll back** to an earlier image: point `live` back at its commit tag, then restart.
+**UNVERIFIED**: no rollback has been done, and neither command below has been run.
 
 ```bash
 gcloud artifacts docker images list <REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/bot --include-tags --project=<PROJECT_ID>
@@ -848,8 +932,9 @@ do after any deploy.
 your PC again. Nothing on the PC was changed by any of this. If you reset the Discord
 token in 10.2, the PC needs the new one.
 
-**Rotate a secret**: add a new version (10.2), restart the VM, check the bot is up,
-then destroy the old version so that it stops counting toward the free allowance:
+**Rotate a secret** (**UNVERIFIED**: neither secret has been rotated): add a new
+version (10.2), restart the VM, check the bot is up, then destroy the old version so
+that it stops counting toward the free allowance:
 
 ```bash
 gcloud secrets versions destroy <OLD_VERSION> --secret=discord-bot-token --project=<PROJECT_ID>
@@ -860,6 +945,9 @@ it fall back to the one before; the start fails with `FAILED_PRECONDITION` until
 version is added.
 
 ### 10.7 Getting a shell on the VM
+
+**UNVERIFIED**: nothing in this subsection has been run. The real run was diagnosed
+without a shell on the VM.
 
 You should not need one. There is no inbound firewall rule, so there is no SSH, public
 or otherwise, until you add a rule for Google's Identity-Aware Proxy range. Add it,
@@ -885,9 +973,10 @@ each start and the logs are small beside their free allowances. Each deploy stor
 another image; the cleanup policy in 9.2 (f) covers the bot's images too once you
 apply it, and it also limits a rollback (10.6) to the images it keeps.
 
-Still to do once the bot is up, from the design spec's "done when" for Phase 5: check
-memory headroom under two back-to-back `/ask` calls (10.7 shows how to look), and
-retire the PC bot.
+Still to do now that the bot is up, from the design spec's "done when" for Phase 5:
+measure memory headroom under two back-to-back `/ask` calls (two were answered in
+order on the real run, but nothing was measured; 10.7 shows how to look, and is itself
+unverified), and retire the PC bot.
 
 ## Not yet verified
 
@@ -948,8 +1037,13 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   - `docker image inspect` reports a registry digest after a push on the runner's
     Docker as it did on Docker Desktop.
   - Whether a run waiting for approval holds back the weekly refresh (9.3).
-  - Every `gh api` command in 9.2, the cleanup policy, and the rollback commands in
-    9.5.
+  - The cleanup policy (9.2 (f)), the `gh variable set` commands (9.2 (c)), and the
+    rollback commands in 9.5.
+- **Done for real on 2026-12-07, with `gh`:** the two environments and their branch
+  policies (9.2 (b)), read back with the three check commands; branch protection on
+  `main` (9.2 (d)); and the fork pull request setting (9.2 (e)). Also seen: with the
+  switch off, the two pushes that started the workflow skipped the `deploy` job and
+  no environment was created. Not done: 9.2 (a), (c), (f), (g) and the first run.
 - **A person can re-run a scheduled run.** `gh run rerun` on a weekly refresh runs
   again as a `schedule` event, so it reaches `production-refresh` without approval.
   It builds the commit that run was started for, which had already been through the
@@ -969,49 +1063,110 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   `gcloud run deploy` also needs something project-wide is settled by the first
   workflow run (step 9.3).
 
-### The bot (Phase 5): nothing below has been run for real
+### The bot (Phase 5): run for real on 2026-12-07
 
-Each item is marked `UNVERIFIED` where it lives (`bootstrap.sh`, `deploy-bot.sh`,
-`cloud-init.yaml`, `Dockerfile`, `entrypoint.py`).
+The owner ran section 10.1 to 10.5 against a real project. What follows is what that
+run showed, in the owner's terminal output and in Cloud Logging, and what it did not.
+Each open item is also marked `UNVERIFIED` where it lives (`bootstrap.sh`,
+`deploy-bot.sh`, `cloud-init.yaml`, section 10).
 
-- **The whole `bot` stage and `deploy-bot.sh`.** Every `gcloud compute`, `gcloud iam
-  roles` and `gcloud logging` command in them and in section 10 was written from the
-  reference pages, not run. A wrong flag fails the command; none of them deletes
-  anything.
-- **`cloud-init.yaml` on a real VM.** That Container-Optimized OS accepts the file, that
-  `/var/lib/pf-helper` works as `HOME` for `docker-credential-gcr`, that the unit's
-  ordering on `docker.service` and `network-online.target` is right, and that
-  `docker stop` from `ExecStop` ends the bot within its 30 seconds.
-- **`--cap-drop ALL` and `--security-opt no-new-privileges`** on the container. The bot
-  needs no capability as far as the code shows, but the bundled Claude CLI has not been
-  run under them. If `/ask` fails on the VM and works on a PC, try without them first.
-- **`entrypoint.py` against the real endpoints.** The addresses, the `Metadata-Flavor`
-  header and the response shapes are as documented and are faked in the tests. Not
-  proven: that a container on the VM's Docker bridge can reach the metadata server, and
-  that the `cloud-platform` scope plus the per-secret role is enough.
-- **Log shipping.** `google-logging-enabled=true` is the documented switch. The
-  `cos_containers` log name comes from the documentation; the `jsonPayload.message`
-  field in the example queries is a guess. If a query prints nothing, drop the
-  `--format` flag and look at what is there.
-- **Whether the serial console shows the unit's output** (10.5).
-- **The listing fields**: `name,zone` for VMs, `name,network,direction` for firewall
-  rules, `name` for networks, subnets and custom roles. If one is wrong the resource
-  looks absent and the create that follows fails with "already exists"; for firewall
-  rules, inbound rules are simply not reported.
-- **The restart role.** Three permissions on one VM may not be enough for the
-  workflow's future bot job: `gcloud` waits on the operation it starts, which may need
-  `compute.zoneOperations.get`, and that cannot be granted on a single VM. Nothing
-  uses the role yet.
-- **A new network really has no inbound rules.** Google documents the implied rules
-  (deny in, allow out) and the rules pre-populated on `default`; it does not say in so
-  many words that a new custom network gets none. `bootstrap.sh --stage bot` lists
-  what it finds, so a surprise would show up there.
-- **Moving the `live` tag with `gcloud artifacts docker tags add`** (10.6). The
-  reference says "create or update"; that it moves an existing tag was not tried.
-- **IAP access with OS Login on Container-Optimized OS** (10.7), including which
-  OS Login role your account needs beyond project Owner.
-- **Memory.** Whether 1 GiB is enough, and what cap `auto` picks, is the open question
-  the design spec leaves to this phase.
+- **Found and fixed on the first real run.** `deploy/gcp/Dockerfile` copied the
+  entrypoint with `COPY --chmod=0444`. The mode was also given to the directory `COPY`
+  created, the bot's user could not enter it, and the container exited at once with
+  code 2 and `can't open file ... Permission denied`. The mode is now 0555. A
+  container that dies that fast did not get its own message into Cloud Logging; 10.5
+  describes how it was found.
+- **Proven: the `bot` stage of `bootstrap.sh`, both passes.** It enabled the APIs and
+  created the service account, both secrets (empty, and found with versions on the
+  second pass), the per-secret accessor grants, the Artifact Registry reader grant on
+  the one repository, the project-level log writer grant, the network and subnet
+  (with no firewall rule created), the VM (e2-micro, Container-Optimized OS, 30 GB
+  standard disk, an ephemeral external address, status `RUNNING`), and the custom
+  role `pfHelperBotRestart` with its grant on the VM. A re-run found what already
+  existed and did not create it again.
+- **Proven: entering both secrets** with the `read -rs` lines in 10.2.
+- **Proven: `deploy-bot.sh`,** run twice, the second time after the fix above. It
+  built both layers, pushed the commit tag and `live`, and stopped and started the VM,
+  which then pulled the new `bot:live`. The owner's own login did those restarts.
+- **Proven: `cloud-init.yaml` on Container-Optimized OS.** The unit was written and
+  started on boot, the credential setup and the pull worked (so `/var/lib/pf-helper`
+  works as `HOME` for `docker-credential-gcr`), the container ran, and
+  `Restart=always` with `RestartSec=60` retried a failing container about once a
+  minute.
+- **Proven: `entrypoint.py` against the real endpoints.** From inside the container,
+  on the VM's Docker bridge, the metadata server answered and both secrets were read
+  (so the `cloud-platform` scope plus the per-secret role is enough). The bot then
+  started as the container's command, logged in and connected to the Discord gateway.
+  Only the success path ran: the 403, 404 and `FAILED_PRECONDITION` answers in 10.5's
+  table have been met only in the tests.
+- **Proven: log shipping, and the example query.** `google-logging-enabled=true`
+  ships the container's output, and `resource.type="gce_instance" AND
+  logName:"cos_containers"` with `jsonPayload.message` returns its lines. Docker's
+  create, start and die events are in the instance's `cos_system` logs, in
+  `jsonPayload.MESSAGE`.
+- **Proven: the concurrency cap.** `auto` chose 1 on this VM: 528 MiB available, less
+  150 MiB for the bot, at 300 MiB per question. Two `/ask` questions sent back to back
+  were answered in order, one at a time.
+- **Proven: `/ask` starts the bundled Claude CLI under `--cap-drop ALL` and
+  `no-new-privileges`.** The log shows `Using bundled Claude Code CLI: ...`, and no
+  container exit or out-of-memory event followed it.
+- **The owner's observation in Discord, not visible in the logs:** `/about`,
+  `/lookup`, `/search` and `/ask` were all used. `/about` showed the licence text and
+  `/ask` returned sensible answers. The logs show only that the CLI started and the
+  container kept running.
+
+Still unverified:
+
+- **Rolling back** by moving `live` to an earlier tag (10.6). The reference for
+  `gcloud artifacts docker tags add` says "create or update"; that it moves an
+  existing tag was not tried. `deploy-bot.sh` moves `live` by pushing, which is a
+  different path.
+- **Rotating a secret** (10.6), including that a disabled newest version fails the
+  start rather than falling back.
+- **A shell on the VM** (10.7): IAP access with OS Login on Container-Optimized OS,
+  including which OS Login role your account needs beyond project Owner, the firewall
+  rule commands, and `journalctl` and `docker stats` on the VM.
+- **Memory.** `/ask` ran without an out-of-memory event, including two questions
+  sent back to back, which the cap of 1 answered one after the other. Memory was not
+  measured while they ran, so the headroom is unknown; sustained use on 1 GiB has not
+  been tried, and the cap's reserve and per-ask figures have not been tuned against
+  measurements.
+- **A registry outage.** `cloud-init.yaml` starts the image already on the disk when
+  the pull fails; every pull on the real run succeeded.
+- **How the bot stops.** The stop and start of the VM completed. Whether `docker stop`
+  from `ExecStop` ends the bot within its 30 seconds, and whether the bot handled
+  `SIGINT` rather than being killed, was not looked at.
+- **The restart role, used by the identity it is for.** The role exists and is
+  granted, but only the owner's account has restarted the VM. Three permissions on
+  one VM may not be enough for `pf-helper-deploy`: `gcloud` waits on the operation it
+  starts, which may need `compute.zoneOperations.get`, and that cannot be granted on a
+  single VM. Nothing uses the role yet.
+- **The serial console** (10.5). It did not show the container's error on the real
+  run. Whether it shows the unit's output at all is open.
+- **The firewall listing fields** (`name,network,direction`), and so the stage's
+  report of inbound rules. The network had no rule to report, so a wrong field name
+  would have looked the same. For the same reason, that a new custom network gets no
+  inbound rule is as Google documents it (implied deny in, allow out) and as the
+  stage's empty report suggests, not independently checked.
+- **The `bot` stage run again with the VM already there**, as far as the record of
+  the real run shows: storing `cloud-init.yaml` again with `add-metadata`, and the
+  custom-role lookup answering "exists". The VM lookup itself (`name,zone`) is the
+  one `deploy-bot.sh` used to find the VM, and the lookups for the service account,
+  secrets, network and subnet were exercised by the second pass.
+- **The free-tier guards on real Google Cloud**: the refusal of a second VM in
+  another zone, and `--outside-free-tier`.
+- **The Artifact Registry cleanup policy** (9.2 (f)), which also covers the bot's
+  images.
+- **Every `gcloud` command in section 10 and under "Undoing it" that the run did not
+  need**: the delete and undelete commands, the firewall rule commands, `compute
+  ssh`, `secrets versions destroy`, `artifacts docker images list` and `tags add`,
+  and the clipboard variants in 10.2.
+- **The error rows in 10.5's table**, apart from the fault described above.
+
+Known, and not a matter of verification:
+
+- **Each bot log line appears twice in Cloud Logging**, because two log formatters
+  are active. Cosmetic; recorded as a follow-up in the design spec.
 - **Any other process in the container can ask the metadata server for the same
   token**, including the Claude CLI that `/ask` starts. That is inherent in fetching
   secrets with the VM's identity. What the token can do is bounded by the roles of
@@ -1082,11 +1237,14 @@ For the bot (section 10), also read on 2026-12-07:
   `compute networks subnets create` and `list`; `iam roles create` and `list`;
   `artifacts docker tags add`; `logging read`
 
-Their reference pages were **not** read; these are written from memory and are part of
-what is unverified: `compute instances list`, `describe`, `start` and `delete`;
-`compute networks list` and `delete`; `compute networks subnets delete`;
-`compute firewall-rules list` and `delete`; `compute ssh`; `iam roles delete` and
-`undelete`; `artifacts docker images list`; `projects remove-iam-policy-binding`.
+Their reference pages were **not** read; these were written from memory:
+`compute instances list`, `describe`, `start` and `delete`; `compute networks list`
+and `delete`; `compute networks subnets delete`; `compute firewall-rules list` and
+`delete`; `compute ssh`; `iam roles delete` and `undelete`;
+`artifacts docker images list`; `projects remove-iam-policy-binding`. The real run of
+2026-12-07 used `compute instances list`, `describe` and `start`,
+`compute networks list` and `compute firewall-rules list` (the last with nothing to
+list). The rest are part of what is unverified.
 
 GitHub (`docs.github.com/en/...`):
 
@@ -1114,7 +1272,7 @@ For the deploy workflow, read on 2026-12-07:
   `google-github-actions/auth` v3.0.0, `google-github-actions/setup-gcloud` v3.0.1
 - Not re-read for this step, and so from memory: GitHub's REST reference for
   environments, deployment branch policies and branch protection (the `gh api` calls
-  in 9.2), and the gcloud reference for `run services update-traffic` and
+  in 9.2, which have since run as written), and the gcloud reference for `run services update-traffic` and
   `run revisions list` (9.5)
 
 Anthropic and Docker:

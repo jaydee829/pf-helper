@@ -3,9 +3,10 @@
 # Boot configuration for the PF_Helper bot VM (Container-Optimized OS). bootstrap.sh
 # stores this file as the instance's `user-data` metadata.
 #
-# UNVERIFIED: this has not booted a real VM yet (rollout Phase 5 has not been run).
-# README.md in this directory lists what was checked against Google's documentation
-# and what was not.
+# Booted a real VM on 2026-12-07 (rollout Phase 5): the unit was written and started,
+# the pull worked, the bot ran, and a failing container was retried about once a
+# minute. Comments marked UNVERIFIED below are what that run did not exercise;
+# README.md in this directory has the full list.
 #
 # Container-Optimized OS runs `write_files` and `runcmd` on every boot, and /etc does
 # not survive a reboot, so the unit is written and started each time. That is also why
@@ -46,12 +47,13 @@ write_files:
       [[ -n "$image" ]] || { echo "instance metadata has no pf-helper-image" >&2; exit 1; }
 
       # docker-credential-gcr writes to $HOME/.docker, and root's own home is not
-      # writable here; the unit sets HOME.
-      # UNVERIFIED: that the directory the unit names works for this on a real VM.
+      # writable here; the unit sets HOME. The directory it names worked for this on
+      # the real VM.
       mkdir -p "$HOME"
       /usr/bin/docker-credential-gcr configure-docker --registries="${image%%/*}"
 
       # A registry outage must not take down a bot whose image is already on the disk.
+      # UNVERIFIED: every pull on the real VM succeeded, so this path has not run.
       if ! /usr/bin/docker pull "$image"; then
         echo "could not pull $image; starting the copy already on this VM, if there is one" >&2
       fi
@@ -66,8 +68,9 @@ write_files:
       /usr/bin/docker image prune --force >/dev/null 2>&1 || true
 
       # --init: /ask starts one CLI process per question and something has to reap them.
-      # UNVERIFIED: that the bundled Claude CLI runs with every capability dropped and
-      # no-new-privileges set. If /ask fails here and works on a PC, try without them.
+      # On the real VM /ask started the bundled Claude CLI with every capability dropped
+      # and no-new-privileges set, and the container kept running. If /ask fails here
+      # and works on a PC, still try without them first.
       # No port is published: the bot only dials out.
       # The log options cap what Docker keeps on disk; Cloud Logging has the history.
       exec /usr/bin/docker run --rm --name "$NAME" \
@@ -95,6 +98,8 @@ write_files:
       ExecStart=/bin/bash /etc/pf-helper/run-bot.sh
       # `docker stop` sends the image's stop signal (SIGINT), which the bot handles.
       # Without this, systemd's SIGTERM would reach a process that ignores it.
+      # UNVERIFIED on the VM: that the bot stops within the 30 seconds. A stop and start
+      # of the VM completed, which does not show how the container ended.
       ExecStop=/usr/bin/docker stop -t 30 pf-helper-bot
       TimeoutStopSec=60
       Restart=always

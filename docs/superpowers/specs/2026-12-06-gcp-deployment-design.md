@@ -5,9 +5,11 @@
 2026-12-07 for the owner's decisions after PR #8 merged. Every choice under
 "Decisions" was agreed in conversation; the memory figures behind the `/ask`
 concurrency cap are provisional until measured on the VM. As of 2026-12-07
-Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phase 5 is
-built but has not been run against a real project; Phase 6 is built for the
-MCP server but has not been run. See "Rollout".
+Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phase 5 was
+run for real on 2026-12-07 and the bot works from the VM, with some items
+still unverified (see "Phase 5 as built"); Phase 6 is built for the MCP server
+and part of its GitHub setup is done, but the workflow is switched off and has
+never deployed. See "Rollout".
 **Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
 lockdown (PR #49) and the pluggable `/ask` provider (PR #8), both merged. See
 "Rollout".
@@ -209,7 +211,8 @@ persist. The unit:
    (that path survives reboots) and `Restart=always`.
 
 Container output goes to Cloud Logging through the OS logging agent; confirm
-the metadata key that enables it during Phase 5.
+the metadata key that enables it during Phase 5. (Confirmed on 2026-12-07:
+`google-logging-enabled=true`.)
 
 ### Identity
 
@@ -250,7 +253,9 @@ The bot logs the cap and how it was reached at start.
 
 On the e2-micro this gives 1 or 2 depending on what the OS and Docker leave
 free; Phase 5 measures which, and the reserve and per-ask figures are tuned
-then. A host with more memory gets a higher cap with no configuration. The cap
+then. (On the first real run, 2026-12-07, it was 1: 528 MiB available, less the
+150 MiB reserve, at 300 MiB per ask. The figures have not been tuned yet.) A
+host with more memory gets a higher cap with no configuration. The cap
 is not re-measured per request: an admission check before every ask would
 react to other processes' memory use, but adds a failure mode for little gain
 on a host that runs only the bot.
@@ -260,9 +265,10 @@ If 1 GiB proves too tight even at a cap of 1, the fallback is an e2-small
 
 ### Phase 5 as built
 
-Built on 2026-12-07 and not yet run against a real project; `deploy/gcp/README.md`
-lists everything that is unverified. Where this spec was silent, or the build
-differs from it, these are the choices made:
+Built on 2026-12-07 and run against a real project by the owner the same day.
+"First real run" below says what that showed; `deploy/gcp/README.md` has the
+full lists of what is proven and what is still unverified. Where this spec was
+silent, or the build differs from it, these are the choices made:
 
 - **A network of its own.** The spec said "no inbound firewall rules" without
   saying how. A project's `default` network comes with rules that allow SSH, RDP
@@ -307,6 +313,46 @@ differs from it, these are the choices made:
   for the same access token the entrypoint used, including the Claude CLI that
   `/ask` starts. The token can do only what `pf-helper-bot` can: read the two
   secrets, pull images and write logs.
+
+#### First real run (2026-12-07)
+
+Working: both passes of the `bot` stage, the two secrets, `deploy-bot.sh`
+(twice), the boot configuration on Container-Optimized OS, the entrypoint
+reading both secrets from inside the container, log shipping, and the bot
+logging in and connecting to the Discord gateway. The concurrency cap sized
+itself to 1. `/ask` started the bundled Claude CLI with all capabilities
+dropped and `no-new-privileges` set, and no container exit or out-of-memory
+event followed. The owner reports using `/about`, `/lookup`, `/search` and
+`/ask`, that `/about` showed the licence text, and that `/ask` returned sensible
+answers; those are the owner's observations in Discord and are not visible in
+the logs. Two `/ask` questions sent back to back were answered in order with
+the cap at 1.
+
+One defect was found and fixed (PR #77): `COPY --chmod=0444` in
+`deploy/gcp/Dockerfile` also set the mode of the directory it created, the
+bot's user could not enter it, and the container exited at once with code 2.
+The container's own error did not reach Cloud Logging; Docker's exit code did,
+and running the same image on a PC with the VM's `docker run` flags showed the
+message.
+
+Still unverified: rollback by moving `live` to an earlier tag; rotating a
+secret; IAP SSH with OS Login; how much memory is left during an ask (two
+back-to-back asks were answered, but nothing was measured) and under sustained
+use on 1 GiB; the fallback to the image on disk when the registry
+cannot be reached; how the bot stops on `docker stop`, beyond the VM's stop and
+start completing; whether `pf-helper-deploy` can restart the VM with the
+three-permission role (the owner's account did the restarts); whether the
+serial console shows the unit's output (it did not show the container's
+error); the Artifact Registry cleanup policy; the refusal of a second zone and
+`--outside-free-tier` on real Google Cloud; and the `gcloud` commands in the
+runbook that the run did not need.
+
+Follow-ups from the run:
+
+- **Each bot log line appears twice in Cloud Logging**, because two log
+  formatters are active. Cosmetic; not fixed.
+- The "done when" items still open in the Rollout table: the PC bot retired,
+  and memory headroom measured under two back-to-back asks.
 
 ### Operating rules
 
@@ -526,9 +572,9 @@ design was silent. The owner's steps are in `deploy/gcp/README.md`, step 9.
 
 | Point | As built | Why |
 |---|---|---|
-| Scope | The MCP server. Steps 2 and 6 for the bot are not built; the workflow file marks where that job goes | Phase 5 (the VM) was built separately and has not been run; see "Phase 5 as built" |
+| Scope | The MCP server. Steps 2 and 6 for the bot are not built; the workflow file marks where that job goes | Phase 5 (the VM) was built separately, and first run for real after this workflow was written; see "Phase 5 as built" |
 | Shape | Two jobs sharing one local composite action. `deploy` (push, manual) names `production`; `refresh` (schedule) names `production-refresh`. Each job's `if:` also requires the `main` ref and this repository's numeric ID | An environment written as a literal can be checked by a test against the provider condition; an expression choosing between the two could not |
-| On/off switch | Both jobs are skipped unless the repository variable `PF_HELPER_DEPLOY_ENABLED` is `true`; the owner sets it as the last setup step | GitHub creates an environment that a job names and that does not exist, with no protection rules. Without the switch, merging the workflow would create an unprotected `production` |
+| On/off switch | Both jobs are skipped unless the repository variable `PF_HELPER_DEPLOY_ENABLED` is `true`; the owner sets it as the last setup step | GitHub creates an environment that a job names and that does not exist, with no protection rules. Without the switch, merging the workflow would create an unprotected `production`. Seen on 2026-12-07: with the switch off, two pushes started the workflow, the `deploy` job was skipped and no environment was created |
 | "After CI passes" | Not enforced by the workflow. A push to `main` starts it directly | The only trigger that waits for another workflow is `workflow_run`, which this design rules out. The guards are branch protection (pull request, CI green) and the approval on `production`. **On 2026-12-07 `main` had no branch protection**; the runbook has the owner switch it on |
 | Push filter | A push starts a deploy only if it changes the image or how it is deployed (`pf_helper/**`, `Dockerfile`, `.dockerignore`, `pyproject.toml`, `uv.lock`, the deploy script, the gate, the workflow) | A documentation merge should not ask for an approval, and an unanswered approval holds up the weekly refresh |
 | Concurrency | One group for the whole workflow, never cancelling a run in progress | Simplest form GitHub documents. A run waiting for approval holds the group, so the owner approves or rejects rather than leaving it |
@@ -690,8 +736,8 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 | 2 | Core hosting features: HTTP mode with bearer token, state directory, concurrency cap, Discord token dropped from the environment | Done 2026-12-07 (PRs #57, #61, #62). Each works on a PC with no cloud involved |
 | 3 | Generic image | Done 2026-12-07 (PR #63). The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
 | 4 | MCP server on Cloud Run | Done 2026-12-07 (PR #64): `tools/list` and a `search` call succeed through the Cloud Run service from Claude Code and from a claude.ai custom connector, and a request without the token gets `401` |
-| 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | **Built 2026-12-07, not yet run for real.** The scripts, boot config, image layer and entrypoint exist and pass tests against stand-ins; nothing has touched a real project (see "Phase 5 as built"). Done when: the bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
-| 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index. **Built 2026-12-07 for the MCP server, not yet run**: the workflow, `deploy-mcp.sh --ci`, the index gate and the runbook exist and are tested against fake tools only; no environment or variable has been created and no run has started. The bot half waits for Phase 5. See "Deploy workflow as built" |
+| 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | **Run for real on 2026-12-07 and working; not fully verified.** The bot is online from the VM, and the owner reports using `/about`, `/lookup`, `/search` and `/ask` (see "First real run" under "Phase 5 as built" for what the logs show and what is still unverified). Done when: the bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks. Still open of those: the PC bot retired, and the memory measurement (two back-to-back asks were answered in order, unmeasured) |
+| 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index. **Built 2026-12-07 for the MCP server, not yet run**: the workflow, `deploy-mcp.sh --ci`, the index gate and the runbook exist and are tested against fake tools only. On 2026-12-07 the owner created the two environments, protected `main` and set the fork pull request approval setting, all with `gh`; the repository variables, the second bootstrap pass, the cleanup policy and the on/off switch are not done, and nothing has been deployed by the workflow. The bot half (a bot job in the workflow) is not built. See "Deploy workflow as built" |
 
 Phase 4 needs only the MCP parts of Phases 2 and 3 and nothing from Phase 1,
 because the MCP server makes no LLM calls; it can go first. Phase 5 needs
@@ -702,7 +748,11 @@ Phases 1 to 3.
 ## Risks and open questions
 
 - **Memory on the e2-micro.** The 350 MiB peak excludes the OS and Docker. Phase
-  5 measures it for real. Fallback: e2-small at $12.23/month plus the IP.
+  5 measures it for real. The first real run (2026-12-07) had 528 MiB available
+  at start and answered `/ask` without an out-of-memory event, including two
+  questions back to back at a cap of 1; memory during an ask and under
+  sustained use is not yet measured. Fallback: e2-small at $12.23/month plus
+  the IP.
 - **Connector details are untested.** The docs do not say which transport
   custom connectors use, and the form labels come from documentation, not the
   live UI. Phase 4 proves it.
@@ -716,7 +766,8 @@ Phases 1 to 3.
 - **Repository settings are not in the repo.** The `production` environment,
   its required reviewer and branch protection on `main` are set by the owner
   in GitHub's settings, and nothing in the code can check them. The runbook
-  lists them, and the Google-side attribute condition is the backstop.
+  lists them, and the Google-side attribute condition is the backstop. (Both
+  environments and the protection on `main` were set on 2026-12-07.)
 - **The build job holds deploy rights while it runs the ingest.** Building the
   image executes project dependencies and parses third-party content in the
   same job that can push images. Splitting build from push would narrow this,
