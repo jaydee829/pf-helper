@@ -672,10 +672,13 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   again as a `schedule` event, so it reaches `production-refresh` without approval.
   It builds the commit that run was started for, which had already been through the
   same path; it is not a way to deploy new code unattended.
-- **Not understood yet:** about a minute after each Claude Code connection the
-  service logged "Truncated response body", which suggests one request is held
-  until the 60-second timeout. Until it is explained, an open Claude Code session
-  may keep the instance billed.
+- **Explained, fix not yet deployed:** the "Truncated response body" lines a minute
+  apart were clients on the 2026-07-28 protocol POSTing `subscriptions/listen`,
+  which the SDK held open as an event stream until the 60-second timeout, after
+  which the client asked again. That kept the instance billed for as long as any
+  client stayed connected. The server now turns subscriptions off, so the request
+  is refused at once. The lines should stop after the next deploy; if they do not,
+  a request slower than 20 seconds in the request log is the place to look.
 - **The Cloud Run `metadata.name` listing field when the service exists.** The first
   deploy only exercised the "no service yet" answer. If the field were wrong, a
   re-deploy would cost one extra revision and `bootstrap.sh --stage deploy` would
