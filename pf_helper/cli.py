@@ -9,7 +9,13 @@ import json
 def _cmd_serve(args: argparse.Namespace) -> None:
     from pf_helper.server import main as serve_main
 
-    serve_main()
+    # getattr: bare `pf-helper` reaches here with no serve options parsed.
+    serve_main(
+        getattr(args, "transport", "stdio"),
+        host=getattr(args, "host", None),
+        port=getattr(args, "port", None),
+        no_auth=getattr(args, "no_auth", False),
+    )
 
 
 def _cmd_bot(args: argparse.Namespace) -> None:
@@ -61,7 +67,27 @@ def _cmd_setup(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pf-helper", description="Pathfinder 2e rules assistant")
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("serve", help="Run the MCP server").set_defaults(func=_cmd_serve)
+    srv = sub.add_parser(
+        "serve",
+        help="Run the MCP server",
+        description=(
+            "Run the MCP server. Over stdio (the default) a client on this machine starts it. "
+            "Over HTTP it listens at /mcp and every request must carry "
+            "`Authorization: Bearer <token>`, with the token read from PF_HELPER_MCP_TOKEN."
+        ),
+    )
+    srv.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    srv.add_argument("--host", default=None, help="HTTP only: address to bind (default 127.0.0.1)")
+    srv.add_argument(
+        "--port", type=int, default=None, help="HTTP only: port to bind (default $PORT, else 8000)"
+    )
+    srv.add_argument(
+        "--no-auth",
+        action="store_true",
+        help="HTTP only: serve without an access token. Without this flag, HTTP mode "
+        "refuses to start when PF_HELPER_MCP_TOKEN is not set",
+    )
+    srv.set_defaults(func=_cmd_serve)
     sub.add_parser("bot", help="Run the Discord bot").set_defaults(func=_cmd_bot)
     ing = sub.add_parser("ingest", help="Build/refresh the rules index")
     ing.add_argument("--refresh", action="store_true")

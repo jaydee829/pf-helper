@@ -16,6 +16,7 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "pydantic>=2",
     "platformdirs>=4.10.0",
+    "uvicorn>=0.31.1",
 ]
 
 [project.scripts]

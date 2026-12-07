@@ -1,3 +1,5 @@
+import pytest
+
 import pf_helper.cli as cli
 
 
@@ -43,3 +45,40 @@ def test_print_config_outputs_json(monkeypatch, capsys):
     cli.main(["print-config"])
     out = capsys.readouterr().out
     assert "pf-helper" in out and "serve" in out
+
+
+def _capture_serve(monkeypatch) -> list[tuple[tuple, dict]]:
+    import pf_helper.server as server
+
+    calls: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(server, "main", lambda *a, **kw: calls.append((a, kw)))
+    return calls
+
+
+_STDIO = (("stdio",), {"host": None, "port": None, "no_auth": False})
+
+
+def test_bare_invocation_and_plain_serve_stay_on_stdio(monkeypatch):
+    # Claude Desktop is registered with one of these two command lines.
+    calls = _capture_serve(monkeypatch)
+    cli.main([])
+    cli.main(["serve"])
+    assert calls == [_STDIO, _STDIO]
+
+
+def test_serve_http_passes_its_options(monkeypatch):
+    calls = _capture_serve(monkeypatch)
+    cli.main(["serve", "--transport", "http", "--host", "0.0.0.0", "--port", "9000", "--no-auth"])
+    assert calls == [(("http",), {"host": "0.0.0.0", "port": 9000, "no_auth": True})]
+
+
+def test_serve_http_requires_auth_unless_asked(monkeypatch):
+    calls = _capture_serve(monkeypatch)
+    cli.main(["serve", "--transport", "http"])
+    assert calls == [(("http",), {"host": None, "port": None, "no_auth": False})]
+
+
+def test_serve_rejects_an_unknown_transport(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["serve", "--transport", "sse"])
+    assert "invalid choice" in capsys.readouterr().err

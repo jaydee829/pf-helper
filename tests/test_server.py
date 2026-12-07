@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
 import pf_helper.server as server
 from pf_helper import server as srv
@@ -29,10 +30,10 @@ def test_search_tool_returns_hits(tmp_path):
     assert any(h.name == "Frightened" for h in hits)
 
 
-def test_search_missing_db_returns_empty_with_hint(tmp_path):
+def test_search_missing_db_is_a_tool_error_with_hint(tmp_path):
     srv.configure(Config(data_dir=tmp_path))  # no build -> no db file
-    hits = srv.search("anything", category=None, limit=5)
-    assert hits == []
+    with pytest.raises(ToolError, match="pf-helper setup"):
+        srv.search("anything", category=None, limit=5)
 
 
 def test_get_entry_tool_returns_detail(tmp_path):
@@ -47,9 +48,11 @@ def test_get_entry_unknown_returns_none(tmp_path):
     assert srv.get_entry("Does Not Exist", category=None) is None
 
 
-def test_get_entry_missing_db_returns_none(tmp_path):
+def test_get_entry_missing_db_is_a_tool_error_not_a_miss(tmp_path):
+    # None means "no such entry"; a missing index must not look the same.
     srv.configure(Config(data_dir=tmp_path))  # no build -> no db file
-    assert srv.get_entry("Frightened", category=None) is None
+    with pytest.raises(ToolError, match="pf-helper setup"):
+        srv.get_entry("Frightened", category=None)
 
 
 def test_search_accepts_category_enum(tmp_path):
@@ -115,15 +118,41 @@ def test_tools_treat_unusable_index_like_a_missing_one(tmp_path, caplog, damage)
     damage(cfg)
     srv.configure(cfg)
     with caplog.at_level(logging.WARNING, logger="pf_helper.server"):
-        assert srv.search("frightened", category=None, limit=5) == []
-        assert srv.get_entry("Frightened", category=None) is None
+        for call in (
+            lambda: srv.search("frightened", category=None, limit=5),
+            lambda: srv.get_entry("Frightened", category=None),
+        ):
+            with pytest.raises(ToolError) as ei:
+                call()
+            assert "pf-helper ingest" in str(ei.value)
+            assert str(cfg.db_path) in str(ei.value)
     assert "pf-helper ingest" in caplog.text
+
+
+async def test_unusable_index_is_an_anticipated_tool_error_to_the_sdk(tmp_path):
+    # Through the SDK's own dispatch, shared by both transports. A plain
+    # ToolError keeps its message for the model; an UnexpectedToolError would
+    # mean the SDK saw a crash and withheld the text. The wire shape is checked
+    # in test_server_http.
+    srv.configure(Config(data_dir=tmp_path))
+    for name, arguments in (("search", {"query": "x"}), ("get_entry", {"name": "x"})):
+        with pytest.raises(ToolError, match="pf-helper setup") as ei:
+            await srv.mcp.call_tool(name, arguments)
+        assert not isinstance(ei.value, UnexpectedToolError)
+
+
+async def test_unknown_entry_is_a_normal_empty_result_not_an_error(tmp_path):
+    _setup(tmp_path)
+    result = await srv.mcp.call_tool("get_entry", {"name": "Does Not Exist"})
+    assert result.is_error is False
+    assert result.structured_content == {"result": None}
 
 
 def test_tools_pick_up_an_index_built_after_startup(tmp_path):
     cfg = Config(data_dir=tmp_path)
     srv.configure(cfg)
-    assert srv.search("status penalty", category=None, limit=5) == []
+    with pytest.raises(ToolError):
+        srv.search("status penalty", category=None, limit=5)
     build_index(cfg, [FoundrySource(FIXTURE_PACKS)])
     assert srv.search("status penalty", category=None, limit=5)
 

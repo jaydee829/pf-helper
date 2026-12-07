@@ -1019,6 +1019,7 @@ dependencies = [
     { name = "mcp", extra = ["cli"] },
     { name = "platformdirs" },
     { name = "pydantic" },
+    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
@@ -1049,6 +1050,7 @@ requires-dist = [
     { name = "openai", marker = "extra == 'openai'", specifier = ">=3" },
     { name = "platformdirs", specifier = ">=4.10.0" },
     { name = "pydantic", specifier = ">=2" },
+    { name = "uvicorn", specifier = ">=0.31.1" },
 ]
 provides-extras = ["bot", "openai"]
 
