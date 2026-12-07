@@ -80,8 +80,9 @@ def test_answer_embed_has_sources_field():
 
 
 def test_answer_embed_fuzzy_footer():
-    ans = Answer(text="x", sources=[("n", "u")], engine="cache", match_score=0.83,
-                 matched_question="flank")
+    ans = Answer(
+        text="x", sources=[("n", "u")], engine="cache", match_score=0.83, matched_question="flank"
+    )
     e = answer_embed(ans)
     assert "cache" in e.footer.text and "0.83" in e.footer.text
 
@@ -93,10 +94,20 @@ def test_answer_embed_plain_footer_unchanged():
 
 def test_lookup_miss_embed_suggestions_and_hits():
     hits = [
-        SearchHit(id="action:grab", name="Grab", category="action", excerpt="grab...",
-                  source_url="https://2e.aonprd.com/Grab"),
-        SearchHit(id="action:grapple", name="Grapple", category="action", excerpt="grapple...",
-                  source_url="https://2e.aonprd.com/Grapple"),
+        SearchHit(
+            id="action:grab",
+            name="Grab",
+            category="action",
+            excerpt="grab...",
+            source_url="https://2e.aonprd.com/Grab",
+        ),
+        SearchHit(
+            id="action:grapple",
+            name="Grapple",
+            category="action",
+            excerpt="grapple...",
+            source_url="https://2e.aonprd.com/Grapple",
+        ),
     ]
     e = lookup_miss_embed("Grabbing", ["Grab"], hits)
     assert "Grabbing" in e.title

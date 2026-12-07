@@ -6,12 +6,47 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from pf_helper.answer.base import Answer, Answerer, AnswerError
+from pf_helper.answer.base import Answer, Answerer, AnswerError, EngineUnavailable
 from pf_helper.answer.cache import AnswerCache, index_version
 from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.querylog import log_query
 
 _log = logging.getLogger(__name__)
+
+
+def _build_engines(cfg: AnswerConfig, retriever) -> tuple[Answerer, Answerer]:
+    """Return (primary, fallback) answerers for the configured provider."""
+    if cfg.provider != "claude-sdk":
+        # Every other provider is an OpenAI-compatible endpoint; an unknown name is
+        # reported by the engine when it answers.
+        from pf_helper.answer.openai_engines import OpenAiAgentAnswerer, OpenAiRagAnswerer
+
+        return OpenAiAgentAnswerer(retriever, cfg), OpenAiRagAnswerer(retriever, cfg)
+    try:
+        from pf_helper.answer.engines import AgentMcpAnswerer, ContextRagAnswerer
+    except ImportError as exc:
+        raise AnswerError(
+            "error", "provider=claude-sdk needs the extra: `uv sync --extra bot`."
+        ) from exc
+
+    return AgentMcpAnswerer(retriever), ContextRagAnswerer(retriever)
+
+
+def _claude_sdk_errors() -> tuple[type[Exception], type[Exception]]:
+    """Return the Claude SDK's (CLINotFoundError, ClaudeSDKError), or stand-ins without it.
+
+    The SDK is only needed for provider="claude-sdk", so `ask()` must not require it
+    for other providers. The stand-ins are never raised, so they never match.
+    """
+    try:
+        from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
+    except ImportError:
+
+        class _NeverRaised(Exception):
+            pass
+
+        return _NeverRaised, _NeverRaised
+    return CLINotFoundError, ClaudeSDKError
 
 
 async def ask(
@@ -35,16 +70,15 @@ async def ask(
     Dependencies are injectable for testing; defaults are built from cfg.
     """
     cfg = cfg or AnswerConfig.from_env()
-
-    from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
+    cli_not_found, sdk_error = _claude_sdk_errors()
 
     if engine_a is None or engine_b is None:
-        from pf_helper.answer.engines import AgentMcpAnswerer, ContextRagAnswerer
         from pf_helper.retrieval.factory import build_retriever
 
         retriever = retriever or build_retriever(cfg.core)
-        engine_a = engine_a or AgentMcpAnswerer(retriever)
-        engine_b = engine_b or ContextRagAnswerer(retriever)
+        built_a, built_b = _build_engines(cfg, retriever)
+        engine_a = engine_a or built_a
+        engine_b = engine_b or built_b
 
     if cache is None and cfg.cache_enabled:
         cache = AnswerCache(
@@ -91,20 +125,23 @@ async def ask(
                 cache.put(question, answer)
             _log_query(answer.engine, answer)
             return answer
-        except CLINotFoundError as exc:
+        except cli_not_found as exc:
             _log_query("error:auth")
             raise AnswerError(
                 "auth",
                 "`/ask` needs Claude sign-in: run `claude setup-token` and set "
                 "`CLAUDE_CODE_OAUTH_TOKEN` (or `claude login`).",
             ) from exc
-        except ClaudeSDKError as exc:
+        except AnswerError as exc:  # e.g. a missing API key or extra: surface as-is
+            _log_query(f"error:{exc.reason}")
+            raise
+        except (sdk_error, EngineUnavailable) as exc:
             last_error = exc
             _log.warning("%s failed: %s", type(engine).__name__, exc)
             continue
     _log_query("error:quota")
     raise AnswerError(
         "quota",
-        "Claude is unavailable right now (possibly rate-limited) — try `/lookup` "
-        "or `/search`, which work without it.",
+        "The `/ask` LLM is unavailable right now (possibly rate-limited) — try "
+        "`/lookup` or `/search`, which work without it.",
     ) from last_error

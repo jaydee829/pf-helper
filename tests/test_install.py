@@ -95,7 +95,13 @@ def test_register_desktop_creates_when_absent(tmp_path):
 
 def test_claude_code_argv():
     assert claude_code.claude_code_argv(["pf", "serve"]) == [
-        "claude", "mcp", "add", "pf-helper", "--", "pf", "serve"
+        "claude",
+        "mcp",
+        "add",
+        "pf-helper",
+        "--",
+        "pf",
+        "serve",
     ]
 
 

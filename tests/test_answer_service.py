@@ -1,6 +1,9 @@
+import sys
+
 import pytest
 from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
 
+import pf_helper.answer.config as cfgmod
 from pf_helper.answer import Answer, AnswerConfig, AnswerError
 from pf_helper.answer.service import ask
 
@@ -130,8 +133,13 @@ async def test_fresh_bypasses_cache_read():
 @pytest.mark.asyncio
 async def test_fuzzy_flag_threaded_to_cache():
     cache = FakeCache(hit=None)
-    await ask("q", cache=cache, engine_a=FakeEngine(Answer("x", [("n", "u")], "agent")),
-              engine_b=FakeEngine(), fuzzy=False)
+    await ask(
+        "q",
+        cache=cache,
+        engine_a=FakeEngine(Answer("x", [("n", "u")], "agent")),
+        engine_b=FakeEngine(),
+        fuzzy=False,
+    )
     assert cache.got_fuzzy is False
 
 
@@ -148,14 +156,16 @@ async def test_query_logger_records_served_by():
 async def test_query_logger_records_cache_and_auth():
     recs = []
     cache = FakeCache(hit=Answer("cached", [("n", "u")], "cache"))
-    await ask("q", cache=cache, engine_a=FakeEngine(), engine_b=FakeEngine(),
-              query_logger=recs.append)
+    await ask(
+        "q", cache=cache, engine_a=FakeEngine(), engine_b=FakeEngine(), query_logger=recs.append
+    )
     assert recs[-1]["served_by"] == "cache"
     recs.clear()
     a = FakeEngine(exc=CLINotFoundError("nope"))
     with pytest.raises(AnswerError):
-        await ask("q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine(),
-                  query_logger=recs.append)
+        await ask(
+            "q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine(), query_logger=recs.append
+        )
     assert recs[-1]["served_by"] == "error:auth"
 
 
@@ -168,3 +178,136 @@ async def test_engine_fallback_logs_once_not_per_engine():
     out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b, query_logger=recs.append)
     assert out.text == "B-ans"
     assert len(recs) == 1 and recs[0]["served_by"] == "rag"
+
+
+_ASK_ENV = (
+    "PF_HELPER_ASK_PROVIDER",
+    "PF_HELPER_ASK_MODEL",
+    "PF_HELPER_ASK_BASE_URL",
+    "PF_HELPER_ASK_API_KEY_ENV",
+)
+
+
+@pytest.fixture
+def no_ask_env(monkeypatch):
+    for var in _ASK_ENV:
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_answer_config_provider_default(monkeypatch, no_ask_env):
+    monkeypatch.setattr(cfgmod.userconfig, "load_file_config", dict)
+    cfg = cfgmod.AnswerConfig.from_env()
+    assert cfg.provider == "claude-sdk"
+    assert cfg.model == "" and cfg.base_url is None and cfg.api_key_env is None
+
+
+def test_answer_config_provider_env_wins(monkeypatch, no_ask_env):
+    monkeypatch.setenv("PF_HELPER_ASK_PROVIDER", "Gemini")
+    monkeypatch.setenv("PF_HELPER_ASK_MODEL", "from-env")
+    monkeypatch.setattr(
+        cfgmod.userconfig,
+        "load_file_config",
+        lambda: {"ask": {"provider": "claude-sdk", "model": "from-file"}},
+    )
+    cfg = cfgmod.AnswerConfig.from_env()
+    assert cfg.provider == "gemini"  # lower-cased, env wins
+    assert cfg.model == "from-env"
+
+
+def test_answer_config_provider_from_file(monkeypatch, no_ask_env):
+    monkeypatch.setattr(
+        cfgmod.userconfig,
+        "load_file_config",
+        lambda: {
+            "ask": {
+                "provider": "openai-compatible",
+                "model": "llama3.1",
+                "base_url": "http://x/v1",
+                "api_key_env": "X_KEY",
+            }
+        },
+    )
+    cfg = cfgmod.AnswerConfig.from_env()
+    assert cfg.provider == "openai-compatible"
+    assert (cfg.model, cfg.base_url, cfg.api_key_env) == ("llama3.1", "http://x/v1", "X_KEY")
+
+
+def test_build_engines_claude_sdk():
+    from pf_helper.answer import service
+    from pf_helper.answer.engines import AgentMcpAnswerer, ContextRagAnswerer
+
+    a, b = service._build_engines(AnswerConfig(provider="claude-sdk"), retriever=object())
+    assert isinstance(a, AgentMcpAnswerer) and isinstance(b, ContextRagAnswerer)
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini", "ollama", "openai-compatible"])
+def test_build_engines_openai_compatible(provider):
+    from pf_helper.answer import service
+    from pf_helper.answer.openai_engines import OpenAiAgentAnswerer, OpenAiRagAnswerer
+
+    a, b = service._build_engines(AnswerConfig(provider=provider, model="m"), retriever=object())
+    assert isinstance(a, OpenAiAgentAnswerer) and isinstance(b, OpenAiRagAnswerer)
+
+
+@pytest.mark.asyncio
+async def test_unknown_provider_is_reported_not_sent_to_claude(tmp_path):
+    # A typo must not quietly answer with the default provider.
+    from pf_helper.config import Config
+
+    cfg = AnswerConfig(provider="gemni", model="m", core=Config(data_dir=tmp_path))
+    with pytest.raises(AnswerError, match="Unknown /ask provider") as exc:
+        await ask("q", cfg, retriever=object(), cache=FakeCache())
+    assert exc.value.reason == "error"
+
+
+@pytest.mark.asyncio
+async def test_engine_unavailable_triggers_fallback():
+    from pf_helper.answer.base import EngineUnavailable
+
+    a = FakeEngine(exc=EngineUnavailable("rate limited"))
+    b = FakeEngine(Answer("B-ans", [("n", "u")], "ollama:x"))
+    out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
+    assert out.text == "B-ans" and a.calls == 1 and b.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_ask_does_not_need_the_claude_sdk(monkeypatch):
+    # Any other provider must work in an environment without claude_agent_sdk.
+    from pf_helper.answer.base import EngineUnavailable
+
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)  # makes the import fail
+    a = FakeEngine(exc=EngineUnavailable("rate limited"))
+    b = FakeEngine(Answer("B-ans", [("n", "u")], "ollama:x"))
+    out = await ask("q", cache=FakeCache(), engine_a=a, engine_b=b)
+    assert out.text == "B-ans" and a.calls == 1 and b.calls == 1
+
+
+def test_build_engines_claude_sdk_missing_names_the_extra(monkeypatch):
+    from pf_helper.answer import service
+
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
+    monkeypatch.delitem(sys.modules, "pf_helper.answer.engines", raising=False)
+    with pytest.raises(AnswerError, match="--extra bot") as exc:
+        service._build_engines(AnswerConfig(provider="claude-sdk"), retriever=None)
+    assert exc.value.reason == "error"
+
+
+def test_setup_written_config_loads(tmp_path, monkeypatch, no_ask_env):
+    # What `pf-helper setup` writes must load back through the real reader and writer.
+    path = tmp_path / "config.toml"
+    cfgmod.userconfig.write_file_config(
+        {"ask": {"provider": "ollama", "model": "llama3.1", "base_url": None}}, path=path
+    )
+    monkeypatch.setattr(
+        cfgmod.userconfig,
+        "load_file_config",
+        lambda: cfgmod.userconfig.tomllib.loads(path.read_text()),
+    )
+    cfg = AnswerConfig.from_env()
+    assert (cfg.provider, cfg.model, cfg.base_url) == ("ollama", "llama3.1", None)
+
+
+def test_answer_config_tolerates_scalar_where_table_expected(monkeypatch, no_ask_env):
+    monkeypatch.setattr(cfgmod.userconfig, "load_file_config", lambda: {"ask": "not-a-table"})
+    cfg = AnswerConfig.from_env()
+    assert cfg.provider == "claude-sdk" and cfg.model == ""

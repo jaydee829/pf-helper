@@ -52,3 +52,28 @@ def test_dumps_skips_none_values(tmp_path):
     cfg = uc.load_file_config(p)
     assert cfg["discord"] == {"token": "t"}  # guild_id None omitted, not "None"
     assert "None" not in p.read_text(encoding="utf-8")
+
+
+def test_nested_tables_round_trip(tmp_path):
+    # [outer.inner] is two levels deep; it must come back as a table, not a string.
+    p = tmp_path / "config.toml"
+    uc.write_file_config({"discord": {"token": "t"}}, path=p)
+    uc.write_file_config({"outer": {"a": "x", "inner": {"b": "y", "c": None}}}, path=p)
+    cfg = uc.load_file_config(p)
+    assert cfg["outer"] == {"a": "x", "inner": {"b": "y"}}
+    assert cfg["discord"] == {"token": "t"}
+    assert "[outer.inner]" in p.read_text(encoding="utf-8")
+
+
+def test_table_holding_only_a_subtable_round_trips(tmp_path):
+    p = tmp_path / "config.toml"
+    uc.write_file_config({"outer": {"inner": {"b": "y"}}}, path=p)
+    assert uc.load_file_config(p) == {"outer": {"inner": {"b": "y"}}}
+
+
+def test_none_removes_a_setting_saved_earlier(tmp_path):
+    # `pf-helper setup` relies on this to clear a previous provider's base URL.
+    p = tmp_path / "config.toml"
+    uc.write_file_config({"ask": {"provider": "ollama", "base_url": "http://nas/v1"}}, path=p)
+    uc.write_file_config({"ask": {"provider": "gemini", "base_url": None}}, path=p)
+    assert uc.load_file_config(p) == {"ask": {"provider": "gemini"}}

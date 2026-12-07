@@ -17,3 +17,6 @@ pf2e-peek/
 .DS_Store
 .idea/
 .vscode/
+
+# Local secrets (API keys); load with `uv run --env-file .env ...`
+.env

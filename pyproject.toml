@@ -8,7 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
-    "mcp[cli]",
+    "mcp[cli]>=2",
     "beautifulsoup4",
     "platformdirs>=4.10.0",
 ]
@@ -23,6 +23,7 @@ bot = [
     "claude-agent-sdk>=0.2.87",
     "discord-py>=2.7.1",
 ]
+openai = ["openai>=3"]
 
 [build-system]
 requires = ["hatchling"]
@@ -37,11 +38,14 @@ dev = [
     "pytest",
     "discord-py>=2.7.1",
     "claude-agent-sdk>=0.2.87",
+    "openai>=3",
     "pytest-asyncio>=1.4.0",
 ]
 
 [tool.ruff]
 line-length = 100
+# Python only: leave code blocks in the Markdown docs as written.
+extend-exclude = ["*.md"]
 target-version = "py314"
 
 [tool.ruff.lint]
@@ -50,3 +54,5 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["live: hits a real LLM provider; opt-in, requires PF_HELPER_TEST_ASK_MODEL"]
