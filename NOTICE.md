@@ -5,9 +5,18 @@ rules content from two upstream sources and builds a local index from it; the
 MCP server and the Discord bot then serve text from that index. The repository
 itself also carries a few rules entries as test fixtures (`tests/fixtures/`).
 
-This file is about that rules content: who owns it, which licences its
-publishers offer it under, and the notices those licences ask for. It says
-nothing about the licence of PF_Helper's own source code.
+There are two separate things here, under separate terms:
+
+- **PF_Helper's source code** is licensed under the MIT License; see
+  [`LICENSE`](LICENSE).
+- **The game content it ingests and serves is not covered by the MIT
+  License.** It belongs to Paizo Inc. and the other publishers credited
+  below, and stays under their terms: the ORC License, the Open Game License
+  1.0a and Paizo's Community Use Policy. The MIT License gives you no rights
+  in it.
+
+The rest of this file is about that content: who owns it, which licences its
+publishers offer it under, and the notices those licences ask for.
 
 It is not legal advice, and it is not a statement that any particular use of
 PF_Helper meets these terms. If you run PF_Helper where other people can reach

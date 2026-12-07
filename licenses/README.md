@@ -3,7 +3,8 @@
 These files are copies of the notices that PF_Helper's content sources
 publish. They are here because the licences ask for them to travel with the
 content; [`../NOTICE.md`](../NOTICE.md) explains how they apply. None of them
-is the licence of PF_Helper's own source code.
+is the licence of PF_Helper's own source code, which is MIT
+([`../LICENSE`](../LICENSE)).
 
 They are snapshots. The upstream copies change as new books are released, so
 refresh them from the sources below when the index is rebuilt for hosting.

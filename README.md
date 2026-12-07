@@ -189,6 +189,12 @@ rate-limited).
 
 ## Content, licences and attribution
 
+**The code is MIT; the game content is not.** PF_Helper's source code is
+licensed under the MIT License ([`LICENSE`](LICENSE)). The Pathfinder rules
+content it ingests and serves is not covered by that licence. It stays under
+its publishers' own terms (the ORC License, the Open Game License 1.0a and
+Paizo's Community Use Policy), described in [`NOTICE.md`](NOTICE.md).
+
 PF_Helper uses trademarks and/or copyrights owned by Paizo Inc., used under
 Paizo's Community Use Policy (paizo.com/licenses/communityuse). We are
 expressly prohibited from charging you to use or access this content.
