@@ -84,3 +84,97 @@ def test_zero_placeholder_remaster_id_is_not_treated_as_superseded(tmp_path):
     )
     idx = build_link_index(tmp_path)
     assert idx.url_for("feat", "Necrotic Infusion") == "https://2e.aonprd.com/Feats.aspx?ID=280"
+
+
+def test_renames_pair_a_legacy_name_with_its_remaster_name(tmp_path):
+    _write(
+        tmp_path,
+        "spell",
+        [
+            {"name": "Magic Missile", "url": "/Spells.aspx?ID=180", "remaster_id": ["spell-1536"]},
+            {"name": "Force Barrage", "url": "/Spells.aspx?ID=1536"},
+            # Same name in both editions: not a rename.
+            {"name": "Heal", "url": "/Spells.aspx?ID=148", "remaster_id": ["spell-1550"]},
+            {"name": "Heal", "url": "/Spells.aspx?ID=1550"},
+        ],
+    )
+    assert build_link_index(tmp_path).renames() == {("spell", "force-barrage"): ("Magic Missile",)}
+
+
+def test_renames_use_an_explicit_id_when_the_cache_has_one(tmp_path):
+    # A cache fetched with `id` in the projection; the url number is not used.
+    _write(
+        tmp_path,
+        "condition",
+        [
+            {
+                "id": "condition-16",
+                "name": "Flat-Footed",
+                "url": "/Conditions.aspx?ID=999",
+                "remaster_id": ["condition-58"],
+            },
+            {"id": "condition-58", "name": "Off-Guard", "url": "/Conditions.aspx?ID=111"},
+        ],
+    )
+    assert build_link_index(tmp_path).renames() == {("condition", "off-guard"): ("Flat-Footed",)}
+
+
+def test_renames_join_creature_ids_across_monster_and_npc_pages(tmp_path):
+    _write(
+        tmp_path,
+        "creature",
+        [
+            {"name": "Granny Hu", "url": "/NPCs.aspx?ID=2735", "remaster_id": ["creature-4652"]},
+            {"name": "Auntie Hu", "url": "/Monsters.aspx?ID=4652"},
+        ],
+    )
+    assert build_link_index(tmp_path).renames() == {("creature", "auntie-hu"): ("Granny Hu",)}
+
+
+def test_renamed_heritage_is_filed_under_foundrys_ancestry_category(tmp_path):
+    _write(
+        tmp_path,
+        "heritage",
+        [
+            {"name": "Half-Elf", "url": "/Heritages.aspx?ID=1", "remaster_id": ["heritage-90"]},
+            {"name": "Aiuvarin", "url": "/Heritages.aspx?ID=90"},
+        ],
+    )
+    assert build_link_index(tmp_path).renames() == {("ancestry", "aiuvarin"): ("Half-Elf",)}
+
+
+def test_old_name_that_became_two_different_entries_is_not_a_rename(tmp_path):
+    _write(
+        tmp_path,
+        "feat",
+        [
+            {"name": "Empyreal Blessing", "url": "/Feats.aspx?ID=1", "remaster_id": ["feat-10"]},
+            {"name": "Empyreal Blessing", "url": "/Feats.aspx?ID=2", "remaster_id": ["feat-11"]},
+            {"name": "Extraplanar Supplication", "url": "/Feats.aspx?ID=10"},
+            {"name": "Celestial Magic", "url": "/Feats.aspx?ID=11"},
+            # Several old names folding into one entry is fine.
+            {"name": "Razor Claws", "url": "/Feats.aspx?ID=3", "remaster_id": ["feat-12"]},
+            {"name": "Sharp Fangs", "url": "/Feats.aspx?ID=4", "remaster_id": ["feat-12"]},
+            {"name": "Iruxi Armaments", "url": "/Feats.aspx?ID=12"},
+        ],
+    )
+    assert build_link_index(tmp_path).renames() == {
+        ("feat", "iruxi-armaments"): ("Razor Claws", "Sharp Fangs")
+    }
+
+
+def test_rename_needs_a_live_replacement_in_the_cache(tmp_path):
+    _write(
+        tmp_path,
+        "spell",
+        [
+            # Replaced by a ritual, which the link cache does not hold.
+            {"name": "Planar Binding", "url": "/Spells.aspx?ID=1", "remaster_id": ["ritual-70"]},
+            # AON's placeholder for "never replaced".
+            {"name": "Old Spell", "url": "/Spells.aspx?ID=2", "remaster_id": ["0"]},
+            # The replacement is itself superseded.
+            {"name": "First Name", "url": "/Spells.aspx?ID=3", "remaster_id": ["spell-4"]},
+            {"name": "Second Name", "url": "/Spells.aspx?ID=4", "remaster_id": ["spell-5000"]},
+        ],
+    )
+    assert build_link_index(tmp_path).renames() == {}

@@ -92,7 +92,7 @@ def _ensure_aon_cache(cfg: Config, refresh: bool = False) -> None:
 
 
 def _ensure_aon_link_cache(cfg: Config, refresh: bool = False) -> None:
-    """Fetch a light name/url/remaster_id projection per link-category for the
+    """Fetch a light id/name/url/remaster_id projection per link-category for the
     Foundry->AON exact-link index, into data/aon_links/<category>.json."""
     cfg.aon_links_dir.mkdir(parents=True, exist_ok=True)
     for category in AON_LINK_CATEGORIES:
@@ -103,7 +103,7 @@ def _ensure_aon_link_cache(cfg: Config, refresh: bool = False) -> None:
             {
                 "size": 10000,
                 "query": {"match": {"category": category}},
-                "_source": ["name", "url", "remaster_id"],
+                "_source": ["id", "name", "url", "remaster_id"],
             }
         ).encode()
         req = urllib.request.Request(
@@ -130,14 +130,37 @@ def run_ingest(cfg: Config, refresh: bool = False) -> None:
     _ensure_aon_link_cache(cfg, refresh=refresh)
     link_index = build_link_index(cfg.aon_links_dir)
     print("Building index ...")
+    foundry = FoundrySource(cfg.foundry_packs_root, link_index)
     aon = AonSource(cfg.aon_dir)
-    counts = build_index(cfg, [FoundrySource(cfg.foundry_packs_root, link_index), aon])
+    counts = build_index(cfg, [foundry, aon])
     total = sum(counts.values())
     print(f"Indexed {total} entries into {cfg.db_path}")
     for cat in sorted(counts):
         print(f"  {cat:18} {counts[cat]}")
-    for line in aon_report_lines(aon.report):
+    for line in aon_report_lines(aon.report) + foundry_report_lines(foundry):
         print(line)
+
+
+def foundry_report_lines(source: FoundrySource) -> list[str]:
+    """Describe the former names the build attached to Foundry entries.
+
+    Args:
+        source: The Foundry source, after it has been read.
+
+    Returns:
+        Lines to print after a build; empty when AON offered no renames.
+    """
+    lines: list[str] = []
+    if source.former_names:
+        lines.append(
+            f"Attached {sum(source.former_names.values())} former names to Foundry entries:"
+        )
+        lines += [f"  {cat:18} {n}" for cat, n in sorted(source.former_names.items())]
+    skipped = source.former_names_skipped
+    if skipped:
+        lines.append(f"Did not attach {sum(skipped.values())} old names AON lists:")
+        lines += [f"  {n:5} {reason}" for reason, n in sorted(skipped.items())]
+    return lines
 
 
 def aon_report_lines(report: AonReport) -> list[str]:

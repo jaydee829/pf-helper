@@ -169,3 +169,52 @@ def test_aon_report_lines_cover_kept_legacy_and_stay_quiet_when_empty(tmp_path):
     assert "ritual" in lines[1]
 
     assert build_mod.aon_report_lines(AonSource(tmp_path / "nothing-here").report) == []
+
+
+def test_foundry_entry_is_reachable_by_the_name_aon_says_it_used_to_have(tmp_path):
+    packs = tmp_path / "packs"
+    spells = packs / "pf2e" / "spells"
+    spells.mkdir(parents=True)
+    for doc_id, name in (("a1", "Force Barrage"), ("a2", "Acid Grip"), ("a3", "Acid Arrow")):
+        doc = {
+            "_id": doc_id,
+            "name": name,
+            "type": "spell",
+            "system": {
+                "description": {"value": f"<p>{name} text.</p>"},
+                "publication": {"license": "ORC", "title": "Player Core"},
+            },
+        }
+        (spells / f"{doc_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+    links = tmp_path / "links"
+    links.mkdir()
+    (links / "spell.json").write_text(
+        json.dumps(
+            [
+                {"name": "Magic Missile", "url": "/Spells.aspx?ID=180", "remaster_id": ["spell-2"]},
+                {"name": "Force Barrage", "url": "/Spells.aspx?ID=2"},
+                {"name": "Acid Arrow", "url": "/Spells.aspx?ID=3", "remaster_id": ["spell-4"]},
+                {"name": "Acid Grip", "url": "/Spells.aspx?ID=4"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cfg = Config(data_dir=tmp_path / "data")
+    source = FoundrySource(packs, build_mod.build_link_index(links))
+    build_index(cfg, [source])
+
+    retriever = Fts5Retriever(cfg.db_path)
+    try:
+        detail = retriever.get("magic missile", category="spell")
+        assert detail is not None
+        assert (detail.name, detail.former_names) == ("Force Barrage", ["Magic Missile"])
+        # Foundry still has the legacy Acid Arrow, so the name stays its own.
+        assert retriever.get("Acid Arrow", category=None).name == "Acid Arrow"
+        assert retriever.get("Acid Grip", category=None).former_names == []
+    finally:
+        retriever.close()
+
+    lines = build_mod.foundry_report_lines(source)
+    assert lines[0] == "Attached 1 former names to Foundry entries:"
+    assert any("old name is still an entry" in line for line in lines)
+    assert build_mod.foundry_report_lines(FoundrySource(packs)) == []

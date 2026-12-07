@@ -7,7 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote_plus
@@ -124,20 +124,62 @@ class Source(ABC):
 
 
 class FoundrySource(Source):
-    """Walks `<root>/pf2e/<pack>/**/*.json` and yields cleaned Entries."""
+    """Walks `<root>/pf2e/<pack>/**/*.json` and yields cleaned Entries.
+
+    Foundry renamed remastered entries in place, so the compendium no longer
+    knows that Force Barrage was Magic Missile. Where the AON link index does,
+    the old name is attached as a former name.
+
+    Attributes:
+        former_names: Former names attached in the most recent pass, per category.
+        former_names_skipped: Old names AON offered that were not attached, by reason.
+    """
 
     def __init__(self, root: str | Path, link_index: AonLinkIndex | None = None):
         # root is the directory that contains the `pf2e/` packs tree.
         self.packs_root = Path(root) / "pf2e"
         self._link_index = link_index
+        self.former_names: Counter[str] = Counter()
+        self.former_names_skipped: Counter[str] = Counter()
 
     def iter_entries(self) -> Iterator[Entry]:
+        entries = []
         for path in sorted(self.packs_root.rglob("*.json")):
             if path.name == "_folders.json":
                 continue
             entry = self._load(path)
             if entry is not None:
-                yield entry
+                entries.append(entry)
+        former_names = self._former_names(entries)
+        for entry in entries:
+            names = former_names.get((entry.category, _slug(entry.name)))
+            yield replace(entry, former_names=names) if names else entry
+
+    def _former_names(self, entries: list[Entry]) -> dict[tuple[str, str], tuple[str, ...]]:
+        self.former_names = Counter()
+        self.former_names_skipped = Counter()
+        renames = self._link_index.renames() if self._link_index else {}
+        in_index = Counter((e.category, _slug(e.name)) for e in entries)
+        attached: dict[tuple[str, str], tuple[str, ...]] = {}
+        for (category, current), old_names in renames.items():
+            # AON and Foundry are joined by name, so the old name is only safe
+            # on a name that picks out exactly one entry.
+            if in_index[(category, current)] == 0:
+                self.former_names_skipped["current name not in Foundry"] += len(old_names)
+                continue
+            if in_index[(category, current)] > 1:
+                self.former_names_skipped["current name not unique in Foundry"] += len(old_names)
+                continue
+            # Foundry still ships some legacy entries under their own name; a
+            # former name must never stand in for one of those.
+            usable = tuple(n for n in old_names if in_index[(category, _slug(n))] == 0)
+            if len(usable) < len(old_names):
+                still_live = len(old_names) - len(usable)
+                self.former_names_skipped["old name is still an entry"] += still_live
+            if usable:
+                attached[(category, current)] = usable
+                self.former_names[category] += len(usable)
+        return attached
 
     def _load(self, path: Path) -> Entry | None:
         try:

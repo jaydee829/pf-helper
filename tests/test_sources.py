@@ -106,6 +106,9 @@ class _FakeLinkIndex:
     def url_for(self, category, name):
         return self._m.get((category, name))
 
+    def renames(self):
+        return {}
+
 
 def test_foundry_uses_exact_link_when_index_matches():
     idx = _FakeLinkIndex({("feat", "Test Feat"): "https://2e.aonprd.com/Feats.aspx?ID=99"})
@@ -400,3 +403,67 @@ def test_aon_malformed_documents_are_ignored(tmp_path):
         encoding="utf-8",
     )
     assert [e.name for e in AonSource(tmp_path).iter_entries()] == ["Good"]
+
+
+def _foundry_pack(tmp_path, docs):
+    pack = tmp_path / "pf2e" / "spells"
+    pack.mkdir(parents=True)
+    for i, (doc_type, name) in enumerate(docs):
+        doc = {"_id": f"id{i}", "name": name, "type": doc_type, "system": {}}
+        (pack / f"doc-{i}.json").write_text(json.dumps(doc), encoding="utf-8")
+    return tmp_path
+
+
+class _RenameIndex(_FakeLinkIndex):
+    def __init__(self, renames):
+        super().__init__({})
+        self._renames = renames
+
+    def renames(self):
+        return self._renames
+
+
+def test_foundry_entry_gets_its_former_name_from_the_link_index(tmp_path):
+    root = _foundry_pack(tmp_path, [("spell", "Force Barrage"), ("spell", "Heal")])
+    src = FoundrySource(root, _RenameIndex({("spell", "force-barrage"): ("Magic Missile",)}))
+    assert {e.name: e.former_names for e in src.iter_entries()} == {
+        "Force Barrage": ("Magic Missile",),
+        "Heal": (),
+    }
+    assert src.former_names == {"spell": 1}
+    assert not src.former_names_skipped
+
+
+def test_foundry_old_name_that_is_still_an_entry_is_not_a_former_name(tmp_path):
+    # Foundry ships the legacy Acid Arrow beside the remastered Acid Grip.
+    root = _foundry_pack(tmp_path, [("spell", "Acid Grip"), ("spell", "Acid Arrow")])
+    src = FoundrySource(root, _RenameIndex({("spell", "acid-grip"): ("Acid Arrow", "Old Grip")}))
+    assert {e.name: e.former_names for e in src.iter_entries()} == {
+        "Acid Grip": ("Old Grip",),
+        "Acid Arrow": (),
+    }
+    assert src.former_names_skipped["old name is still an entry"] == 1
+
+
+def test_foundry_former_name_needs_exactly_one_entry_with_the_current_name(tmp_path):
+    root = _foundry_pack(
+        tmp_path,
+        [("npc", "Orc Scrapper"), ("npc", "Orc Scrapper"), ("spell", "Calm")],
+    )
+    src = FoundrySource(
+        root,
+        _RenameIndex(
+            {
+                ("creature", "orc-scrapper"): ("Orc Brute",),
+                ("creature", "cinder-dragon"): ("Red Dragon",),
+                # Right name, wrong category.
+                ("feat", "calm"): ("Calm Emotions",),
+            }
+        ),
+    )
+    assert all(e.former_names == () for e in src.iter_entries())
+    assert src.former_names_skipped == {
+        "current name not unique in Foundry": 1,
+        "current name not in Foundry": 2,
+    }
+    assert not src.former_names
