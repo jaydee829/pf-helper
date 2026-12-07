@@ -470,3 +470,16 @@ def test_open_resources_leaves_a_passed_in_retriever_open_on_failure(tmp_path, m
     with pytest.raises(AnswerError):
         service.open_resources(AnswerConfig(core=_core(tmp_path)), retriever)
     assert retriever.closed == 0
+
+
+def test_concurrency_setting_defaults_to_auto(monkeypatch):
+    monkeypatch.setattr(cfgmod.userconfig, "load_file_config", dict)
+    assert cfgmod.AnswerConfig.from_env().concurrency == "auto"
+
+
+def test_concurrency_setting_env_wins_over_file(monkeypatch):
+    # TOML gives a whole number as an int; the setting is carried as text either way.
+    monkeypatch.setattr(cfgmod.userconfig, "load_file_config", lambda: {"ask": {"concurrency": 4}})
+    assert cfgmod.AnswerConfig.from_env().concurrency == "4"
+    monkeypatch.setenv("PF_HELPER_ASK_CONCURRENCY", "auto")
+    assert cfgmod.AnswerConfig.from_env().concurrency == "auto"

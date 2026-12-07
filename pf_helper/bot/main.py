@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import logging
+import math
 from dataclasses import dataclass
 
 import discord
@@ -14,6 +15,7 @@ from discord.ext import commands
 from pf_helper.answer import AnswerError, ask
 from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.service import AnswerResources, open_resources
+from pf_helper.bot.concurrency import FALLBACK_CAP, ask_concurrency
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.embeds import answer_embed, lookup_embed, lookup_miss_embed, search_embeds
 from pf_helper.ingest.build import ensure_index
@@ -25,6 +27,10 @@ _log = logging.getLogger(__name__)
 _NO_INDEX = "Rules index not found — run `pf-helper-ingest` first."
 _VALID_CATEGORIES = frozenset(c.value for c in Category)
 _SUGGEST_CUTOFF = 0.6  # difflib ratio for a "did you mean" suggestion (very close only)
+_FRESH_REFUSED = (
+    "`fresh:True` skips the answer cache, so it is limited to members with the "
+    "Manage Server permission. Ask again without it."
+)
 
 
 def _close_names(
@@ -120,29 +126,47 @@ async def run_ask(
     interaction: discord.Interaction,
     answer_cfg: AnswerConfig,
     resources: BotResources,
+    limiter: asyncio.Semaphore,
     question: str,
     fuzzy: bool = True,
     fresh: bool = False,
 ) -> None:
-    """Answer /ask with the configured LLM, grounded in the rules index."""
+    """Answer /ask with the configured LLM, grounded in the rules index.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        answer_cfg: /ask provider, engine and cache settings.
+        resources: The shared index, cache and engines.
+        limiter: Caps how many questions are answered at once, bot-wide.
+        question: The user's question.
+        fuzzy: Reuse a cached answer to a similar question.
+        fresh: Skip the cache read. Only for members who can manage the server.
+    """
     if resources.retriever is None:
         await interaction.response.send_message(_NO_INDEX, ephemeral=True)
+        return
+    # A cached answer costs nothing; fresh always spends the operator's quota. In a DM
+    # there are no server permissions, so fresh is refused there too.
+    if fresh and not interaction.permissions.manage_guild:
+        await interaction.response.send_message(_FRESH_REFUSED, ephemeral=True)
         return
     await interaction.response.defer(thinking=True)
     try:
         answering = resources.answering
         if answering is None:
             raise resources.ask_error or AnswerError("error", "/ask is unavailable.")
-        answer = await ask(
-            question,
-            answer_cfg,
-            retriever=answering.retriever,
-            cache=answering.cache,
-            engine_a=answering.engine_a,
-            engine_b=answering.engine_b,
-            fuzzy=fuzzy,
-            fresh=fresh,
-        )
+        # Deferred first: someone waiting for a slot sees "thinking", not a timeout.
+        async with limiter:
+            answer = await ask(
+                question,
+                answer_cfg,
+                retriever=answering.retriever,
+                cache=answering.cache,
+                engine_a=answering.engine_a,
+                engine_b=answering.engine_b,
+                fuzzy=fuzzy,
+                fresh=fresh,
+            )
     except AnswerError as e:
         await interaction.followup.send(str(e))
         return
@@ -153,18 +177,55 @@ async def run_ask(
     await interaction.followup.send(embed=answer_embed(answer))
 
 
+def _wait(seconds: float) -> str:
+    """A wait rounded up to whole seconds, or to whole minutes once it is a long one."""
+    if seconds < 90:
+        whole = max(1, math.ceil(seconds))
+        return f"{whole} second{'' if whole == 1 else 's'}"
+    return f"{math.ceil(seconds / 60)} minutes"
+
+
+async def on_tree_error(
+    interaction: discord.Interaction, error: app_commands.AppCommandError
+) -> None:
+    """Reply to a command that failed before or while it ran."""
+    if isinstance(error, app_commands.CommandOnCooldown):
+        await interaction.response.send_message(
+            f"You have used `/ask` a lot just now. Try again in {_wait(error.retry_after)}. "
+            "`/lookup` and `/search` have no limit.",
+            ephemeral=True,
+        )
+        return
+    name = interaction.command.name if interaction.command else "?"
+    _log.error("command %r failed", name, exc_info=error)
+
+
 def build_bot(
-    bot_cfg: BotConfig, answer_cfg: AnswerConfig, resources: BotResources
+    bot_cfg: BotConfig,
+    answer_cfg: AnswerConfig,
+    resources: BotResources,
+    ask_concurrency: int = FALLBACK_CAP,
 ) -> commands.Bot:
     """Build the bot and its three slash commands over one shared set of resources.
 
     Args:
-        bot_cfg: Discord token and guild.
+        bot_cfg: Discord token and guild, and the per-user /ask limits.
         answer_cfg: /ask provider, engine and cache settings.
         resources: The index, cache and engines. The caller opens and closes them.
+        ask_concurrency: How many /ask questions are answered at once; the rest wait.
     """
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
+    bot.tree.error(on_tree_error)
+    ask_limiter = asyncio.Semaphore(ask_concurrency)
+
+    def limit_ask[T](command: T) -> T:
+        # Per Discord user, across every server and DM the bot is in. Every use counts,
+        # cached or not: the check runs before the bot knows which it will be.
+        for uses, per_seconds in ((bot_cfg.ask_per_minute, 60), (bot_cfg.ask_per_hour, 3600)):
+            if uses > 0:
+                command = app_commands.checks.cooldown(uses, per_seconds)(command)
+        return command
 
     @bot.event
     async def setup_hook():
@@ -189,15 +250,16 @@ def build_bot(
     @app_commands.describe(
         question="Your rules question",
         fuzzy="Reuse a cached answer to a similar question (default: on)",
-        fresh="Ignore the cache and ask Claude fresh (default: off)",
+        fresh="Ignore the cache and ask Claude fresh (Manage Server only; default: off)",
     )
+    @limit_ask
     async def ask_cmd(
         interaction: discord.Interaction,
         question: str,
         fuzzy: bool = True,
         fresh: bool = False,
     ):
-        await run_ask(interaction, answer_cfg, resources, question, fuzzy, fresh)
+        await run_ask(interaction, answer_cfg, resources, ask_limiter, question, fuzzy, fresh)
 
     return bot
 
@@ -207,9 +269,11 @@ def main() -> None:
     bot_cfg = BotConfig.from_env()
     answer_cfg = AnswerConfig.from_env()
     ensure_index(answer_cfg.core)
+    cap, how = ask_concurrency(answer_cfg.concurrency, answer_cfg.provider)
+    _log.info("/ask answers at most %d question(s) at once (%s)", cap, how)
     resources = BotResources.open(answer_cfg)
     try:
-        bot = build_bot(bot_cfg, answer_cfg, resources)
+        bot = build_bot(bot_cfg, answer_cfg, resources, cap)
         bot.run(bot_cfg.token)
     finally:
         resources.close()

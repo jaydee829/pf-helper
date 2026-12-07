@@ -146,6 +146,48 @@ If all of those behave as described, the bot is verified. 🎉
   Portal → Bot → **Reset Token** to invalidate the old one, then re-run
   `pf-helper setup` to store the new token.
 
+## Limits on `/ask`
+
+`/ask` spends the bot owner's LLM quota (and, on the Claude provider, starts a
+program per question), so the bot limits it. `/lookup` and `/search` are local
+and are never limited.
+
+| Setting (environment variable) | In `config.toml` | Default | What it does |
+|---|---|---|---|
+| `PF_HELPER_ASK_PER_MINUTE` | `[discord] ask_per_minute` | `3` | `/ask` uses each Discord user may make per minute. `0` = no limit. |
+| `PF_HELPER_ASK_PER_HOUR` | `[discord] ask_per_hour` | `20` | `/ask` uses each Discord user may make per hour. `0` = no limit. |
+| `PF_HELPER_ASK_CONCURRENCY` | `[ask] concurrency` | `auto` | How many questions the bot answers at the same time. A positive whole number, or `auto`. |
+
+The environment variable wins over the file. A value that is not a number (or
+`auto` for the last one) stops the bot at start with a message naming the
+setting.
+
+- **Per-user limits.** They count every `/ask`, including ones answered from
+  the cache, and they follow the Discord user across servers and DMs. Someone
+  over a limit gets a private message saying how long to wait. The counts are
+  kept in memory, so restarting the bot resets them.
+- **`fresh:True`** skips the answer cache, so every use costs a real LLM call.
+  Only members with the **Manage Server** permission may use it; anyone else
+  gets a private message asking them to retry without it. It is refused in DMs.
+- **Concurrency.** When more questions arrive than the cap allows, the extra
+  ones wait their turn; the person asking just sees Discord's "thinking…" for
+  longer. With `auto`, the bot sizes the cap once at start:
+
+  1. Take the memory it may use: the container's memory limit if there is one,
+     otherwise the machine's available memory (Linux only).
+  2. Subtract 150 MiB for the bot itself.
+  3. Divide by the cost of one question: 300 MiB on the Claude provider (each
+     question starts a Claude program of about 250 MiB), 25 MiB on any other
+     provider (no program is started; the cost is one HTTPS connection and the
+     conversation).
+  4. Keep the result between 1 and 8.
+
+  On Windows and macOS, where that memory cannot be read, `auto` means 2. The
+  bot logs the cap and how it got there at start, for example:
+  `/ask answers at most 1 question(s) at once (auto: available memory 700 MiB,
+  less 150 MiB for the bot, at 300 MiB per question, kept within 1..8)`.
+  A number you set yourself is used as given, with no upper bound.
+
 ## Running it long-term
 
 The steps above run the bot only while the PowerShell window is open and only
