@@ -5,6 +5,10 @@ accurate access to Pathfinder Second Edition rules, sourced from the
 [FoundryVTT PF2e](https://github.com/foundryvtt/pf2e) compendium. Pure
 retrieval — Claude reasons; this server searches.
 
+PF_Helper is an unofficial fan project and is not published, endorsed, or
+specifically approved by Paizo. See
+[Content, licences and attribution](#content-licences-and-attribution).
+
 ## Requirements
 - Python 3.14+
 - [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/)
@@ -182,3 +186,31 @@ rate-limited).
 - Runs the same on your PC or an always-on host — only the environment differs.
 - `/ask` needs Claude signed in; without it, `/ask` replies with a setup hint
   while `/lookup`·`/search` keep working.
+
+## Content, licences and attribution
+
+PF_Helper uses trademarks and/or copyrights owned by Paizo Inc., used under
+Paizo's Community Use Policy (paizo.com/licenses/communityuse). We are
+expressly prohibited from charging you to use or access this content.
+PF_Helper is not published, endorsed, or specifically approved by Paizo. For
+more information about Paizo Inc. and Paizo products, visit
+[paizo.com](https://paizo.com).
+
+The rules text PF_Helper indexes and serves is not its own. It is Paizo's
+Pathfinder Second Edition rules content, published under the ORC License
+(remastered books) or the Open Game License 1.0a (legacy books), and it reaches
+PF_Helper through two community projects:
+
+- the [FoundryVTT pf2e system](https://github.com/foundryvtt/pf2e), maintained
+  by the PF2E for Foundry VTT volunteer development team, whose compendium is
+  the main source;
+- [Archives of Nethys](https://2e.aonprd.com), which supplies the categories
+  the compendium lacks and the page each entry links to.
+
+[`NOTICE.md`](NOTICE.md) has the ORC Notice, the Open Game License copy, the
+per-book credits and the questions that are still open. Bot replies and the MCP
+server's instructions carry a one-line pointer to it.
+
+If you host the bot or the MCP server for other people, you are distributing
+that content: read `NOTICE.md` first, keep the attribution line in place, and
+do not charge for access.
