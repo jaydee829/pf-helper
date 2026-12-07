@@ -76,6 +76,64 @@ pf-helper register --client claude-code
 Or run it manually: `pf-helper register --client claude-code --print` to print
 the `claude mcp add` command to run yourself. Verify with `claude mcp list`.
 
+## Serve over HTTP (remote clients)
+
+By default the server speaks stdio, and a client on the same machine starts it.
+To reach it from another machine, run it in HTTP mode on any host:
+
+```bash
+export PF_HELPER_MCP_TOKEN="$(openssl rand -hex 32)"   # keep this secret
+pf-helper serve --transport http --host 0.0.0.0 --port 8000
+```
+
+The MCP endpoint is `http://<host>:<port>/mcp` (streamable HTTP, stateless,
+JSON responses). Clients talk to it with `POST` only: the server has nothing to
+push, so it offers no event stream and answers `GET` on the endpoint with
+`405 Method Not Allowed` (`Allow: POST`), as the MCP specification permits. That
+keeps a client from holding a request open on a host that bills for open
+requests. Bare `pf-helper` and `pf-helper serve` still serve stdio.
+
+| Setting | Meaning |
+|---|---|
+| `--transport {stdio,http}` | `stdio` is the default. |
+| `--host` | Address to bind. Default `127.0.0.1`, which only this machine can reach; use `0.0.0.0` to accept connections from elsewhere (in a container, for example). |
+| `--port` | Port to bind. Default: the `PORT` environment variable if set, otherwise `8000`. |
+| `PF_HELPER_MCP_TOKEN` | The access token. Every request must carry `Authorization: Bearer <token>`; anything else gets a plain `401`. Read from the environment only, never from `config.toml`. |
+| `--no-auth` | Serve with no access token. Without this flag HTTP mode refuses to start when `PF_HELPER_MCP_TOKEN` is unset or blank, so a forgotten variable cannot leave the server open. Giving both the flag and a token is refused as ambiguous. |
+| `PF_HELPER_MCP_ALLOWED_HOSTS` | Optional, comma-separated `Host` header values to accept, for example `rules.example.com,rules.example.com:*` (the second form allows any port). Other hosts get `421`, and a request with an `Origin` header is accepted only from the same hosts. |
+
+Things to know:
+
+- **Use HTTPS in front of it.** The server speaks plain HTTP, and a bearer token
+  sent over plain HTTP can be read in transit. Put it behind a reverse proxy or
+  a hosting platform that terminates TLS.
+- **The token is one shared secret**, not per-user access. Use a long random
+  value without spaces; whitespace around it (such as a trailing newline from a
+  secrets file) is ignored. To rotate it, set a new value, restart the server
+  and update each client.
+- **Host checking.** When `PF_HELPER_MCP_ALLOWED_HOSTS` is unset, the MCP SDK
+  checks the `Host` header only if the server is bound to a loopback address
+  (it then accepts `127.0.0.1`, `localhost` and `[::1]` on any port). Bound to
+  `0.0.0.0` with no allow-list, any `Host` is accepted and the token is the
+  only gate. Behind a tunnel or proxy that forwards a public host name to a
+  loopback binding, set the allow-list or every request is answered `421`.
+- **The index must exist on the host** (`pf-helper ingest`); the server exits at
+  start if it does not. If the index becomes unusable while the server runs,
+  `search` and `get_entry` answer with a tool error that says what is wrong,
+  on both transports.
+
+Connect Claude Code to it:
+
+```bash
+claude mcp add --transport http pf-helper https://<your-host>/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+Other clients: add a remote (custom) MCP server with that URL and send the
+token as an `Authorization: Bearer` header. Do not register both the local
+stdio server and the remote one in the same client; the tools would appear
+twice.
+
 ## Verify
 Ask Claude: "Using pf-helper, what does the frightened condition do?" Claude
 should call `search`/`get_entry` and answer from the indexed text.
@@ -84,7 +142,10 @@ should call `search`/`get_entry` and answer from the indexed text.
 Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 
 ## Troubleshooting
-- **"index not found" / empty results:** run `pf-helper setup` (or `pf-helper ingest`).
+- **"No rules index" / "cannot be used" tool errors:** run `pf-helper setup` (or `pf-helper ingest`).
+- **HTTP mode answers `401`:** the request lacks `Authorization: Bearer <token>`
+  or the token differs from the server's `PF_HELPER_MCP_TOKEN`. **`421`:** the
+  `Host` header is not allowed; see "Host checking" above.
 - **`Failed to spawn: pf-helper: program not found` in the MCP log:** the server
   was launched via `uv run` without the project as its working directory. Use
   the direct `.venv\Scripts\pf-helper.exe` command shown above, or
