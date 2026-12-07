@@ -167,7 +167,7 @@ issues.
 | H1 | Pluggable `/ask` provider (PR #8) | ✅ Done |
 | H2 | Core hosting features: `serve --transport http` with a bearer token, separate state directory, `/ask` concurrency cap sized from host memory, Discord token dropped from the environment | ✅ Done (PRs #57, #61, #62) |
 | H3 | Generic `Dockerfile` with `mcp` and `bot` targets, index baked in at build time | ✅ Done (PR #63) |
-| H4 | MCP server on Cloud Run | ✅ Live since 2026-12-07 (PR #64); verified from Claude Code, claude.ai connector still to be tried |
+| H4 | MCP server on Cloud Run | Live since 2026-12-07 (PR #64) and verified from Claude Code. Outstanding: a claude.ai connector; the first attempt could not reach the server |
 | H5 | `deploy/gcp/`: bootstrap script, secret-fetching entrypoint, bot on an e2-micro VM | Not started |
 | H6 | Deploy workflow, weekly index refresh, runbook | Not started |
 
