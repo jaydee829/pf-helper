@@ -7,9 +7,9 @@
 concurrency cap are provisional until measured on the VM. As of 2026-12-07
 Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phase 5 was
 run for real on 2026-12-07 and the bot works from the VM, with some items
-still unverified (see "Phase 5 as built"); Phase 6 is built for the MCP server
-and part of its GitHub setup is done, but the workflow is switched off and has
-never deployed. See "Rollout".
+still unverified (see "Phase 5 as built"); Phase 6 is built for the MCP server,
+set up, and was run for real once by hand on 2026-12-07, which worked; the
+unattended weekly refresh has not yet fired. See "Rollout".
 **Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
 lockdown (PR #49) and the pluggable `/ask` provider (PR #8), both merged. See
 "Rollout".
@@ -566,16 +566,18 @@ Project ID, region and identity names are GitHub **variables**, not secrets.
 
 ### Deploy workflow as built (Phase 6, 2026-12-07)
 
-Built for the MCP server only, and **not yet run against the real project**. The
-list above is the design; this is what the code does, and where it differs or the
-design was silent. The owner's steps are in `deploy/gcp/README.md`, step 9.
+Built for the MCP server only. **Set up and run for real once, by hand, on
+2026-12-07, and working**; "First real run" below says what that showed and what
+is still unverified. The list above is the design; this is what the code does,
+and where it differs or the design was silent. The owner's steps are in
+`deploy/gcp/README.md`, step 9.
 
 | Point | As built | Why |
 |---|---|---|
 | Scope | The MCP server. Steps 2 and 6 for the bot are not built; the workflow file marks where that job goes | Phase 5 (the VM) was built separately, and first run for real after this workflow was written; see "Phase 5 as built" |
 | Shape | Two jobs sharing one local composite action. `deploy` (push, manual) names `production`; `refresh` (schedule) names `production-refresh`. Each job's `if:` also requires the `main` ref and this repository's numeric ID | An environment written as a literal can be checked by a test against the provider condition; an expression choosing between the two could not |
 | On/off switch | Both jobs are skipped unless the repository variable `PF_HELPER_DEPLOY_ENABLED` is `true`; the owner sets it as the last setup step | GitHub creates an environment that a job names and that does not exist, with no protection rules. Without the switch, merging the workflow would create an unprotected `production`. Seen on 2026-12-07: with the switch off, two pushes started the workflow, the `deploy` job was skipped and no environment was created |
-| "After CI passes" | Not enforced by the workflow. A push to `main` starts it directly | The only trigger that waits for another workflow is `workflow_run`, which this design rules out. The guards are branch protection (pull request, CI green) and the approval on `production`. **On 2026-12-07 `main` had no branch protection**; the runbook has the owner switch it on |
+| "After CI passes" | Not enforced by the workflow. A push to `main` starts it directly | The only trigger that waits for another workflow is `workflow_run`, which this design rules out. The guards are branch protection (pull request, CI green) and the approval on `production`. `main` had no branch protection until 2026-12-07, when the owner applied it (pull request, the four CI checks, administrators included) |
 | Push filter | A push starts a deploy only if it changes the image or how it is deployed (`pf_helper/**`, `Dockerfile`, `.dockerignore`, `pyproject.toml`, `uv.lock`, the deploy script, the gate, the workflow) | A documentation merge should not ask for an approval, and an unanswered approval holds up the weekly refresh |
 | Concurrency | One group for the whole workflow, never cancelling a run in progress | Simplest form GitHub documents. A run waiting for approval holds the group, so the owner approves or rejects rather than leaving it |
 | Reuse | The workflow calls `deploy/gcp/deploy-mcp.sh --ci`; it contains no `gcloud` of its own | One reviewed, tested path for manual and automated deploys |
@@ -589,8 +591,33 @@ design was silent. The owner's steps are in `deploy/gcp/README.md`, step 9.
 | Smoke test | After the deploy, as in step 7. If it fails, the new revision is already serving and the owner rolls back by hand | Testing before traffic moves (`--no-traffic`, a tagged URL, then migrate) is a possible follow-up; it needs the Host allow-list to admit the tagged hostname |
 | Variables | Five: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `GCP_REGION`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT`. `bootstrap.sh` prints the `gh variable set` commands | The project number is added to the list above: the deploy identity has no role on the project and cannot look it up, and the Host allow-list needs it |
 | Cleanup policy | `deploy/gcp/cleanup-policy.json` (keep the three newest and anything tagged `live`; delete the rest after a week), applied by the owner in dry-run first. Not applied by `bootstrap.sh` | A rule that deletes images was not put into a script that is re-run freely before it had been seen working once |
-| New roles for `pf-helper-deploy` | None. The `deploy` stage is unchanged apart from what it prints | Its three existing grants cover every call `--ci` makes, as documented; the first run confirms or refutes that |
+| New roles for `pf-helper-deploy` | None. The `deploy` stage is unchanged apart from what it prints | Its three existing grants cover every call `--ci` makes, as documented; the first run (2026-12-07) confirmed it |
 | Pinning test | `tests/test_deploy_workflow.py` reads the workflow as text, not as parsed YAML | The project has no YAML parser among its dependencies, and adding one is the owner's call |
+
+#### First real run (2026-12-07)
+
+The owner finished the setup (everything in the runbook's 9.2 except the cleanup
+policy), switched the workflow on, started one run by hand on `main` and approved
+it. The `deploy` job ran in `production`; the `refresh` job in the same run was
+skipped. On the real services: Google accepted GitHub's token under the provider
+condition as written; `gcloud` and Docker worked under the federated
+credentials, including pulling the served image by digest; the deploy identity
+described and deployed the service with its role on that one service; the index
+gate read stats from both images and passed (32,242 entries in the new index);
+the new revision took 100% of traffic; both unauthenticated smoke-test requests
+got `401`, which also shows the token and public access were kept; and `live`
+moved afterwards. The job took about two minutes. Before the switch was on, two
+pushes had started the workflow and both runs were skipped without creating an
+environment.
+
+Still unverified: the weekly refresh end to end (the `schedule` event,
+`production-refresh`, and Google refusing that environment to any other event),
+which first fires the following Monday at 09:17 UTC and should be checked; a
+deploy started by a push with the switch on; a rejected approval; a gate failure
+on real data and `--index-gate warn`; whether a run awaiting approval holds the
+concurrency group; `gh run rerun` on a scheduled run; the rollback commands; the
+cleanup policy, which is not applied, and how many versions one push creates;
+and a bot deploy by the pipeline identity, which is not built.
 
 Known remainders, beyond those under "Deployment protections":
 
@@ -737,7 +764,7 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 | 3 | Generic image | Done 2026-12-07 (PR #63). The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
 | 4 | MCP server on Cloud Run | Done 2026-12-07 (PR #64): `tools/list` and a `search` call succeed through the Cloud Run service from Claude Code and from a claude.ai custom connector, and a request without the token gets `401` |
 | 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | **Run for real on 2026-12-07 and working; not fully verified.** The bot is online from the VM, and the owner reports using `/about`, `/lookup`, `/search` and `/ask` (see "First real run" under "Phase 5 as built" for what the logs show and what is still unverified). Done when: the bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks. Still open of those: the PC bot retired, and the memory measurement (two back-to-back asks were answered in order, unmeasured) |
-| 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index. **Built 2026-12-07 for the MCP server, not yet run**: the workflow, `deploy-mcp.sh --ci`, the index gate and the runbook exist and are tested against fake tools only. On 2026-12-07 the owner created the two environments, protected `main` and set the fork pull request approval setting, all with `gh`; the repository variables, the second bootstrap pass, the cleanup policy and the on/off switch are not done, and nothing has been deployed by the workflow. The bot half (a bot job in the workflow) is not built. See "Deploy workflow as built" |
+| 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index. **Built for the MCP server, set up and run for real once by hand on 2026-12-07; working.** That run, approved by the owner, deployed with `deploy-mcp.sh --ci` and passed the index gate and the smoke test. The unattended weekly refresh has not fired yet (first: the following Monday, 09:17 UTC; to be checked), no push has started a deploy with the switch on, and the cleanup policy is not applied. The bot half (a bot job in the workflow) is not built. See "Deploy workflow as built" |
 
 Phase 4 needs only the MCP parts of Phases 2 and 3 and nothing from Phase 1,
 because the MCP server makes no LLM calls; it can go first. Phase 5 needs

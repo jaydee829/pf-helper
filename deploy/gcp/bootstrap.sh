@@ -55,10 +55,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # by someone else after a rename or deletion, an ID cannot.
 readonly GITHUB_REPOSITORY_ID="1254069261"
 readonly GITHUB_REF="refs/heads/main"
-# UNVERIFIED until a GitHub token is exchanged (Phase 6): the form without a
-# trailing slash. The provider was created with it. It matches the `iss` claim in
-# GitHub's token and the google-github-actions/auth README; Google's federation
-# guide writes it with a trailing slash.
+# The form without a trailing slash. It matches the `iss` claim in GitHub's token and
+# the google-github-actions/auth README; Google's federation guide writes it with a
+# trailing slash. Google accepted a token exchange with this form on the first
+# pipeline run (2026-12-07).
 readonly GITHUB_ISSUER="https://token.actions.githubusercontent.com"
 
 # Every claim the condition reads is also mapped: Google's guide says a condition

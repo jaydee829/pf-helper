@@ -7,12 +7,12 @@
 > described under [Not yet verified](#not-yet-verified), which also lists what is
 > still untested. Use `--dry-run` first.
 >
-> **The deploy workflow (step 9) is built but has never deployed.** Neither has
-> anything added to `deploy-mcp.sh` for it: the index sanity gate and `--ci`. They are
-> tested against fake `gcloud` and `docker` only. Part of its GitHub setup was done for
-> real on 2026-12-07 (the two environments, branch protection on `main`, the fork
-> setting); the workflow is still switched off. Step 9 marks each claim that has not
-> been checked against the real services as UNVERIFIED.
+> **The deploy workflow (step 9) was set up and run for real once, by hand, on
+> 2026-12-07, and it worked.** That run, approved by the owner, deployed the MCP server
+> with `deploy-mcp.sh --ci`, index sanity gate included. The unattended weekly refresh
+> has not fired yet: the first is the next Monday at 09:17 UTC, and it should be
+> checked (9.3). Step 9 marks each claim that has still not been checked against the
+> real services as UNVERIFIED.
 >
 > **The bot half was run for real on 2026-12-07 and works.** The `bot` stage of
 > `bootstrap.sh` (both passes), `deploy-bot.sh`, `cloud-init.yaml`, `Dockerfile` and
@@ -84,7 +84,7 @@ deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage all
 |---|---|
 | `base` | Enables the APIs (Cloud Run, Artifact Registry, Secret Manager, IAM, IAM Credentials, Security Token Service, Resource Manager, Cloud Billing, Billing Budgets). Docker repository `pf-helper` in Artifact Registry. A monthly budget of $10 on this project with alerts at 50%, 90% and 100%. Data Access audit logs for Secret Manager. |
 | `mcp` | Service account `pf-helper-mcp` (what the server runs as). The **empty** secret `mcp-access-token`. Permission for `pf-helper-mcp`, and nobody else, to read that one secret. |
-| `deploy` | Service account `pf-helper-deploy` (what GitHub Actions will deploy as, in Phase 6), with rights on single resources only: push to the one repository, deploy the one Cloud Run service, run things as `pf-helper-mcp`. It gets **no** role on the project and **no** access to any secret. A Workload Identity Federation pool and GitHub provider that accept a token only from this repository (by numeric ID), on `refs/heads/main`, in the `production` environment, or in `production-refresh` when the run was started by the schedule. Only `pf-helper-deploy` can be used through the pool. |
+| `deploy` | Service account `pf-helper-deploy` (what GitHub Actions deploys as, Phase 6), with rights on single resources only: push to the one repository, deploy the one Cloud Run service, run things as `pf-helper-mcp`. It gets **no** role on the project and **no** access to any secret. A Workload Identity Federation pool and GitHub provider that accept a token only from this repository (by numeric ID), on `refs/heads/main`, in the `production` environment, or in `production-refresh` when the run was started by the schedule. Only `pf-helper-deploy` can be used through the pool. |
 | `bot` | Run for real on 2026-12-07; section 10 says what is still UNVERIFIED. Service account `pf-helper-bot`, the **empty** secrets `discord-bot-token` and `claude-oauth-token`, a network with no inbound rules and the e2-micro VM. Run twice, with the secrets entered in between: see [section 10](#10-the-discord-bot-on-a-vm). |
 
 Things to know:
@@ -326,20 +326,21 @@ neither costs anything on its own.
 
 ## 9. The deploy workflow (GitHub Actions)
 
-> **Built, partly set up, never deployed.** `.github/workflows/deploy.yml` and the
-> `--ci` mode of `deploy-mcp.sh` have been tested only against fake `gcloud` and
-> `docker`. On 2026-12-07 the owner did three parts of 9.2 against the real
-> repository with `gh`: the two environments (b), branch protection on `main` (d) and
-> the fork setting (e). Not done yet: the second bootstrap pass (a), the variables
-> (c), the cleanup policy (f) and the switch (g). The workflow is still switched off;
-> its only runs are two that a push started and that skipped both jobs.
-> **UNVERIFIED** marks each command or claim that the first real run will prove or
-> disprove. Make that first run a manual one that you watch (9.3).
+> **Set up and run for real once, by hand, on 2026-12-07; working.** The owner did
+> all of 9.2 except the cleanup policy (f), switched the workflow on, started one run
+> by hand and approved it. It deployed the MCP server with `deploy-mcp.sh --ci` on
+> the real services: the federation, the index sanity gate, the deploy and the smoke
+> test (9.3 says what was seen).
+>
+> **Not yet run:** the weekly refresh. The first is the next Monday at 09:17 UTC;
+> check it (9.3). Also unrun: a deploy started by a push with the switch on, a
+> rejected approval, a failing gate on real data, `index_gate=warn`, a rollback (9.5)
+> and the cleanup policy. **UNVERIFIED** marks each such command or claim below.
 
 ### 9.1 What it does
 
-The workflow deploys the MCP server only. (The bot gets its own job when the VM
-exists; the workflow file has a marked place for it.)
+The workflow deploys the MCP server only. (The bot has no job yet; the workflow file
+has a marked place for it.)
 
 | Started by | Job | GitHub environment | Waits for you? |
 |---|---|---|---|
@@ -393,7 +394,8 @@ deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage deploy
 ```
 
 It ends by printing the five `gh variable set` commands for (c), with your values
-filled in.
+filled in. Done on 2026-12-07: the first pipeline run then deployed with the role on
+the one service.
 
 **b. Create the two environments.** In the browser: *Settings > Environments > New
 environment*.
@@ -459,6 +461,8 @@ gh variable set GCP_DEPLOY_SERVICE_ACCOUNT --body "pf-helper-deploy@<PROJECT_ID>
 
 gh variable list
 ```
+
+Done on 2026-12-07: all five are set.
 
 **d. Protect `main`.** Until 2026-12-07 `main` had no branch protection and no
 rulesets (`gh api repos/{owner}/{repo}/branches/main/protection` answered "Branch not
@@ -538,17 +542,17 @@ job that names it runs anyway, and GitHub creates the environment on the spot wi
 no reviewer and no branch rule. Without the switch, merging the workflow would have
 created an unprotected `production`, and the first Monday an unprotected
 `production-refresh`. Seen on 2026-12-07: with the variable unset, two pushes to
-`main` started the workflow, both runs skipped the `deploy` job, and
+`main` started the workflow, both runs concluded "skipped", and
 `gh api "repos/{owner}/{repo}/environments"` afterwards, before (b), listed no
-environment. So a `deploy` job skipped on a push creates none. **UNVERIFIED** for the
-`refresh` job skipped on its schedule: no Monday has passed with the workflow in the
-repository. If that command ever lists an environment you did not make, give it its
-rules as in (b) before going on.
+environment. So a `deploy` job skipped on a push creates none. The same was never
+seen for the `refresh` job skipped on its schedule, and for this repository it no
+longer matters: both environments now exist with their rules, and the switch was set
+to `true` on 2026-12-07. On a new repository, if that command ever lists an
+environment you did not make, give it its rules as in (b) before going on.
 
 ### 9.3 Deploying
 
-**The first run.** Start it by hand and watch it, because this is where the
-UNVERIFIED items get settled:
+**The first run.** Start it by hand and watch it:
 
 ```bash
 gh workflow run deploy.yml --ref main
@@ -562,6 +566,32 @@ deployments*, tick `production`, *Approve and deploy*. Then check, in order: the
 the index gate's table; the script prints `401` for both smoke-test requests; and
 Claude Code still reaches the server with the token it already has. If a step is
 refused for a permission, see 9.4.
+
+This was done on 2026-12-07, and it worked. What that run showed, from its log and
+the repository's records:
+
+- The run waited for review and the owner approved it, so *Prevent self-review*
+  unticked does let you approve a run you started. The `refresh` job in the same run
+  was skipped.
+- Google accepted GitHub's token: this repository's ID, `main`, environment
+  `production`, with the provider condition as `bootstrap.sh` writes it.
+- Under those federated credentials `gcloud auth configure-docker`, `docker pull` of
+  the served image by digest and `docker push` worked, and so did
+  `gcloud run services describe` and `gcloud run deploy` with the deploy identity's
+  role on the one service.
+- The index gate read the stats from the served image and from the new one and
+  printed `PASSED`; the new index had 32,242 entries.
+- The image was tagged `<commit SHA>-<run ID>-<attempt>` and its digest was read on
+  the runner. The deploy made a new revision serving 100%, and the Host allow-list
+  was applied again.
+- Both smoke-test requests without a token, the POST and the GET, got `401`. That
+  also shows the deploy kept the token without `--update-secrets` (the server will
+  not start without one) and kept public access without either flag (the request
+  reached the container). `live` was moved after the smoke test.
+- The job took about two minutes, of which the fresh ingest was about 45 seconds.
+
+Only a run started by hand has been through this. **UNVERIFIED**: a run started by a
+push with the switch on, and rejecting an approval.
 
 **After a merge.** A push to `main` that touches the paths in 9.1 starts the same
 job. Nothing is deployed until you approve it. If you do not want that deploy,
@@ -582,14 +612,20 @@ replaces an older queued one, so a queue never builds up. The same rule means a
 refresh that is queued behind a waiting run is dropped if another push arrives; it
 runs again the following Monday.
 
-**With the gate relaxed, once.** For a drop you expect:
+**With the gate relaxed, once.** For a drop you expect (**UNVERIFIED**: `warn` has
+not been used against the real services, and the gate has not yet failed on real
+data):
 
 ```bash
 gh workflow run deploy.yml --ref main -f index_gate=warn
 ```
 
 **The weekly refresh** needs nothing from you. It rebuilds the code on `main` with a
-fresh rules index, and deploys it if the gate passes.
+fresh rules index, and deploys it if the gate passes. **UNVERIFIED**: no scheduled
+run has happened yet. The first is the Monday after 2026-12-07, at 09:17 UTC. Check
+that one: that it ran as a `schedule` event, that Google accepted
+`production-refresh` for it, and that it deployed. That Google refuses
+`production-refresh` to anything but a scheduled run is also untried.
 
 ```bash
 gh run list --workflow deploy.yml --event schedule --limit 5
@@ -612,7 +648,7 @@ tag), so treat any failure after that line as a reason to check the service.
 |---|---|---|
 | *Check the repository variables* | A variable from 9.2 (c) is missing | `gh variable list`, set it, re-run |
 | The first `gcloud` or `docker` call, with "rejected by the attribute condition" or a federation error | Google refused GitHub's token: wrong environment name, a branch other than `main`, a manual run in `production-refresh`, or the provider's condition has changed | Check 9.2 (b); re-run `bootstrap.sh --stage deploy`, which restores the condition |
-| A `gcloud` call, with `PERMISSION_DENIED` | The deploy identity lacks a role. Most likely 9.2 (a) was not run after the first deploy. Otherwise this is the open question under [Not yet verified](#not-yet-verified): a step may need something wider than a role on one resource | Run 9.2 (a). If it persists, do not hand the identity a project-wide role to get past it; deploy by hand (step 4) and work out the narrowest grant |
+| A `gcloud` call, with `PERMISSION_DENIED` | The deploy identity lacks a role. Most likely 9.2 (a) was not run after the first deploy. The first pipeline run needed nothing wider than its roles on single resources, so a grant has probably been removed or changed | Run 9.2 (a). If it persists, do not hand the identity a project-wide role to get past it; deploy by hand (step 4) and work out the narrowest grant |
 | `could not read Cloud Run service` | The service does not exist, or as above | Step 4, then 9.2 (a) |
 | The image build | github.com or elasticsearch.aonprd.com was unreachable, or the ingest failed | Re-run later: `gh run rerun <RUN_ID>` |
 | **Index sanity gate failed** | The new index lost more than 5% of its entries or a whole category, or the stats could not be read. Nothing was pushed | Below |
@@ -1010,40 +1046,59 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
 - **A re-deploy over the existing service, done by hand on 2026-12-07:**
   `deploy-mcp.sh` was run again over the running service and succeeded. That was the
   script as it stood before the index sanity gate and `--ci` were added for the
-  deploy workflow; those two have still never run against the real services (see
-  the deploy-workflow item below).
-- **Still untested:** token rotation, and anything the deploy identity does.
-- **The deploy workflow has never run** (step 9). Tested only against fake tools:
-  the whole of `--ci`, and the index gate's use of a registry. Checked for real, on
-  2026-12-07: reading `/app/data/index-stats.json` out of the image built by the first
-  deploy with the script's exact `docker run` line, from Git Bash on Windows; the
-  workflow file passing `actionlint`; both scripts passing `shellcheck`. Each of these
-  is an assumption until the first run:
-  - Google accepts GitHub's token at all (issuer form, claim mapping, the condition).
+  deploy workflow. The owner reports a later manual re-deploy with the current
+  script, gate included; its output was not recorded here. What is recorded is that
+  the pipeline's gate afterwards found a served image carrying index stats.
+- **Still untested:** token rotation.
+- **The deploy workflow's setup (9.2), done for real on 2026-12-07:** the second
+  bootstrap pass (a); the two environments and their branch policies (b), with `gh`,
+  read back with the three check commands; the five variables (c); branch protection
+  on `main` (d), with `gh`; the fork pull request setting (e), with `gh`; and the
+  switch (g). Before the switch was on, the two pushes that started the workflow
+  concluded "skipped", and no environment was created. **Not done:** the cleanup
+  policy (f).
+- **The deploy workflow has run once** (step 9): started by hand on `main` on
+  2026-12-07, job `deploy` in environment `production`, approved by the owner. Checked
+  before that: reading `/app/data/index-stats.json` out of the image built by the
+  first deploy with the script's exact `docker run` line, from Git Bash on Windows;
+  the workflow file passing `actionlint`; both scripts passing `shellcheck`. Proven by
+  the run, on the real services:
+  - Google accepts GitHub's token: the issuer form without a trailing slash, the
+    claim mapping, and the condition as `bootstrap.sh` writes it (repository ID,
+    `main`, environment `production`).
+  - The run waits for approval, and the owner can approve a run the owner started.
   - `gcloud auth configure-docker`, `docker pull` and `docker push` work under the
     federated credentials the `auth` action writes.
   - `roles/artifactregistry.writer` lets the deploy identity pull the image being
-    served (Google documents that it includes read access).
-  - `gcloud run services describe` and `gcloud run deploy` work with
-    `roles/run.developer` on the one service and nothing on the project.
+    served: the gate pulled it by digest.
+  - `gcloud run services describe` and `gcloud run deploy` work with the deploy
+    identity's role on the one service and nothing on the project.
   - `spec.template.spec.containers[0].image` is where `describe` reports the image.
-    If it is not, the gate stops every deploy with "reported no image".
-  - A deploy that passes no `--update-secrets` keeps the pinned token version, and one
-    that passes no public-access flag leaves public access on. Both are how Cloud Run
-    documents updating a service; if either were wrong, clients would get `401` or
-    `403` after the first pipeline deploy, and a manual deploy (step 4) puts it right.
-  - The build, with its ingest, finishes inside the job's 45-minute limit on a
-    GitHub runner.
-  - `docker image inspect` reports a registry digest after a push on the runner's
-    Docker as it did on Docker Desktop.
+  - The index gate reads the stats from both images through a registry and passes:
+    `PASSED`, with 32,242 entries in the new index.
+  - A deploy that passes no `--update-secrets` keeps the token, and one that passes
+    no public-access flag leaves public access on: both smoke-test requests without a
+    token got `401` from the server itself, which will not start without a token.
+  - The image tag `<commit SHA>-<run ID>-<attempt>`; a registry digest read on the
+    runner's Docker after the push; a new revision serving 100%; the Host allow-list
+    applied again; `live` moved after the smoke test.
+  - The build, with its ingest, is far inside the job's 45-minute limit: the whole
+    job took about two minutes, the ingest about 45 seconds of it.
+- **Still unverified for the deploy workflow:**
+  - **The weekly refresh, end to end**: the `schedule` event, environment
+    `production-refresh` accepted by Google for it, and the unattended deploy. None
+    has fired yet; the first is the next Monday at 09:17 UTC and should be checked.
+  - That Google refuses `production-refresh` to a run the schedule did not start.
+  - A deploy started by a push with the switch on. Only a manual run has deployed.
+  - Rejecting an approval.
+  - The gate failing on real data, and `--index-gate warn`.
   - Whether a run waiting for approval holds back the weekly refresh (9.3).
-  - The cleanup policy (9.2 (f)), the `gh variable set` commands (9.2 (c)), and the
-    rollback commands in 9.5.
-- **Done for real on 2026-12-07, with `gh`:** the two environments and their branch
-  policies (9.2 (b)), read back with the three check commands; branch protection on
-  `main` (9.2 (d)); and the fork pull request setting (9.2 (e)). Also seen: with the
-  switch off, the two pushes that started the workflow skipped the `deploy` job and
-  no environment was created. Not done: 9.2 (a), (c), (f), (g) and the first run.
+  - The rollback commands in 9.5.
+  - The cleanup policy (9.2 (f)), and how many "versions" one push creates.
+  - `gh run rerun` on a scheduled run (next item).
+  - The bot deployed by the pipeline identity. The workflow has no bot job.
+  - Whether a `refresh` job skipped on its schedule creates an environment. This no
+    longer matters here: both environments exist with their rules.
 - **A person can re-run a scheduled run.** `gh run rerun` on a weekly refresh runs
   again as a `schedule` event, so it reaches `production-refresh` without approval.
   It builds the commit that run was started for, which had already been through the
@@ -1051,17 +1106,20 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
 - **The Cloud Run `metadata.name` listing field when the service exists.** The first
   deploy only exercised the "no service yet" answer. If the field were wrong, a
   re-deploy would cost one extra revision and `bootstrap.sh --stage deploy` would
-  keep skipping the service-level grant.
+  keep skipping the service-level grant. Indirect evidence that it is right: that
+  stage makes the grant only when the listing shows the service, and the pipeline
+  then deployed with the grant. The listing's own output was not looked at.
 - **Missing `environment` claim** (`bootstrap.sh`). A job with no environment carries
   no such claim. The condition cannot accept such a token, but whether Google reports
   that as "condition false" or as an evaluation error was not confirmed.
-- **Issuer URL form.** Google's federation guide writes the GitHub issuer with a
-  trailing slash; GitHub's own token and the `google-github-actions/auth` README use
-  none. The script uses none.
-- **What `pf-helper-deploy` can actually do with service-level rights.** Its roles are
-  the ones Google documents for deploying, granted on single resources. Whether
-  `gcloud run deploy` also needs something project-wide is settled by the first
-  workflow run (step 9.3).
+- **Issuer URL form: settled.** Google's federation guide writes the GitHub issuer
+  with a trailing slash; GitHub's own token and the `google-github-actions/auth`
+  README use none. The script uses none, and the token exchange in the first pipeline
+  run was accepted.
+- **What `pf-helper-deploy` can do with service-level rights: settled for the MCP
+  deploy.** Its roles are the ones Google documents for deploying, granted on single
+  resources. The first workflow run deployed with them and nothing project-wide.
+  Restarting the bot's VM with its custom role is still untried (below).
 
 ### The bot (Phase 5): run for real on 2026-12-07
 
