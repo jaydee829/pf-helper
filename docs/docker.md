@@ -133,6 +133,13 @@ Every other bot setting in the [README](../README.md#configure) and in
 per question, and `--init` gives the container a small PID 1 that cleans up
 after them.
 
+`docker stop` sends the bot `SIGINT` (the image sets `STOPSIGNAL`), which shuts
+it down cleanly within a second or so.
+
+With a wrong token the bot exits with status 1 straight after Discord rejects
+the login, and a restart policy will start it again each time. Check
+`docker logs` after the first start.
+
 ### One bot process per token
 
 **Run only one bot per Discord token.** If a container and a PC both run the
@@ -170,8 +177,10 @@ you have to do depends on the kind of mount:
   Or build the image for a user that already owns the directory:
   `--build-arg APP_UID="$(id -u)" --build-arg APP_GID="$(id -g)"`.
 
-If `/state` is not writable, the bot stops at start with a permission error
-that names the file.
+If `/state` is not writable, the bot stops at start with
+`sqlite3.OperationalError: unable to open database file`. The same happens if
+you override the user with `docker run --user` and mount nothing writable at
+`/state`.
 
 Because the cache is keyed to the index, a new image (and so a new index)
 starts with a clean slate for cached answers. That is intended: the rules may
@@ -197,6 +206,14 @@ have changed.
 The index is read-only inside the image. **To refresh the rules, rebuild the
 image and replace the container.** There is no in-place refresh, and
 `pf-helper ingest` inside a running container cannot write to `/app/data`.
+
+Each image records what its index holds in `/app/data/index-stats.json`: the
+total number of entries and the number per category. Compare two images with
+it before replacing one with the other:
+
+```bash
+docker run --rm pf-helper-bot cat /app/data/index-stats.json
+```
 
 Docker caches the step that builds the index. As long as the Dockerfile, the
 dependencies and the source are unchanged, a plain `docker build` reuses that
@@ -270,8 +287,8 @@ One departure: the guide installs the project with a second `uv sync
 --no-editable` and copies the whole environment. Here the project is built as
 a wheel and installed on top of the dependency layer in the final image. The
 result is the same environment, but a source edit then changes a layer of
-about a megabyte instead of the whole environment, which for the `bot` image
-is several hundred megabytes to push and pull again.
+about 2 MB instead of the whole environment, which for the default `bot`
+image is about 520 MB to push and pull again.
 
 Stages: `deps-core` and `deps-bot` (dependencies), `wheel` (the project),
 `index` (the rules index; has `git`), then the two targets, `mcp` and `bot`.
