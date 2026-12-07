@@ -40,9 +40,17 @@ jobs:
           # The server and bot are mostly run on Windows.
           - name: pytest (Windows)
             os: windows-latest
+          # The jobs above run the Python in .python-version, the newest one.
+          # This one pins the requires-python floor so that claim stays tested.
+          - name: pytest (Python 3.12)
+            os: ubuntu-latest
+            python: "3.12"
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          # Empty for jobs that set no python, which leaves .python-version in charge.
+          python-version: ${{ matrix.python }}
       - name: Install dependencies
         run: uv sync --locked
       - name: pytest
