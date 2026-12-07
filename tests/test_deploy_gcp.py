@@ -951,6 +951,9 @@ def test_first_deploy_is_pinned_locked_down_and_host_checked(sandbox: Sandbox):
     image = f"{REGION}-docker.pkg.dev/{PROJECT}/pf-helper/mcp"
     (build,) = [args for args in result.tool("docker") if args[0] == "build"]
     assert build[build.index("--target") + 1] == "mcp"
+    # One push must be one version in the registry: with attestations on, Docker
+    # pushes an index plus two manifests, and the cleanup policy counts all three.
+    assert "--provenance=false" in build and "--sbom=false" in build
     assert build[build.index("-t") + 1] == f"{image}:0123abc"
     # A new value each time, or Docker ships the cached index from the last build.
     cache_bust = build[build.index("--build-arg") + 1]
@@ -1412,6 +1415,7 @@ def test_deploy_bot_builds_both_layers_pushes_and_restarts_the_vm(sandbox: Sandb
 
     generic, layered = [args for args in result.tool("docker") if args[0] == "build"]
     assert generic[generic.index("--target") + 1] == "bot"
+    assert "--provenance=false" in layered and "--sbom=false" in layered
     assert generic[generic.index("--platform") + 1] == "linux/amd64"
     assert generic[generic.index("-t") + 1] == "pf-helper-bot:0123abc"
     assert generic[-1] == sandbox.source.as_posix()

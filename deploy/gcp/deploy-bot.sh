@@ -189,7 +189,9 @@ build_and_push() {
     --build-arg "INDEX_CACHE_BUST=${cache_bust}" -t "${LOCAL_IMAGE}:${tag}" "$SOURCE_DIR"
 
   say "Adding the Google Cloud entrypoint"
+  # --provenance/--sbom off, on the image that is pushed: see deploy-mcp.sh.
   run docker build --platform linux/amd64 \
+    --provenance=false --sbom=false \
     --build-arg "BOT_IMAGE=${LOCAL_IMAGE}:${tag}" \
     -f "$SCRIPT_DIR/Dockerfile" -t "${image}:${tag}" "$SCRIPT_DIR"
 
