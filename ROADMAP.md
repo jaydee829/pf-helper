@@ -57,7 +57,7 @@ Since the review:
 | #39 | `pf-helper setup`: catch ingest failures with one-line remediation; reject empty Discord tokens |
 | #38 | Bot install: document `uv tool install ".[bot]"`; friendly ImportError on `pf-helper bot` |
 | #40 | `pf-helper register`: resolve Windows `.cmd` shims, handle errors, register at `--scope user` |
-| #41 | Packaging: lower `requires-python` to 3.12, declare pydantic, add version bounds |
+| #41 | ✅ Done (PR #55). Packaging: lower `requires-python` to 3.12, declare pydantic, add version bounds |
 | #12 | Replace stale `pf-helper-ingest` strings in tool docstring, server log, bot message |
 | #43 | ORC / Paizo / AON / FoundryVTT attribution (legal prerequisite for any public bot) |
 
@@ -99,12 +99,12 @@ PR #8 has landed, so the answer-service items are unblocked.
 | Issue | Summary |
 |---|---|
 | #9  | `get_entry` by id; disambiguate duplicate names instead of arbitrary row |
-| #10 | Validate index DB on open; fix `configure()` leak/lock |
+| #10 | ✅ Done (PR #54). Validate index DB on open; fix `configure()` leak/lock |
 | #27 | Cap total embed size at Discord's 6,000-char limit |
 | #28 | ✅ Done (PR #8). Never cache/serve empty LLM answers |
-| #29 | Bot: shared retriever/cache/engines, close connections, `asyncio.to_thread` for SQLite |
-| #30 | Rate-limit `/ask`; restrict `fresh:True` (protects operator quota, principle 5) |
-| #31 | Bot error handling: tree-level handler, guild-id validation, operator-vs-user error wording |
+| #29 | ✅ Done (PR #57). Bot: shared retriever/cache/engines, close connections, `asyncio.to_thread` for SQLite |
+| #30 | ✅ Done (PR #57). Rate-limit `/ask`; restrict `fresh:True` (protects operator quota, principle 5) |
+| #31 | ✅ Done (PR #57). Bot error handling: tree-level handler, guild-id validation, operator-vs-user error wording |
 | #34 | Fix guild/global command-sync duplicates |
 | #35 | Answer-cache sweep, engine provenance, query-log rotation |
 | #36 | Prompt-injection delimiters + "no sources" warning on ungrounded answers |
@@ -159,7 +159,7 @@ issues.
 |---|---|---|
 | H0 | `/ask` cannot read host files (PR #49) | ✅ Done |
 | H1 | Pluggable `/ask` provider (PR #8) | ✅ Done |
-| H2 | Core hosting features: `serve --transport http` with a bearer token, separate state directory, `/ask` concurrency cap sized from host memory, Discord token dropped from the environment | Not started |
+| H2 | Core hosting features: `serve --transport http` with a bearer token, separate state directory, `/ask` concurrency cap sized from host memory, Discord token dropped from the environment | Concurrency cap done (PR #57); the rest not started |
 | H3 | Generic `Dockerfile` with `mcp` and `bot` targets, index baked in at build time | Not started |
 | H4 | MCP server on Cloud Run | Not started |
 | H5 | `deploy/gcp/`: bootstrap script, secret-fetching entrypoint, bot on an e2-micro VM | Not started |
@@ -172,12 +172,12 @@ Issues from the phases above that this track depends on:
 
 | Issue | Needed before | Why |
 |---|---|---|
-| #41 | H3 | pydantic is used but undeclared; a clean container install must not rely on it arriving transitively |
-| #10 | H4 | HTTP transport can dispatch tools concurrently; the `configure()` lock and connection leak matter once it does |
+| #41 | H3 | ✅ Done. pydantic is used but undeclared; a clean container install must not rely on it arriving transitively |
+| #10 | H4 | ✅ Done. HTTP transport can dispatch tools concurrently; the `configure()` lock and connection leak matter once it does |
 | #43 | H4 | Attribution is a prerequisite for serving rules text from a public endpoint |
-| #29 | H5 | An always-on bot must not block the event loop or leak connections |
-| #30 | H5 | The concurrency cap protects memory; per-user rate limiting is still needed to protect the operator's quota |
-| #31 | H5 | Errors on an unattended host must not crash the bot or leak operator guidance |
+| #29 | H5 | ✅ Done. An always-on bot must not block the event loop or leak connections |
+| #30 | H5 | ✅ Done. The concurrency cap protects memory; per-user rate limiting is still needed to protect the operator's quota |
+| #31 | H5 | ✅ Done. Errors on an unattended host must not crash the bot or leak operator guidance |
 
 The index is built in CI and baked into the image, so nothing in Phase 1
 blocks this track; a content fix reaches the hosted bot on the next image build.
@@ -210,11 +210,11 @@ Previously designed-for or deferred; promote to a milestone when reached:
 
 - Phases 0 and 1 are both "fix the foundation" and can interleave; everything
   in Phase 1 funnels into **one** index rebuild at the end.
-- PR #8 (pluggable `/ask` provider) has merged, so Phase 2's answer-service
-  work (#29, #35, #36) can start.
-- The hosting track pulls #41, #10 and #43 ahead of their phases for the MCP
-  server, and #29, #30 and #31 for the bot. The rest of Phases 0 and 2 can
-  follow the move.
+- PR #8 (pluggable `/ask` provider) has merged, so Phase 2's remaining
+  answer-service work (#35, #36) can start.
+- The hosting track pulled #41, #10 and #43 ahead of their phases for the MCP
+  server, and #29, #30 and #31 for the bot. All but #43 are done; the rest of
+  Phases 0 and 2 can follow the move.
 - #14 (structured filters) blocks #45 (build planning) and informs #44's
   creature filtering; do Phase 3 before Phase 4.
 - #43 (attribution) is cheap and legally load-bearing — it ships in Phase 0

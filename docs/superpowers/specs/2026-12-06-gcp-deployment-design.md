@@ -218,20 +218,23 @@ Service account `pf-helper-bot`, with only:
 
 One agent `/ask` peaked at 350 MiB, and each further concurrent ask adds a CLI
 process of about 250 MiB, on a machine that also runs the OS and Docker. The
-bot therefore wraps `ask()` in an `asyncio.Semaphore`. A queued user sees
-Discord's "thinking" state; the follow-up window is 15 minutes.
+bot therefore caps how many questions are with the model at once, using an
+`asyncio.Semaphore` held only around the engine calls. A question answered
+from the cache never waits for a slot. A queued user sees Discord's "thinking"
+state; the follow-up window is 15 minutes. Built in PR #57.
 
 The cap comes from `PF_HELPER_ASK_CONCURRENCY`, which takes a number or `auto`
 (the default). A number is used as given. `auto` sizes the cap once, when the
 bot starts:
 
 1. Read the memory available to the process: the container's limit
-   (`memory.max` in cgroup v2) when one is set, otherwise `MemAvailable` from
-   `/proc/meminfo`.
+   (`memory.max` in cgroup v2) and `MemAvailable` from `/proc/meminfo`. When
+   both can be read the smaller is used, because a limit says what the process
+   may use, not what the host has free.
 2. Subtract a reserve for the bot process itself, then divide by the cost of
    one ask. Starting figures are a 150 MiB reserve and 300 MiB per ask with
-   the Claude provider; an API-key provider starts no CLI process and costs
-   far less per ask.
+   the Claude provider; an API-key provider starts no CLI process and is
+   estimated at 25 MiB per ask.
 3. Clamp the result to between 1 and 8. The upper bound exists because the
    provider's rate limit, not memory, is the constraint on a large host.
 
