@@ -7,9 +7,10 @@
 # that proved, what is still untested, and which documentation pages each command
 # was checked against.
 #
-# UNVERIFIED: the `bot` stage (rollout Phase 5) has never been run against a real
-# project. Its commands were written from Google's documentation; README.md lists what
-# that leaves unproven. Run it with --dry-run first.
+# The `bot` stage (rollout Phase 5) was run against a real project on 2026-12-07, both
+# passes, and the bot came up on the VM it created. Comments marked UNVERIFIED in that
+# stage are what the run did not exercise; README.md lists them. Run it with --dry-run
+# first.
 #
 # The script never generates, reads, prints or logs a secret value. It creates the
 # empty secrets and ends by printing the commands the owner runs to fill them.
@@ -54,10 +55,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # by someone else after a rename or deletion, an ID cannot.
 readonly GITHUB_REPOSITORY_ID="1254069261"
 readonly GITHUB_REF="refs/heads/main"
-# UNVERIFIED until a GitHub token is exchanged (Phase 6): the form without a
-# trailing slash. The provider was created with it. It matches the `iss` claim in
-# GitHub's token and the google-github-actions/auth README; Google's federation
-# guide writes it with a trailing slash.
+# The form without a trailing slash. It matches the `iss` claim in GitHub's token and
+# the google-github-actions/auth README; Google's federation guide writes it with a
+# trailing slash. Google accepted a token exchange with this form on the first
+# pipeline run (2026-12-07).
 readonly GITHUB_ISSUER="https://token.actions.githubusercontent.com"
 
 # Every claim the condition reads is also mapped: Google's guide says a condition
@@ -117,10 +118,10 @@ Stages (each is safe to re-run):
            access to that one secret for that one identity
   deploy   identity pf-helper-deploy with roles on single resources only, the
            Workload Identity Federation pool and GitHub provider
-  bot      UNVERIFIED, never run for real. Runtime identity pf-helper-bot, the empty
-           secrets discord-bot-token and claude-oauth-token, a network with no
-           inbound rules, and the e2-micro VM pf-helper-bot. The VM is created only
-           once both secrets hold a value, so this stage is run twice
+  bot      runtime identity pf-helper-bot, the empty secrets discord-bot-token and
+           claude-oauth-token, a network with no inbound rules, and the e2-micro
+           VM pf-helper-bot. The VM is created only once both secrets hold a
+           value, so this stage is run twice
   all      base, then mcp, then deploy, then bot
 
 Options:
@@ -708,7 +709,7 @@ stage_deploy() {
 }
 
 # ---------------------------------------------------------------------------
-# bot (UNVERIFIED: never run against a real project)
+# bot (run for real on 2026-12-07; comments marked UNVERIFIED were not exercised)
 # ---------------------------------------------------------------------------
 
 # True when the secret has at least one enabled version. Only version names are
@@ -752,7 +753,8 @@ ensure_bot_network() {
 # added by hand (for example to reach the VM through IAP). It is reported, not removed:
 # deleting somebody's rule is not this script's call.
 # UNVERIFIED: the `network` and `direction` field names of the listing. If they are
-# wrong no rule is reported; nothing is created or removed either way.
+# wrong no rule is reported; nothing is created or removed either way. The real run
+# had no rule to report, which a wrong field name would also have produced.
 report_inbound_rules() {
   local out name network direction
   out="$(gcloud compute firewall-rules list --project="$PROJECT_ID" \
@@ -873,6 +875,8 @@ ensure_bot_vm() {
 # UNVERIFIED: that these three permissions are enough for `gcloud compute instances
 # stop` and `start` as run by the deploy workflow (Phase 6). gcloud also polls the
 # operation it started, which may need a permission that cannot be granted on one VM.
+# The role was created and granted on the real run, but every restart so far was done
+# by the owner's own account.
 ensure_restart_role_and_grant() {
   if ! ((DRY_RUN)) && listed "$BOT_RESTART_ROLE" gcloud iam roles list \
     --project="$PROJECT_ID" --format="value(name)"; then
@@ -958,7 +962,8 @@ print_bot_next_steps() {
   local secret
   cat <<EOF
 
-Bot (UNVERIFIED: this stage has not been run for real; see deploy/gcp/README.md).
+Bot (this stage was run for real on 2026-12-07; deploy/gcp/README.md says what is
+still unverified).
 
 1. Enter the bot's secrets (skip any that already has a version). Run each line in
    bash, paste the value and press Enter. Nothing is shown, and the value is not in

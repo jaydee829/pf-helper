@@ -17,8 +17,10 @@ signal. Nothing is written to disk, and a value never appears in instance metada
 
 Standard library only, on purpose: the image must not gain a dependency for one host.
 
-UNVERIFIED against a real VM (rollout Phase 5 has not been run). The two endpoints and
-the response shapes are as Google documents them; see README.md in this directory.
+Run on a real VM on 2026-12-07 (rollout Phase 5): from inside the container, on
+Docker's bridge network, the metadata server answered, both secrets were read and the
+bot started as the command. UNVERIFIED against the real services: the error answers,
+which only the tests' stand-ins have produced. See README.md in this directory.
 """
 
 from __future__ import annotations

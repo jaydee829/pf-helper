@@ -4,9 +4,11 @@
 # Artifact Registry as `bot:<tag>` and `bot:live`, and restart the VM so that it pulls
 # `bot:live`. Used until the GitHub workflow has a bot job; safe to run again.
 #
-# UNVERIFIED: this script has never been run against a real project (rollout Phase 5
-# has not been run). Its commands were written from Google's and Docker's
-# documentation; README.md here lists what that leaves unproven. Use --dry-run first.
+# Run against a real project on 2026-12-07 (rollout Phase 5), twice: both builds, the
+# push of both tags, and the stop and start of the VM, which then pulled the new
+# `bot:live`. The owner's own login did those restarts. UNVERIFIED: the same restart
+# done by the deploy identity, and --no-restart and --image-tag against the real
+# services. README.md here lists what else is unproven. Use --dry-run first.
 #
 # No secret is read, printed or put on a command line, and none goes into the image:
 # the container fetches its own at start. This script only asks whether each secret
