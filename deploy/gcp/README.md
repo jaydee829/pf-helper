@@ -909,8 +909,21 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   token was pasted. Its first attempts got `401` because the token had been
   copied off a terminal that had overwritten part of it; step 3 now says to use
   the clipboard.
-- **Still untested:** a re-deploy over the existing service, token rotation, and
-  anything the deploy identity does.
+- **Explained, fixed and checked on 2026-12-07:** the "Truncated response body"
+  lines a minute apart were clients on the 2026-07-28 protocol POSTing
+  `subscriptions/listen`, which the SDK held open as an event stream until the
+  60-second timeout, after which the client asked again. That kept the instance
+  billed for as long as any client stayed connected. The server now turns
+  subscriptions off, so the request is refused at once. A revision built with the
+  fix then served the Claude desktop app for several minutes: no request took
+  longer than 6 seconds (the longest was a cold start), and no "Truncated response
+  body" line appeared.
+- **A re-deploy over the existing service, done by hand on 2026-12-07:**
+  `deploy-mcp.sh` was run again over the running service and succeeded. That was the
+  script as it stood before the index sanity gate and `--ci` were added for the
+  deploy workflow; those two have still never run against the real services (see
+  the deploy-workflow item below).
+- **Still untested:** token rotation, and anything the deploy identity does.
 - **The deploy workflow has never run** (step 9). Tested only against fake tools:
   the whole of `--ci`, and the index gate's use of a registry. Checked for real, on
   2026-12-07: reading `/app/data/index-stats.json` out of the image built by the first
@@ -941,13 +954,6 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   again as a `schedule` event, so it reaches `production-refresh` without approval.
   It builds the commit that run was started for, which had already been through the
   same path; it is not a way to deploy new code unattended.
-- **Explained, fix not yet deployed:** the "Truncated response body" lines a minute
-  apart were clients on the 2026-07-28 protocol POSTing `subscriptions/listen`,
-  which the SDK held open as an event stream until the 60-second timeout, after
-  which the client asked again. That kept the instance billed for as long as any
-  client stayed connected. The server now turns subscriptions off, so the request
-  is refused at once. The lines should stop after the next deploy; if they do not,
-  a request slower than 20 seconds in the request log is the place to look.
 - **The Cloud Run `metadata.name` listing field when the service exists.** The first
   deploy only exercised the "no service yet" answer. If the field were wrong, a
   re-deploy would cost one extra revision and `bootstrap.sh --stage deploy` would
