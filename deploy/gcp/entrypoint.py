@@ -57,7 +57,7 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
     access token to whatever that address is. Neither endpoint redirects in normal use.
     """
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
@@ -107,7 +107,7 @@ def _get(url: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
         `(status, body)`. A status of 0 means no HTTP answer arrived, and the body is
         then a short reason that holds nothing from the request.
     """
-    request = urllib.request.Request(url, headers=dict(headers), method="GET")  # noqa: S310
+    request = urllib.request.Request(url, headers=dict(headers), method="GET")
     try:
         with _OPENER.open(request, timeout=_TIMEOUT_SECONDS) as response:
             return response.status, response.read()
@@ -296,7 +296,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
 
     failure = ""
     try:
-        os.execvpe(command[0], command, environment)  # noqa: S606
+        os.execvpe(command[0], command, environment)
     except OSError as error:
         failure = error.strerror or type(error).__name__
     if failure:

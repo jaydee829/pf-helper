@@ -7,8 +7,12 @@
 # that proved, what is still untested, and which documentation pages each command
 # was checked against.
 #
+# UNVERIFIED: the `bot` stage (rollout Phase 5) has never been run against a real
+# project. Its commands were written from Google's documentation; README.md lists what
+# that leaves unproven. Run it with --dry-run first.
+#
 # The script never generates, reads, prints or logs a secret value. It creates the
-# empty secret and ends by printing the command the owner runs to fill it.
+# empty secrets and ends by printing the commands the owner runs to fill them.
 
 set -euo pipefail
 
@@ -21,6 +25,30 @@ readonly DEPLOY_SA="pf-helper-deploy"
 readonly MCP_SECRET="mcp-access-token"
 readonly WIF_POOL="pf-helper-github"
 readonly WIF_PROVIDER="github-actions"
+
+# The bot (rollout Phase 5). cloud-init.yaml and deploy-bot.sh use the same names.
+readonly BOT_SA="pf-helper-bot"
+readonly BOT_VM="pf-helper-bot"
+readonly BOT_IMAGE_NAME="bot"
+readonly BOT_SECRETS=(discord-bot-token claude-oauth-token)
+# The bot gets a network of its own, so the inbound rules that Google pre-populates on
+# a project's `default` network (SSH, RDP, ICMP) never apply to it. A new network has
+# no rules, which leaves only the implied ones: all inbound denied, all outbound allowed.
+readonly BOT_NETWORK="pf-helper-bot"
+readonly BOT_SUBNET="pf-helper-bot"
+readonly BOT_SUBNET_RANGE="10.80.0.0/24"
+readonly BOT_RESTART_ROLE="pfHelperBotRestart"
+# The free tier covers one e2-micro in one of these regions and 30 GB of standard disk.
+readonly FREE_TIER_REGIONS=(us-west1 us-central1 us-east1)
+readonly FREE_TIER_MACHINE_TYPE="e2-micro"
+readonly BOT_DISK_SIZE="30GB"
+readonly BOT_DISK_TYPE="pd-standard"
+readonly BOT_APIS=(
+  compute.googleapis.com
+  logging.googleapis.com
+)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The GitHub repository allowed to deploy, by numeric ID: a name can be re-registered
 # by someone else after a rename or deletion, an ID cannot.
@@ -57,6 +85,9 @@ readonly APIS=(
 
 PROJECT_ID="${PF_HELPER_GCP_PROJECT:-}"
 REGION="${PF_HELPER_GCP_REGION:-us-central1}"
+ZONE="${PF_HELPER_GCP_ZONE:-}"
+MACHINE_TYPE="${PF_HELPER_GCP_BOT_MACHINE_TYPE:-$FREE_TIER_MACHINE_TYPE}"
+OUTSIDE_FREE_TIER=0
 BILLING_ACCOUNT="${PF_HELPER_GCP_BILLING_ACCOUNT:-}"
 BUDGET_AMOUNT="${PF_HELPER_GCP_BUDGET_AMOUNT:-10USD}"
 STAGE=""
@@ -77,7 +108,7 @@ TMP_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: bootstrap.sh --project PROJECT_ID --stage base|mcp|deploy|all [options]
+Usage: bootstrap.sh --project PROJECT_ID --stage base|mcp|deploy|bot|all [options]
 
 Stages (each is safe to re-run):
   base     enable APIs, Artifact Registry repository, billing budget, Secret
@@ -86,12 +117,19 @@ Stages (each is safe to re-run):
            access to that one secret for that one identity
   deploy   identity pf-helper-deploy with roles on single resources only, the
            Workload Identity Federation pool and GitHub provider
-  all      base, then mcp, then deploy
-  bot      not implemented; arrives with rollout Phase 5
+  bot      UNVERIFIED, never run for real. Runtime identity pf-helper-bot, the empty
+           secrets discord-bot-token and claude-oauth-token, a network with no
+           inbound rules, and the e2-micro VM pf-helper-bot. The VM is created only
+           once both secrets hold a value, so this stage is run twice
+  all      base, then mcp, then deploy, then bot
 
 Options:
   --project ID            Google Cloud project ID      (env PF_HELPER_GCP_PROJECT)
   --region REGION         default us-central1          (env PF_HELPER_GCP_REGION)
+  --zone ZONE             the bot VM's zone; default REGION-a (env PF_HELPER_GCP_ZONE)
+  --machine-type TYPE     the bot VM's size; default e2-micro
+                                               (env PF_HELPER_GCP_BOT_MACHINE_TYPE)
+  --outside-free-tier     allow a region or machine type the free tier does not cover
   --billing-account ID    default: the account linked to the project
                                                 (env PF_HELPER_GCP_BILLING_ACCOUNT)
   --budget-amount AMOUNT  default 10USD; must be in the billing account's currency
@@ -191,6 +229,11 @@ parse_args() {
       --project=*) PROJECT_ID="${1#*=}"; shift ;;
       --region) REGION="${2:-}"; shift 2 || die "--region needs a value" ;;
       --region=*) REGION="${1#*=}"; shift ;;
+      --zone) ZONE="${2:-}"; shift 2 || die "--zone needs a value" ;;
+      --zone=*) ZONE="${1#*=}"; shift ;;
+      --machine-type) MACHINE_TYPE="${2:-}"; shift 2 || die "--machine-type needs a value" ;;
+      --machine-type=*) MACHINE_TYPE="${1#*=}"; shift ;;
+      --outside-free-tier) OUTSIDE_FREE_TIER=1; shift ;;
       --billing-account) BILLING_ACCOUNT="${2:-}"; shift 2 || die "--billing-account needs a value" ;;
       --billing-account=*) BILLING_ACCOUNT="${1#*=}"; shift ;;
       --budget-amount) BUDGET_AMOUNT="${2:-}"; shift 2 || die "--budget-amount needs a value" ;;
@@ -207,15 +250,39 @@ parse_args() {
   done
 
   case "$STAGE" in
-    base | mcp | deploy | all) ;;
-    bot)
-      die "the bot stage is not implemented yet: it arrives with rollout Phase 5 (VM, cloud-init, bot identity and secrets, custom stop/start role, Shielded VM, OS Login, firewall posture)"
-      ;;
-    "") die "--stage is required: base, mcp, deploy or all" ;;
-    *) die "unknown stage '$STAGE': use base, mcp, deploy or all" ;;
+    base | mcp | deploy | bot | all) ;;
+    "") die "--stage is required: base, mcp, deploy, bot or all" ;;
+    *) die "unknown stage '$STAGE': use base, mcp, deploy, bot or all" ;;
   esac
   [[ -n "$PROJECT_ID" ]] || die "--project is required (or set PF_HELPER_GCP_PROJECT)"
   [[ -n "$REGION" ]] || die "--region must not be empty"
+  ZONE="${ZONE:-${REGION}-a}"
+  if [[ "$STAGE" == "bot" || "$STAGE" == "all" ]]; then
+    check_bot_shape
+  fi
+}
+
+# Run before anything is read or changed, so a shape that would be billed is refused
+# with nothing half-made.
+check_bot_shape() {
+  [[ "$ZONE" == "$REGION"-* ]] ||
+    die "zone '$ZONE' is not in region '$REGION': pass a zone such as ${REGION}-a, or the matching --region"
+  [[ -n "$MACHINE_TYPE" ]] || die "--machine-type must not be empty"
+  [[ -f "$SCRIPT_DIR/cloud-init.yaml" ]] ||
+    die "cloud-init.yaml is missing from $SCRIPT_DIR: the bot VM's boot configuration is read from it"
+  if ((OUTSIDE_FREE_TIER)); then
+    return 0
+  fi
+  local region covered=0
+  for region in "${FREE_TIER_REGIONS[@]}"; do
+    if [[ "$region" == "$REGION" ]]; then
+      covered=1
+    fi
+  done
+  ((covered)) ||
+    die "region '$REGION' is outside the free tier for the bot VM (covered: ${FREE_TIER_REGIONS[*]}): choose one of those, or pass --outside-free-tier to accept the charge"
+  [[ "$MACHINE_TYPE" == "$FREE_TIER_MACHINE_TYPE" ]] ||
+    die "machine type '$MACHINE_TYPE' is outside the free tier (covered: $FREE_TIER_MACHINE_TYPE): pass --outside-free-tier to accept the charge"
 }
 
 preflight() {
@@ -487,26 +554,31 @@ ensure_service_account() {
   fi
 }
 
-stage_mcp() {
-  say "Stage: mcp"
-  ensure_service_account "$MCP_SA" "PF_Helper MCP server (runtime)"
-
-  if ! ((DRY_RUN)) && listed "$MCP_SECRET" gcloud secrets list \
+# An empty secret that one identity, and nobody else, may read.
+ensure_secret_for() {
+  local secret="$1" account="$2"
+  if ! ((DRY_RUN)) && listed "$secret" gcloud secrets list \
     --project="$PROJECT_ID" --format="value(name)"; then
-    say "Secret '$MCP_SECRET' exists"
+    say "Secret '$secret' exists"
   else
     # Created empty on purpose. The owner adds the value; this script never has it.
-    say "Creating the empty secret '$MCP_SECRET'"
-    run gcloud secrets create "$MCP_SECRET" --project="$PROJECT_ID"
+    say "Creating the empty secret '$secret'"
+    run gcloud secrets create "$secret" --project="$PROJECT_ID"
   fi
 
-  say "Letting '$MCP_SA' read '$MCP_SECRET' (that secret only)"
-  run gcloud secrets add-iam-policy-binding "$MCP_SECRET" \
+  say "Letting '$account' read '$secret' (that secret only)"
+  run gcloud secrets add-iam-policy-binding "$secret" \
     --project="$PROJECT_ID" \
-    --member="serviceAccount:$(sa_email "$MCP_SA")" \
+    --member="serviceAccount:$(sa_email "$account")" \
     --role=roles/secretmanager.secretAccessor \
     --condition=None \
     --quiet
+}
+
+stage_mcp() {
+  say "Stage: mcp"
+  ensure_service_account "$MCP_SA" "PF_Helper MCP server (runtime)"
+  ensure_secret_for "$MCP_SECRET" "$MCP_SA"
 }
 
 # ---------------------------------------------------------------------------
@@ -636,8 +708,287 @@ stage_deploy() {
 }
 
 # ---------------------------------------------------------------------------
+# bot (UNVERIFIED: never run against a real project)
+# ---------------------------------------------------------------------------
+
+# True when the secret has at least one enabled version. Only version names are
+# listed; the value is never asked for.
+secret_has_value() {
+  local out
+  out="$(gcloud secrets versions list "$1" --project="$PROJECT_ID" \
+    --filter="state=ENABLED" --format="value(name)")" ||
+    die "could not list versions of secret '$1'"
+  [[ -n "${out//[[:space:]]/}" ]]
+}
+
+ensure_bot_network() {
+  if ! ((DRY_RUN)) && listed "$BOT_NETWORK" gcloud compute networks list \
+    --project="$PROJECT_ID" --format="value(name)"; then
+    say "Network '$BOT_NETWORK' exists"
+  else
+    say "Creating network '$BOT_NETWORK' (no firewall rules, so nothing can connect in)"
+    run gcloud compute networks create "$BOT_NETWORK" \
+      --project="$PROJECT_ID" \
+      --subnet-mode=custom \
+      --description="PF_Helper bot: outbound only"
+  fi
+
+  if ! ((DRY_RUN)) && listed "$BOT_SUBNET" gcloud compute networks subnets list \
+    --project="$PROJECT_ID" --network="$BOT_NETWORK" --regions="$REGION" \
+    --format="value(name)"; then
+    say "Subnet '$BOT_SUBNET' exists in $REGION"
+  else
+    say "Creating subnet '$BOT_SUBNET' in $REGION"
+    run_until_settled gcloud compute networks subnets create "$BOT_SUBNET" \
+      --project="$PROJECT_ID" \
+      --network="$BOT_NETWORK" \
+      --region="$REGION" \
+      --range="$BOT_SUBNET_RANGE" ||
+      die "could not create subnet '$BOT_SUBNET'. If the error above says the network was not found or is not ready, wait a minute and re-run with --stage bot"
+  fi
+}
+
+# This script creates no firewall rule, so any inbound rule on the bot's network was
+# added by hand (for example to reach the VM through IAP). It is reported, not removed:
+# deleting somebody's rule is not this script's call.
+# UNVERIFIED: the `network` and `direction` field names of the listing. If they are
+# wrong no rule is reported; nothing is created or removed either way.
+report_inbound_rules() {
+  local out name network direction
+  out="$(gcloud compute firewall-rules list --project="$PROJECT_ID" \
+    --format="value(name,network,direction)")" ||
+    die "could not list firewall rules"
+  while IFS=$'\t' read -r name network direction; do
+    direction="${direction%$'\r'}"
+    if [[ "${network##*/}" == "$BOT_NETWORK" && "$direction" == "INGRESS" ]]; then
+      note "inbound firewall rule '$name' exists on network '$BOT_NETWORK'. The bot needs none. Remove it when you are done with it: gcloud compute firewall-rules delete $name --project=$PROJECT_ID"
+    fi
+  done <<<"$out"
+}
+
+# The zone of the VM named $BOT_VM, or nothing when there is none. The whole project
+# is searched: a VM left in another zone would otherwise be joined by a second one,
+# and only one is free.
+bot_vm_zone() {
+  local out name zone
+  out="$(gcloud compute instances list --project="$PROJECT_ID" \
+    --format="value(name,zone)")" || die "could not list VM instances"
+  while IFS=$'\t' read -r name zone; do
+    zone="${zone%$'\r'}"
+    if [[ "$name" == "$BOT_VM" ]]; then
+      printf '%s' "${zone##*/}"
+      return 0
+    fi
+  done <<<"$out"
+}
+
+# gcloud is a Windows program under Git Bash and needs a Windows path; a path inside
+# KEY=VALUE is not converted for it automatically.
+cloud_init_path() {
+  local path="$SCRIPT_DIR/cloud-init.yaml"
+  if command -v cygpath >/dev/null 2>&1; then
+    path="$(cygpath -m "$path")"
+  fi
+  printf '%s' "$path"
+}
+
+# Set by ensure_bot_vm to absent, waiting, exists or created, so that the grant on the
+# VM is attempted only when there is a VM.
+BOT_VM_STATE="absent"
+
+ensure_bot_vm() {
+  local image="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${BOT_IMAGE_NAME}:live"
+  local user_data
+  user_data="$(cloud_init_path)"
+
+  if ! ((DRY_RUN)); then
+    local existing_zone
+    existing_zone="$(bot_vm_zone)"
+    if [[ -n "$existing_zone" && "$existing_zone" != "$ZONE" ]]; then
+      die "VM '$BOT_VM' already exists in zone '$existing_zone', not '$ZONE': re-run with --zone $existing_zone (and its region), or delete that VM first"
+    fi
+    if [[ -n "$existing_zone" ]]; then
+      BOT_VM_STATE="exists"
+      # Only the boot configuration is refreshed. Which image the VM runs
+      # (pf-helper-image) is left as found: a rollback may have pinned it.
+      say "VM '$BOT_VM' exists; storing the current cloud-init.yaml (used from its next start)"
+      run gcloud compute instances add-metadata "$BOT_VM" \
+        --project="$PROJECT_ID" \
+        --zone="$ZONE" \
+        --metadata-from-file="user-data=${user_data}"
+      return 0
+    fi
+
+    local secret missing=0
+    for secret in "${BOT_SECRETS[@]}"; do
+      if ! secret_has_value "$secret"; then
+        note "secret '$secret' has no value yet"
+        missing=1
+      fi
+    done
+    if ((missing)); then
+      BOT_VM_STATE="waiting"
+      note "the VM is not created until both secrets hold a value: without them the bot would only restart in a loop. Enter them (commands below), then re-run: bootstrap.sh --project $PROJECT_ID --region $REGION --zone $ZONE --stage bot"
+      return 0
+    fi
+  else
+    note "the VM is created only when both secrets already hold a value"
+  fi
+
+  if [[ "$MACHINE_TYPE" != "$FREE_TIER_MACHINE_TYPE" ]]; then
+    note "machine type '$MACHINE_TYPE' is not covered by the free tier and will be billed"
+  fi
+
+  # No inbound path: its network has no allow rules. It keeps the default ephemeral
+  # external address, which it needs to dial out to Discord and the model provider.
+  # --scopes=cloud-platform: what the VM may do is decided by the roles on its service
+  #   account, not by a second, coarser list of scopes.
+  # pf-helper-image: read by cloud-init.yaml at each start. Not a secret.
+  # google-logging-enabled: Container-Optimized OS then ships container logs.
+  # enable-oslogin / block-project-ssh-keys: no SSH key in metadata can open the VM.
+  say "Creating VM '$BOT_VM' ($MACHINE_TYPE, $ZONE, Container-Optimized OS, $BOT_DISK_SIZE $BOT_DISK_TYPE)"
+  run gcloud compute instances create "$BOT_VM" \
+    --project="$PROJECT_ID" \
+    --zone="$ZONE" \
+    --machine-type="$MACHINE_TYPE" \
+    --image-family=cos-stable \
+    --image-project=cos-cloud \
+    --boot-disk-size="$BOT_DISK_SIZE" \
+    --boot-disk-type="$BOT_DISK_TYPE" \
+    --network="$BOT_NETWORK" \
+    --subnet="$BOT_SUBNET" \
+    --service-account="$(sa_email "$BOT_SA")" \
+    --scopes=cloud-platform \
+    --shielded-secure-boot \
+    --shielded-vtpm \
+    --shielded-integrity-monitoring \
+    --metadata="pf-helper-image=${image},google-logging-enabled=true,enable-oslogin=TRUE,block-project-ssh-keys=TRUE" \
+    --metadata-from-file="user-data=${user_data}" ||
+    die "could not create VM '$BOT_VM'. If the error above says the service account or subnet does not exist, wait a minute and re-run with --stage bot"
+  BOT_VM_STATE="created"
+}
+
+# What the deploy identity needs to make the VM pull a new image: stop it and start
+# it, nothing else, and on this one VM only.
+# UNVERIFIED: that these three permissions are enough for `gcloud compute instances
+# stop` and `start` as run by the deploy workflow (Phase 6). gcloud also polls the
+# operation it started, which may need a permission that cannot be granted on one VM.
+ensure_restart_role_and_grant() {
+  if ! ((DRY_RUN)) && listed "$BOT_RESTART_ROLE" gcloud iam roles list \
+    --project="$PROJECT_ID" --format="value(name)"; then
+    say "Custom role '$BOT_RESTART_ROLE' exists"
+  else
+    say "Creating custom role '$BOT_RESTART_ROLE' (get, stop and start a VM)"
+    run gcloud iam roles create "$BOT_RESTART_ROLE" \
+      --project="$PROJECT_ID" \
+      --title="PF_Helper bot restart" \
+      --description="Stop and start the PF_Helper bot VM so that it pulls a new image" \
+      --permissions=compute.instances.get,compute.instances.start,compute.instances.stop \
+      --stage=GA
+  fi
+
+  if ((DRY_RUN)); then
+    note "the next command runs only when the VM and the '$DEPLOY_SA' identity both exist"
+  else
+    if [[ "$BOT_VM_STATE" != "exists" && "$BOT_VM_STATE" != "created" ]]; then
+      return 0
+    fi
+    if ! listed "$(sa_email "$DEPLOY_SA")" gcloud iam service-accounts list \
+      --project="$PROJECT_ID" --format="value(email)"; then
+      note "identity '$DEPLOY_SA' does not exist yet, so it has no right to restart the VM. After --stage deploy, re-run --stage bot"
+      return 0
+    fi
+  fi
+  say "Letting '$DEPLOY_SA' stop and start VM '$BOT_VM' (that VM only)"
+  run gcloud compute instances add-iam-policy-binding "$BOT_VM" \
+    --project="$PROJECT_ID" \
+    --zone="$ZONE" \
+    --member="serviceAccount:$(sa_email "$DEPLOY_SA")" \
+    --role="projects/${PROJECT_ID}/roles/${BOT_RESTART_ROLE}" \
+    --condition=None \
+    --quiet
+}
+
+stage_bot() {
+  say "Stage: bot"
+  # Enabled here and not in base, so that this stage can be run on a project where
+  # base was run before the bot existed.
+  say "Enabling the APIs the VM needs"
+  run gcloud services enable "${BOT_APIS[@]}" --project="$PROJECT_ID"
+
+  ensure_service_account "$BOT_SA" "PF_Helper Discord bot (runtime)"
+  local bot_member secret
+  bot_member="serviceAccount:$(sa_email "$BOT_SA")"
+
+  for secret in "${BOT_SECRETS[@]}"; do
+    ensure_secret_for "$secret" "$BOT_SA"
+  done
+
+  say "Letting '$BOT_SA' pull images from the '$REPOSITORY' repository (that repository only)"
+  run gcloud artifacts repositories add-iam-policy-binding "$REPOSITORY" \
+    --project="$PROJECT_ID" \
+    --location="$REGION" \
+    --member="$bot_member" \
+    --role=roles/artifactregistry.reader \
+    --condition=None \
+    --quiet
+
+  # The one grant this script makes on the project itself: a log-writing role cannot
+  # be granted on anything smaller. The output is the whole project policy, which
+  # nobody needs on screen.
+  say "Letting '$BOT_SA' write logs"
+  if ((DRY_RUN)); then
+    run gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+      --member="$bot_member" --role=roles/logging.logWriter --condition=None --quiet
+  else
+    gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+      --member="$bot_member" --role=roles/logging.logWriter --condition=None --quiet \
+      >/dev/null || die "could not grant roles/logging.logWriter to '$BOT_SA'"
+  fi
+
+  ensure_bot_network
+  if ! ((DRY_RUN)); then
+    report_inbound_rules
+  fi
+  ensure_bot_vm
+  ensure_restart_role_and_grant
+}
+
+print_bot_next_steps() {
+  local secret
+  cat <<EOF
+
+Bot (UNVERIFIED: this stage has not been run for real; see deploy/gcp/README.md).
+
+1. Enter the bot's secrets (skip any that already has a version). Run each line in
+   bash, paste the value and press Enter. Nothing is shown, and the value is not in
+   your shell history:
+
+EOF
+  for secret in "${BOT_SECRETS[@]}"; do
+    printf "     read -rs V && printf '%%s' \"\$V\" | gcloud secrets versions add %s --data-file=- --project=%s; unset V\n" \
+      "$secret" "$PROJECT_ID"
+  done
+  cat <<EOF
+
+   discord-bot-token   the bot's token, from the Discord developer portal
+   claude-oauth-token  the token that 'claude setup-token' prints
+
+2. Build and push the bot image:
+     deploy/gcp/deploy-bot.sh --project $PROJECT_ID --region $REGION --zone $ZONE
+3. Create the VM (this stage again; it also lets '$DEPLOY_SA' restart the VM):
+     deploy/gcp/bootstrap.sh --project $PROJECT_ID --region $REGION --zone $ZONE --stage bot
+EOF
+}
+
+# ---------------------------------------------------------------------------
 
 print_next_steps() {
+  if [[ "$STAGE" == "bot" ]]; then
+    printf '\nDone.\n'
+    print_bot_next_steps
+    return 0
+  fi
   cat <<EOF
 
 Done. Next steps:
@@ -655,6 +1006,9 @@ Values for the later GitHub deploy workflow (not secrets):
   workload identity provider: projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$WIF_POOL/providers/$WIF_PROVIDER
   service account:            $(sa_email "$DEPLOY_SA")
 EOF
+  if [[ "$STAGE" == "all" ]]; then
+    print_bot_next_steps
+  fi
 }
 
 cleanup() {
@@ -671,10 +1025,12 @@ main() {
     base) stage_base ;;
     mcp) stage_mcp ;;
     deploy) stage_deploy ;;
+    bot) stage_bot ;;
     all)
       stage_base
       stage_mcp
       stage_deploy
+      stage_bot
       ;;
   esac
   print_next_steps

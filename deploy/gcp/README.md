@@ -6,6 +6,11 @@
 > deployed server and called its tools. Two faults found on the way are fixed and
 > described under [Not yet verified](#not-yet-verified), which also lists what is
 > still untested. Use `--dry-run` first.
+>
+> **The bot half is UNVERIFIED.** The `bot` stage of `bootstrap.sh`, `deploy-bot.sh`,
+> `cloud-init.yaml`, `Dockerfile` and `entrypoint.py` in this directory (rollout
+> Phase 5) are built and tested against stand-ins only. None has been run against a
+> real project. See [section 10](#10-the-discord-bot-on-a-vm).
 
 ## What you need to supply
 
@@ -63,14 +68,14 @@ deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage all --dry-run
 deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage all
 ```
 
-`all` runs three stages in order. Each can also be run alone with `--stage`.
+`all` runs four stages in order. Each can also be run alone with `--stage`.
 
 | Stage | Creates |
 |---|---|
 | `base` | Enables the APIs (Cloud Run, Artifact Registry, Secret Manager, IAM, IAM Credentials, Security Token Service, Resource Manager, Cloud Billing, Billing Budgets). Docker repository `pf-helper` in Artifact Registry. A monthly budget of $10 on this project with alerts at 50%, 90% and 100%. Data Access audit logs for Secret Manager. |
 | `mcp` | Service account `pf-helper-mcp` (what the server runs as). The **empty** secret `mcp-access-token`. Permission for `pf-helper-mcp`, and nobody else, to read that one secret. |
 | `deploy` | Service account `pf-helper-deploy` (what GitHub Actions will deploy as, in Phase 6), with rights on single resources only: push to the one repository, deploy the one Cloud Run service, run things as `pf-helper-mcp`. It gets **no** role on the project and **no** access to any secret. A Workload Identity Federation pool and GitHub provider that accept a token only from this repository (by numeric ID), on `refs/heads/main`, in the `production` environment, or in `production-refresh` when the run was started by the schedule. Only `pf-helper-deploy` can be used through the pool. |
-| `bot` | Nothing. Exits with an error: it arrives with Phase 5. |
+| `bot` | **UNVERIFIED, never run for real.** Service account `pf-helper-bot`, the **empty** secrets `discord-bot-token` and `claude-oauth-token`, a network with no inbound rules and the e2-micro VM. Run twice, with the secrets entered in between: see [section 10](#10-the-discord-bot-on-a-vm). |
 
 Things to know:
 
@@ -254,6 +259,25 @@ gcloud billing budgets list --billing-account=<BILLING_ACCOUNT_ID>
 gcloud billing budgets delete <BUDGET_NAME_FROM_THE_LIST>
 ```
 
+And for the bot (section 10; UNVERIFIED like the rest of it). Deleting the VM deletes
+its disk, and with it the answer cache and the query log:
+
+```bash
+gcloud compute instances delete pf-helper-bot --zone=<ZONE> --project=<PROJECT_ID>
+gcloud compute networks subnets delete pf-helper-bot --region=<REGION> --project=<PROJECT_ID>
+gcloud compute networks delete pf-helper-bot --project=<PROJECT_ID>
+gcloud secrets delete discord-bot-token --project=<PROJECT_ID>
+gcloud secrets delete claude-oauth-token --project=<PROJECT_ID>
+gcloud iam service-accounts delete pf-helper-bot@<PROJECT_ID>.iam.gserviceaccount.com --project=<PROJECT_ID>
+gcloud projects remove-iam-policy-binding <PROJECT_ID> --member=serviceAccount:pf-helper-bot@<PROJECT_ID>.iam.gserviceaccount.com --role=roles/logging.logWriter
+gcloud iam roles delete pfHelperBotRestart --project=<PROJECT_ID>
+```
+
+A deleted custom role keeps its ID reserved for a while, like a pool. If the bootstrap
+then fails to create it, restore it: `gcloud iam roles undelete pfHelperBotRestart
+--project=<PROJECT_ID>`. Then reset the bot token in the Discord portal, so the copy
+that was in Secret Manager is worthless.
+
 A deleted workload identity pool is kept for a while before it is purged and its ID
 cannot be reused meanwhile. If the bootstrap then fails to create the pool, restore
 it: `gcloud iam workload-identity-pools undelete pf-helper-github --location=global
@@ -281,6 +305,235 @@ check them; the provider condition from step 2 is the backstop if one is wrong.
    Variables*): the project ID, the region, and the two values the bootstrap prints at
    the end (the workload identity provider's full name and the deploy service
    account's email). None of them grants access on its own.
+
+## 10. The Discord bot on a VM
+
+> **UNVERIFIED: built, not yet run for real.** Nothing in this section has been run
+> against a real project: not the `bot` stage of `bootstrap.sh`, not `deploy-bot.sh`,
+> not `cloud-init.yaml` on a real VM, not `entrypoint.py` against the real metadata
+> server and Secret Manager. They are covered by tests that use stand-ins for `gcloud`,
+> `docker` and Google's endpoints, and the commands were written from Google's
+> documentation. [Not yet verified](#not-yet-verified) lists what that leaves open. Use
+> `--dry-run` first and expect to fix something.
+
+What gets built:
+
+| Thing | Name | Notes |
+|---|---|---|
+| Service account | `pf-helper-bot` | Can read its two secrets, pull from the `pf-helper` repository and write logs. Nothing else |
+| Secrets | `discord-bot-token`, `claude-oauth-token` | Created empty; you enter the values |
+| Network | `pf-helper-bot`, one subnet in your region | No firewall rules, so nothing can connect in. Outbound is allowed by default |
+| VM | `pf-helper-bot` | e2-micro, Container-Optimized OS, 30 GB standard disk, Shielded VM, OS Login on, project SSH keys blocked, ephemeral external address |
+| Custom role | `pfHelperBotRestart` | Get, stop and start, granted to `pf-helper-deploy` on this one VM, for the Phase 6 workflow |
+| Image | `<REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/bot` | The generic `bot` image plus `entrypoint.py`; tagged with the commit SHA and `live` |
+
+How the pieces fit: the VM's boot configuration (`cloud-init.yaml`, stored as the
+`user-data` metadata) writes a systemd unit on every boot. The unit pulls the image
+named in the `pf-helper-image` metadata (`...bot:live`), gives
+`/mnt/stateful_partition/pf-helper` to user `10001` and runs the container with that
+directory mounted at `/state`. Inside the container `entrypoint.py` asks the metadata
+server for the VM's own access token, reads the two secrets from Secret Manager, puts
+them in the environment and replaces itself with `pf-helper bot`. The values are never
+on the VM's disk, in metadata or in `docker inspect`. systemd restarts the container
+whenever it exits, a minute later.
+
+The `/ask` provider is Claude on the subscription token, the bot's default, and the
+image keeps the bundled Claude CLI. `ANTHROPIC_API_KEY` must stay unset: it would take
+precedence over the subscription token without a warning. Nothing here sets it.
+
+### 10.1 Prepare (first pass of the `bot` stage)
+
+```bash
+deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage bot --dry-run
+deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage bot
+```
+
+This enables the Compute Engine and Cloud Logging APIs and creates everything in the
+table except the VM. The VM waits until both secrets hold a value, because a bot
+without them would only be restarted in a loop. The stage refuses a region or machine
+type outside the free tier (`us-west1`, `us-central1`, `us-east1`; `e2-micro`) unless
+you pass `--outside-free-tier`. The zone defaults to `<REGION>-a`; pass `--zone` to
+both scripts if you want another.
+
+Enabling the Compute Engine API also gives the project a `default` network and a
+default service account, as it does on every project. The bot uses neither.
+
+If the first run stops at a "could not list" error straight after enabling the APIs,
+the Compute Engine API may not have finished switching on: wait a minute and run the
+stage again. It picks up where it stopped.
+
+### 10.2 Enter the two secrets
+
+Run each line **in bash** (Git Bash or Cloud Shell), paste the value and press Enter.
+`read -s` shows nothing, the value is not part of the command line, and so it is not in
+your shell history:
+
+```bash
+read -rs V && printf '%s' "$V" | gcloud secrets versions add discord-bot-token --data-file=- --project=<PROJECT_ID>; unset V
+read -rs V && printf '%s' "$V" | gcloud secrets versions add claude-oauth-token --data-file=- --project=<PROJECT_ID>; unset V
+```
+
+- **`discord-bot-token`**: in the Discord developer portal open your application,
+  *Bot*, *Reset Token*, then *Copy*. If the PC bot uses the same application, resetting
+  the token stops it, which is what you want once the VM takes over (see 10.4).
+- **`claude-oauth-token`**: run `claude setup-token` on your PC. It prints the token on
+  the screen; that cannot be avoided. Copy it, paste it at the `read` prompt, then clear
+  the terminal and its scrollback. The token lasts one year.
+
+If the value is already on the clipboard you can skip the prompt:
+
+```bash
+cat /dev/clipboard | gcloud secrets versions add discord-bot-token --data-file=- --project=<PROJECT_ID>   # Git Bash
+pbpaste | gcloud secrets versions add discord-bot-token --data-file=- --project=<PROJECT_ID>              # macOS
+```
+
+```powershell
+Get-Clipboard | gcloud secrets versions add discord-bot-token --data-file=- --project=<PROJECT_ID>        # PowerShell
+```
+
+A line break at the end of the stored value is harmless: the entrypoint trims it.
+Afterwards copy something else, so the token does not stay on the clipboard.
+
+To confirm a value went in without reading it back:
+
+```bash
+gcloud secrets versions list discord-bot-token --project=<PROJECT_ID>
+gcloud secrets versions list claude-oauth-token --project=<PROJECT_ID>
+```
+
+Never put either value in the repository, a GitHub variable, instance metadata,
+`config.toml` or a chat.
+
+### 10.3 Build and push the image
+
+```bash
+deploy/gcp/deploy-bot.sh --project <PROJECT_ID> --dry-run
+deploy/gcp/deploy-bot.sh --project <PROJECT_ID>
+```
+
+It checks that both secrets have a version, builds the generic `bot` target with a
+fresh rules index (several minutes), builds `deploy/gcp/Dockerfile` on top of it,
+pushes the result as `bot:<commit SHA>` and `bot:live`, and stops and starts the VM if
+there is one. On this first run there is none, and it says so.
+
+### 10.4 Create the VM (second pass)
+
+**Stop the bot on your PC first.** Two processes with one Discord token both receive
+every command and both answer. From here on, local development needs a second Discord
+application.
+
+```bash
+deploy/gcp/bootstrap.sh --project <PROJECT_ID> --stage bot
+```
+
+This time both secrets hold a value, so the VM is created, and `pf-helper-deploy` is
+given the right to stop and start it. Re-running the stage later stores the current
+`cloud-init.yaml` on the VM again (it is used from the next start) and creates nothing.
+
+### 10.5 Check that it is up
+
+Give it two or three minutes: the first boot pulls an image of about 310 MB, which
+unpacks to about 860 MB.
+
+```bash
+gcloud compute instances describe pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE> --format="value(status)"
+gcloud logging read 'resource.type="gce_instance" AND logName:"cos_containers"' --project=<PROJECT_ID> --freshness=15m --limit=40 --format="value(timestamp,jsonPayload.message)"
+```
+
+The first should print `RUNNING`. In the second (newest first), a healthy start shows:
+
+- `pf-helper gcp entrypoint: DISCORD_BOT_TOKEN set from secret 'discord-bot-token'`,
+  and the same for `CLAUDE_CODE_OAUTH_TOKEN`. The names appear; the values never do.
+- `/ask answers at most N question(s) at once (...)`: the concurrency cap the bot chose
+  from the VM's free memory. Note `N`; the design expects 1 or 2.
+- discord.py's lines about logging in and connecting to the gateway.
+
+Then use `/lookup`, `/search` and `/ask` in Discord.
+
+What a failed start looks like, repeated once a minute until it is fixed:
+
+| Log line contains | Meaning | Fix |
+|---|---|---|
+| `HTTP 404 NOT_FOUND` | The secret is missing or has no version | Step 10.2 |
+| `HTTP 403 PERMISSION_DENIED` | `pf-helper-bot` may not read the secret, or the Secret Manager API is off | Re-run `bootstrap.sh --stage bot` |
+| `FAILED_PRECONDITION` | The newest version of the secret is disabled or destroyed | Add a new version |
+| `the metadata server did not answer` | The container cannot reach the VM's metadata server | See below |
+| `Improper token has been passed` (discord.py) | The Discord token is wrong | Add a correct version, restart the VM |
+
+If the log query prints nothing at all, the container may never have started (a failed
+image pull, for instance), or log shipping may not be working. The VM's serial console
+needs neither:
+
+```bash
+gcloud compute instances get-serial-port-output pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE> | tail -n 80
+```
+
+### 10.6 Restart, roll back, rotate
+
+**Restart** (also how the VM picks up a newly pushed `bot:live`):
+
+```bash
+gcloud compute instances stop pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE>
+gcloud compute instances start pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE>
+```
+
+**Roll back** to an earlier image: point `live` back at its commit tag, then restart.
+
+```bash
+gcloud artifacts docker images list <REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/bot --include-tags --project=<PROJECT_ID>
+gcloud artifacts docker tags add \
+  <REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/bot:<EARLIER_SHA> \
+  <REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/bot:live
+```
+
+An earlier image carries its own, older rules index, and the answer cache is keyed to
+the index, so cached `/ask` answers start again from empty after a rollback, as they
+do after any deploy.
+
+**Roll back all of Phase 5**: stop the VM (first command above) and start the bot on
+your PC again. Nothing on the PC was changed by any of this. If you reset the Discord
+token in 10.2, the PC needs the new one.
+
+**Rotate a secret**: add a new version (10.2), restart the VM, check the bot is up,
+then destroy the old version so that it stops counting toward the free allowance:
+
+```bash
+gcloud secrets versions destroy <OLD_VERSION> --secret=discord-bot-token --project=<PROJECT_ID>
+```
+
+The bot always reads the *newest* version. Disabling the newest version does not make
+it fall back to the one before; the start fails with `FAILED_PRECONDITION` until a new
+version is added.
+
+### 10.7 Getting a shell on the VM
+
+You should not need one. There is no inbound firewall rule, so there is no SSH, public
+or otherwise, until you add a rule for Google's Identity-Aware Proxy range. Add it,
+use it, and delete it again; `bootstrap.sh --stage bot` reports any inbound rule it
+finds on the bot's network.
+
+```bash
+gcloud compute firewall-rules create pf-helper-bot-iap-ssh --project=<PROJECT_ID> \
+  --network=pf-helper-bot --direction=INGRESS --action=allow --rules=tcp:22 \
+  --source-ranges=35.235.240.0/20
+gcloud compute ssh pf-helper-bot --project=<PROJECT_ID> --zone=<ZONE> --tunnel-through-iap
+gcloud compute firewall-rules delete pf-helper-bot-iap-ssh --project=<PROJECT_ID>
+```
+
+On the VM, `sudo journalctl -u pf-helper-bot -n 100` shows the unit's output and
+`docker stats --no-stream` the container's memory use.
+
+### 10.8 Cost, and what is left to do by hand
+
+The VM and its disk are inside the free tier. The external IPv4 address is not: about
+$3.65 a month at the list price the design spec recorded. Reads of the two secrets at
+each start, the stored images and the logs are small beside their free allowances, but
+images pile up in Artifact Registry until the Phase 6 workflow prunes them; delete old
+tags now and then.
+
+Still to do once the bot is up, from the design spec's "done when" for Phase 5: check
+memory headroom under two back-to-back `/ask` calls (10.7 shows how to look), and
+retire the PC bot.
 
 ## Not yet verified
 
@@ -322,6 +575,55 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   the ones Google documents for deploying, granted on single resources. Whether
   `gcloud run deploy` also needs something project-wide is a Phase 6 question.
 
+### The bot (Phase 5): nothing below has been run for real
+
+Each item is marked `UNVERIFIED` where it lives (`bootstrap.sh`, `deploy-bot.sh`,
+`cloud-init.yaml`, `Dockerfile`, `entrypoint.py`).
+
+- **The whole `bot` stage and `deploy-bot.sh`.** Every `gcloud compute`, `gcloud iam
+  roles` and `gcloud logging` command in them and in section 10 was written from the
+  reference pages, not run. A wrong flag fails the command; none of them deletes
+  anything.
+- **`cloud-init.yaml` on a real VM.** That Container-Optimized OS accepts the file, that
+  `/var/lib/pf-helper` works as `HOME` for `docker-credential-gcr`, that the unit's
+  ordering on `docker.service` and `network-online.target` is right, and that
+  `docker stop` from `ExecStop` ends the bot within its 30 seconds.
+- **`--cap-drop ALL` and `--security-opt no-new-privileges`** on the container. The bot
+  needs no capability as far as the code shows, but the bundled Claude CLI has not been
+  run under them. If `/ask` fails on the VM and works on a PC, try without them first.
+- **`entrypoint.py` against the real endpoints.** The addresses, the `Metadata-Flavor`
+  header and the response shapes are as documented and are faked in the tests. Not
+  proven: that a container on the VM's Docker bridge can reach the metadata server, and
+  that the `cloud-platform` scope plus the per-secret role is enough.
+- **Log shipping.** `google-logging-enabled=true` is the documented switch. The
+  `cos_containers` log name comes from the documentation; the `jsonPayload.message`
+  field in the example queries is a guess. If a query prints nothing, drop the
+  `--format` flag and look at what is there.
+- **Whether the serial console shows the unit's output** (10.5).
+- **The listing fields**: `name,zone` for VMs, `name,network,direction` for firewall
+  rules, `name` for networks, subnets and custom roles. If one is wrong the resource
+  looks absent and the create that follows fails with "already exists"; for firewall
+  rules, inbound rules are simply not reported.
+- **The restart role.** Three permissions on one VM may not be enough for the Phase 6
+  workflow: `gcloud` waits on the operation it starts, which may need
+  `compute.zoneOperations.get`, and that cannot be granted on a single VM. Phase 6 will
+  find out.
+- **A new network really has no inbound rules.** Google documents the implied rules
+  (deny in, allow out) and the rules pre-populated on `default`; it does not say in so
+  many words that a new custom network gets none. `bootstrap.sh --stage bot` lists
+  what it finds, so a surprise would show up there.
+- **Moving the `live` tag with `gcloud artifacts docker tags add`** (10.6). The
+  reference says "create or update"; that it moves an existing tag was not tried.
+- **IAP access with OS Login on Container-Optimized OS** (10.7), including which
+  OS Login role your account needs beyond project Owner.
+- **Memory.** Whether 1 GiB is enough, and what cap `auto` picks, is the open question
+  the design spec leaves to this phase.
+- **Any other process in the container can ask the metadata server for the same
+  token**, including the Claude CLI that `/ask` starts. That is inherent in fetching
+  secrets with the VM's identity. What the token can do is bounded by the roles of
+  `pf-helper-bot`: read its two secrets (one of which the CLI holds anyway), pull
+  images, write logs.
+
 ## Sources
 
 All read on 2026-12-07. Google's documentation now redirects from `cloud.google.com`
@@ -362,6 +664,35 @@ Google Cloud guides (`docs.cloud.google.com/...`):
 - The REST reference landing pages for Cloud Run, Artifact Registry, Secret Manager,
   IAM, IAM Credentials, Security Token Service, Resource Manager, Cloud Billing and
   the Billing Budget API (for the exact service names to enable)
+
+For the bot (section 10), also read on 2026-12-07:
+
+- `container-optimized-os/docs/how-to/run-container-instance` (the systemd unit in
+  cloud-init, `docker-credential-gcr configure-docker --registries`, why `HOME` is set)
+- `container-optimized-os/docs/how-to/create-configure-instance` (`user-data`,
+  `write_files` and `runcmd` run on every boot, `systemctl enable` does not work)
+- `container-optimized-os/docs/concepts/disks-and-filesystem` (`/etc` is not kept,
+  `/var` and `/mnt/stateful_partition` are)
+- `container-optimized-os/docs/how-to/logging` (`google-logging-enabled`,
+  `cos_containers`, `roles/logging.logWriter`)
+- `compute/docs/access/authenticate-workloads` (the metadata server's token address,
+  header and answer)
+- `secret-manager/docs/reference/rest/v1/projects.secrets.versions/access` (the
+  address, the `latest` alias, the permission and scope)
+- `free/docs/free-cloud-features` (one e2-micro in three US regions, 30 GB of standard
+  disk, Secret Manager and Artifact Registry allowances)
+- `firewall/docs/firewalls` (implied rules; the rules pre-populated on `default`)
+- `iap/docs/using-tcp-forwarding` (the 35.235.240.0/20 range and the firewall rule)
+- gcloud reference: `compute instances create`, `add-iam-policy-binding`,
+  `add-metadata`, `stop` and `get-serial-port-output`; `compute networks create`;
+  `compute networks subnets create` and `list`; `iam roles create` and `list`;
+  `artifacts docker tags add`; `logging read`
+
+Their reference pages were **not** read; these are written from memory and are part of
+what is unverified: `compute instances list`, `describe`, `start` and `delete`;
+`compute networks list` and `delete`; `compute networks subnets delete`;
+`compute firewall-rules list` and `delete`; `compute ssh`; `iam roles delete` and
+`undelete`; `artifacts docker images list`; `projects remove-iam-policy-binding`.
 
 GitHub (`docs.github.com/en/...`):
 

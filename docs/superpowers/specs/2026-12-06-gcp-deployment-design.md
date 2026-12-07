@@ -5,8 +5,9 @@
 2026-12-07 for the owner's decisions after PR #8 merged. Every choice under
 "Decisions" was agreed in conversation; the memory figures behind the `/ask`
 concurrency cap are provisional until measured on the VM. As of 2026-12-07
-Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phases 5 and 6
-are not started. See "Rollout".
+Phases 0 to 4 are built and the MCP server is live on Cloud Run; Phase 5 is
+built but has not been run against a real project; Phase 6 is not started. See
+"Rollout".
 **Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
 lockdown (PR #49) and the pluggable `/ask` provider (PR #8), both merged. See
 "Rollout".
@@ -256,6 +257,56 @@ on a host that runs only the bot.
 
 If 1 GiB proves too tight even at a cap of 1, the fallback is an e2-small
 (2 GiB), which has no free tier.
+
+### Phase 5 as built
+
+Built on 2026-12-07 and not yet run against a real project; `deploy/gcp/README.md`
+lists everything that is unverified. Where this spec was silent, or the build
+differs from it, these are the choices made:
+
+- **A network of its own.** The spec said "no inbound firewall rules" without
+  saying how. A project's `default` network comes with rules that allow SSH, RDP
+  and ICMP in, so the VM is placed on a new network, `pf-helper-bot`, which has
+  none. No rule for IAP is kept standing either; the runbook shows how to add one
+  for a session and remove it.
+- **The VM is created only after both secrets hold a value.** A bot without them
+  exits and is restarted in a loop, so the `bot` stage is run twice, with the
+  secrets entered and the image pushed in between. The stage checks only whether
+  a version exists, never its value.
+- **The `bot` stage enables the Compute Engine and Cloud Logging APIs itself**, so
+  it works on a project where `base` ran before the bot existed. `--stage all`
+  now includes `bot`.
+- **The image to run is instance metadata** (`pf-helper-image`, by default
+  `bot:live`), read by the boot script. `cloud-init.yaml` is therefore a fixed
+  file with no project ID in it. It names the two secrets but holds no value.
+- **`deploy-bot.sh`** is the manual deploy until Phase 6: both image builds, the
+  push, then stop and start of the VM.
+- **Rollback** is moving the `live` tag back to an earlier commit tag and
+  restarting the VM.
+- **Container settings the spec did not name:** `--init`, all capabilities
+  dropped, `no-new-privileges`, a cap on Docker's own log files, a 60-second
+  pause between restarts, and a start from the image already on disk when the
+  registry cannot be reached.
+- **The entrypoint uses only the standard library** (`urllib`), so no dependency
+  was added. Beyond the three steps under "Fetching secrets on the VM" it trims
+  whitespace around a value (a pasted value often ends in a line break), refuses
+  redirects and ignores proxy settings (either could carry the access token
+  elsewhere), prints only the status word of an API error, and does not retry:
+  systemd restarts the container. It runs whatever command it is given, which the
+  image sets to `pf-helper bot`.
+- **`logging.logWriter` is granted on the project**, because it cannot be granted
+  on anything smaller. It is the only project-level grant any of the three
+  identities holds.
+- **The custom stop-and-start role** for `pf-helper-deploy` is created and
+  granted by the `bot` stage, since the grant needs the VM to exist. Whether its
+  three permissions are enough for the workflow is a Phase 6 question.
+- **The free-tier shape is enforced**: the stage refuses a region or machine type
+  the free tier does not cover unless `--outside-free-tier` is passed, and
+  refuses to create a second VM in another zone.
+- **Known remainder:** any process in the container can ask the metadata server
+  for the same access token the entrypoint used, including the Claude CLI that
+  `/ask` starts. The token can do only what `pf-helper-bot` can: read the two
+  secrets, pull images and write logs.
 
 ### Operating rules
 
@@ -548,6 +599,7 @@ an approval, is the only writer.
 | `deploy/gcp/entrypoint.py` (new) | Secret fetch described above |
 | `deploy/gcp/Dockerfile` (new) | Generic `bot` image plus the entrypoint |
 | `deploy/gcp/bootstrap.sh`, `deploy/gcp/cloud-init.yaml` (new) | Google Cloud setup and VM boot config, including the Google-side protections |
+| `deploy/gcp/deploy-bot.sh` (new) | Manual build, push and VM restart for the bot, until the workflow exists |
 | `deploy/gcp/README.md` (new) | Owner runbook: bootstrap, entering secrets, adding the connector, rotation |
 | `.github/workflows/deploy.yml` (new) | Build, push, deploy, weekly refresh, with the GitHub-side protections |
 
@@ -587,7 +639,7 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 | 2 | Core hosting features: HTTP mode with bearer token, state directory, concurrency cap, Discord token dropped from the environment | Done 2026-12-07 (PRs #57, #61, #62). Each works on a PC with no cloud involved |
 | 3 | Generic image | Done 2026-12-07 (PR #63). The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
 | 4 | MCP server on Cloud Run | Done 2026-12-07 (PR #64): `tools/list` and a `search` call succeed through the Cloud Run service from Claude Code and from a claude.ai custom connector, and a request without the token gets `401` |
-| 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | The bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
+| 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | **Built 2026-12-07, not yet run for real.** The scripts, boot config, image layer and entrypoint exist and pass tests against stand-ins; nothing has touched a real project (see "Phase 5 as built"). Done when: the bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
 | 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index |
 
 Phase 4 needs only the MCP parts of Phases 2 and 3 and nothing from Phase 1,
