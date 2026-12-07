@@ -256,6 +256,43 @@ class _NoEventStream:
         await send({"type": "http.response.body", "body": body})
 
 
+class _NoOAuthDiscovery:
+    """Answer OAuth discovery requests with ``404``, token or no token.
+
+    A client that is refused with ``401`` looks under ``/.well-known/`` for how to
+    sign in with OAuth. This server has no OAuth, only the shared token, and
+    ``404`` is how a server says so. Behind the token check those paths answered
+    ``401`` instead, which tells a client to sign in before it may learn how to
+    sign in; the deployed server's log showed a hosted client doing exactly that.
+
+    Nothing is disclosed: the answer is the same for every path under the prefix
+    and does not depend on the token, the index or the tools.
+    """
+
+    _PREFIX = "/.well-known/"
+    _BODY = b"Not Found"
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not str(scope.get("path", "")).startswith(self._PREFIX):
+            await self._app(scope, receive, send)
+            return
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 404,
+                "headers": [
+                    (b"content-type", b"text/plain; charset=utf-8"),
+                    (b"content-length", str(len(self._BODY)).encode("ascii")),
+                ],
+            }
+        )
+        body = b"" if scope.get("method") == "HEAD" else self._BODY
+        await send({"type": "http.response.body", "body": body})
+
+
 def build_http_app(
     *,
     token: str | None,
@@ -270,6 +307,8 @@ def build_http_app(
     a ``GET`` on the endpoint is answered ``405`` with ``Allow: POST`` (after
     the token check, so without the token it is ``401``). ``DELETE`` is also
     ``405``, from the SDK, because there is no session to end.
+    Paths under ``/.well-known/`` are answered ``404`` without the token, since
+    the server has no OAuth for a client to discover.
 
     Args:
         token: Shared secret every request must present as a bearer token, or
@@ -304,11 +343,13 @@ def build_http_app(
         host=host,
     )
     app = _NoEventStream(app, HTTP_PATH)
-    if token is None:
-        return app
-    # Outermost, so nothing behind it (Host checks, body parsing, the session
-    # manager) runs for a caller who has not presented the token.
-    return BearerTokenMiddleware(app, token)
+    if token is not None:
+        # Ahead of everything the SDK does, so nothing behind it (Host checks, body
+        # parsing, the session manager) runs for a caller who has not presented
+        # the token.
+        app = BearerTokenMiddleware(app, token)
+    # Outside the token check on purpose: see the class.
+    return _NoOAuthDiscovery(app)
 
 
 def _serve_http(host: str | None, port: int | None, no_auth: bool) -> None:

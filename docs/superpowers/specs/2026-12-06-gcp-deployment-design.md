@@ -306,8 +306,7 @@ on a broken build; it matters more for people hosting it themselves.
   is ever wanted, connectors do support OAuth and that is the path to take.
 - Google's IAM invoker check is left off (`--allow-unauthenticated`), because
   connector traffic arrives from Anthropic's cloud without a Google identity.
-  Claude Code connected this way on 2026-12-07; a claude.ai connector has not
-  been tried yet. Google now recommends `--no-invoker-iam-check` over
+  Claude Code and a claude.ai connector both connected this way on 2026-12-07. Google now recommends `--no-invoker-iam-check` over
   `--allow-unauthenticated`; `deploy-mcp.sh` offers both.
 
 The SDK rejects requests whose `Host` header is not allow-listed when it is
@@ -587,7 +586,7 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 | 1 | PR #8: pluggable `/ask` provider, run live against one non-Claude model | Done 2026-12-07: merged, live run against Gemini; the bot's provider is a configuration choice |
 | 2 | Core hosting features: HTTP mode with bearer token, state directory, concurrency cap, Discord token dropped from the environment | Done 2026-12-07 (PRs #57, #61, #62). Each works on a PC with no cloud involved |
 | 3 | Generic image | Done 2026-12-07 (PR #63). The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
-| 4 | MCP server on Cloud Run | Live 2026-12-07 (PR #64): `tools/list` and a `search` call succeed from Claude Code through the Cloud Run service, and a request without the token gets `401`. Outstanding: the same from a Claude Desktop / claude.ai connector; the first attempt could not reach the server and is being investigated |
+| 4 | MCP server on Cloud Run | Done 2026-12-07 (PR #64): `tools/list` and a `search` call succeed through the Cloud Run service from Claude Code and from a claude.ai custom connector, and a request without the token gets `401` |
 | 5 | `deploy/gcp/`: bootstrap script, entrypoint, VM, secrets entered | The bot is online from the VM; `/lookup`, `/search`, `/ask` work; the PC bot is retired; memory headroom checked under two back-to-back asks |
 | 6 | Deploy workflow, weekly refresh, runbook | A push to `main` redeploys both; a scheduled run refreshes the index |
 

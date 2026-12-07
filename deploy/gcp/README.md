@@ -108,11 +108,21 @@ openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add mcp-access-token
 That generates 32 random bytes and pipes them straight into Secret Manager, so the
 value is not typed, not echoed and not in your shell history. You will need it for the
 clients in step 5. Read it back when you get there (this is recorded in the audit log,
-as intended), and paste it straight into the client or a password manager:
+as intended). **Send it to the clipboard; do not copy it off the screen.** The value
+is printed with no line break after it, and on the first real setup the terminal's
+next prompt was drawn over the start of it, so the token that was copied was
+incomplete and every request got `401`:
 
 ```bash
-gcloud secrets versions access <VERSION> --secret=mcp-access-token --project=<PROJECT_ID>
+# Git Bash or PowerShell on Windows (use `| pbcopy` on macOS, `| xclip -sel clip` on Linux)
+gcloud secrets versions access <VERSION> --secret=mcp-access-token --project=<PROJECT_ID> | clip
+
+# Should print 64
+gcloud secrets versions access <VERSION> --secret=mcp-access-token --project=<PROJECT_ID> | wc -c
 ```
+
+Paste it into the client or a password manager, then copy something else so it does
+not stay on the clipboard.
 
 Never put the token in the repository, a GitHub variable, `config.toml` or a chat.
 
@@ -176,8 +186,9 @@ claude mcp add --transport http pf-helper https://<service-hostname>/mcp \
 ```
 
 **Claude Desktop / claude.ai** (it then also appears in the mobile apps).
-*These labels are taken from Anthropic's help article and have not been checked
-against the live screens; they may differ.*
+*Checked against the live form on 2026-12-07: after the URL is entered the form
+detects the API-key sign-in by itself, and "Authorization: Bearer" is offered among
+the ways to send it.*
 
 1. Open *Customize > Connectors*.
 2. Click *+ Add*, then *Add custom connector*.
@@ -287,9 +298,16 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   description, the Host allow-list, and Claude Code connecting with
   `claude mcp add --transport http` (so the 405 on an authenticated `GET` does
   not trouble that client).
-- **Still untested:** a custom connector in Claude Desktop / claude.ai, a re-deploy
-  over the existing service, token rotation, and anything the deploy identity
-  does (Phase 6).
+- **Also proven on 2026-12-07:** a custom connector on claude.ai, once the full
+  token was pasted. Its first attempts got `401` because the token had been
+  copied off a terminal that had overwritten part of it; step 3 now says to use
+  the clipboard.
+- **Still untested:** a re-deploy over the existing service, token rotation, and
+  anything the deploy identity does (Phase 6).
+- **Not understood yet:** about a minute after each Claude Code connection the
+  service logged "Truncated response body", which suggests one request is held
+  until the 60-second timeout. Until it is explained, an open Claude Code session
+  may keep the instance billed.
 - **The Cloud Run `metadata.name` listing field when the service exists.** The first
   deploy only exercised the "no service yet" answer. If the field were wrong, a
   re-deploy would cost one extra revision and `bootstrap.sh --stage deploy` would
@@ -303,7 +321,6 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
 - **What `pf-helper-deploy` can actually do with service-level rights.** Its roles are
   the ones Google documents for deploying, granted on single resources. Whether
   `gcloud run deploy` also needs something project-wide is a Phase 6 question.
-- **Connector form labels.** From the help article, not the live UI.
 
 ## Sources
 

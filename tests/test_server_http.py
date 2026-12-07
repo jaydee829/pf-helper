@@ -96,6 +96,31 @@ def test_initialize_list_and_search_end_to_end(index):
         assert "status penalty" in entry.json()["result"]["structuredContent"]["result"]["text"]
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ],
+)
+def test_oauth_discovery_is_answered_not_found_without_a_token(index, path):
+    # Seen in the deployed server's log: a hosted client that is refused looks for
+    # OAuth sign-in details at these paths. 401 there says "sign in to find out how
+    # to sign in"; 404 says what is true, that this server has no OAuth.
+    app = srv.build_http_app(token=TOKEN)
+    with _client(app, headers=ACCEPT) as client:
+        for headers in ({}, AUTH):
+            response = client.get(path, headers=headers)
+            assert response.status_code == 404
+            assert "www-authenticate" not in response.headers
+        # Nothing else is let through without the token.
+        assert client.get("/.well-known", headers={}).status_code == 401
+        assert client.post("/mcp", json=_rpc("tools/list")).status_code == 401
+        assert client.post(path, json=_rpc("tools/list")).status_code == 404
+
+
 def test_requests_without_the_right_token_never_reach_the_server(index):
     app = srv.build_http_app(token=TOKEN)
     with _client(app, headers=ACCEPT) as client:
