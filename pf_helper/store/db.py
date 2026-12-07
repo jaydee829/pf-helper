@@ -389,7 +389,7 @@ def _named_by_query(
     keyed: list[tuple[tuple[float, ...], int]] = []
     for row in conn.execute(sql, params):
         own = _tokens(row["name"])
-        formers = [_tokens(n) for n in row["former_names"].split(_FORMER_NAME_SEP) if n]
+        formers = [_tokens(n) for n in (row["former_names"] or "").split(_FORMER_NAME_SEP) if n]
         tail = (row["score"], row["rowid"])
         if own == tokens or tokens in formers:
             order = _CATEGORY_ORDER.get(row["category"], len(_CATEGORY_ORDER))
