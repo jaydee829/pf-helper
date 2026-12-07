@@ -58,6 +58,7 @@ class Fts5Retriever(Retriever):
                 source_url=row["source_url"],
                 license=db.row_license(row),
                 former_names=db.row_former_names(row),
+                remastered_in=db.row_remastered_in(row),
             )
             for row in rows
         ]
@@ -81,4 +82,5 @@ class Fts5Retriever(Retriever):
             source_url=row["source_url"],
             license=db.row_license(row),
             former_names=db.row_former_names(row),
+            remastered_in=db.row_remastered_in(row),
         )

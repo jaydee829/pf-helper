@@ -222,6 +222,11 @@ def test_mcp_server_instructions_explain_the_licence_field():
     assert "`former_names`" in instructions
 
 
+def test_mcp_server_instructions_explain_the_remastered_in_field():
+    instructions = server.mcp.instructions
+    assert "`remastered_in`" in instructions and "current rules" in instructions
+
+
 # The notice as Paizo's Community Use Policy (last updated 2024-08-22) words it,
 # with its placeholder left in. Typed out here rather than built from the
 # constant, so an edit to the constant alone fails.

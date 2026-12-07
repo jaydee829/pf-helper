@@ -190,3 +190,27 @@ def test_retriever_reports_license_and_former_names(tmp_path):
         assert (hit.name, hit.license, hit.former_names) == ("Spellshape", "ORC", ["Metamagic"])
     finally:
         r.close()
+
+
+def test_retriever_serves_an_index_built_before_remastered_in(tmp_path):
+    # Upgrading the code must not take the server down: an index from either
+    # earlier schema is served as before, with no pointer until the next ingest.
+    from tests.test_db import _index_without_new_columns, _index_without_remastered_in
+
+    r = Fts5Retriever(_index_without_new_columns(tmp_path / "older.db"))
+    try:
+        assert r.get("Frightened", category=None).remastered_in is None
+        (hit,) = r.search("fear", category=None, limit=5)
+        assert hit.remastered_in is None
+    finally:
+        r.close()
+
+    r = Fts5Retriever(_index_without_remastered_in(tmp_path / "old.db"))
+    try:
+        detail = r.get("Divine Ally", category=None)
+        assert (detail.license, detail.remastered_in) == ("OGL", None)
+        assert r.get("Metamagic", category=None).name == "Spellshape"
+        (hit,) = r.search("spirit", category=None, limit=5)
+        assert (hit.name, hit.license, hit.remastered_in) == ("Divine Ally", "OGL", None)
+    finally:
+        r.close()

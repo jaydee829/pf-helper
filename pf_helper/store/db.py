@@ -9,12 +9,15 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import quote
 
-from pf_helper.models import Entry
+from pydantic import ValidationError
+
+from pf_helper.models import Entry, RemasteredIn
 
 # Columns the read path selects by name. An index built before one of these was
 # added opens cleanly and then fails on the first query, so it is checked up front.
-# `license` and `former_names` are deliberately not here: the read path treats
-# them as optional, so an index built before they existed keeps being served.
+# `license`, `former_names` and `remastered_in` are deliberately not here: the
+# read path treats them as optional, so an index built before they existed keeps
+# being served.
 _REQUIRED_ENTRY_COLUMNS = frozenset(
     {
         "id",
@@ -176,6 +179,7 @@ def insert_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
             e.source_url,
             e.license,
             _FORMER_NAME_SEP.join(e.former_names),
+            e.remastered_in.model_dump_json() if e.remastered_in else None,
             e.raw_json,
         )
         for e in entries
@@ -183,8 +187,8 @@ def insert_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
     conn.executemany(
         "INSERT OR REPLACE INTO entries "
         "(id, name, category, traits, level, source_book, text, stats_json, source_url, "
-        "license, former_names, raw_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "license, former_names, remastered_in, raw_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
     # Sync strategy: this is an external-content FTS5 table with no triggers,
@@ -245,6 +249,23 @@ def row_former_names(row: sqlite3.Row) -> list[str]:
     if "former_names" not in row.keys():
         return []
     return [n for n in (row["former_names"] or "").split(_FORMER_NAME_SEP) if n]
+
+
+def row_remastered_in(row: sqlite3.Row) -> RemasteredIn | None:
+    """Pointer from a kept legacy entry row to the remastered entry, if it has one.
+
+    Returns:
+        The pointer, or None when the entry has none, the index predates the
+        column, or the stored value cannot be read.
+    """
+    if "remastered_in" not in row.keys() or not row["remastered_in"]:
+        return None
+    try:
+        return RemasteredIn.model_validate_json(row["remastered_in"])
+    except ValidationError:
+        # A pointer is advice on where to read next. One this version cannot
+        # read is left out; it must not take the entry itself down with it.
+        return None
 
 
 def fts_search(
