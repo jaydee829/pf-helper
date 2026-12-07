@@ -1,4 +1,7 @@
-"""discord.py client wiring /lookup, /search, /ask to the retriever and answerer."""
+"""discord.py client wiring /lookup, /search, /ask to the retriever and answerer.
+
+/about is wired here too; it needs neither.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +21,13 @@ from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.service import AnswerResources, open_resources
 from pf_helper.bot.concurrency import FALLBACK_CAP, ask_concurrency
 from pf_helper.bot.config import BotConfig
-from pf_helper.bot.embeds import answer_embed, lookup_embed, lookup_miss_embed, search_embeds
+from pf_helper.bot.embeds import (
+    about_embed,
+    answer_embed,
+    lookup_embed,
+    lookup_miss_embed,
+    search_embeds,
+)
 from pf_helper.ingest.build import ensure_index
 from pf_helper.models import Category
 from pf_helper.retrieval.base import Retriever
@@ -205,6 +214,19 @@ async def run_ask(
     await interaction.followup.send(embed=answer_embed(answer))
 
 
+async def run_about(interaction: discord.Interaction) -> None:
+    """Answer /about: what the bot is, Paizo's Community Use notice and a contact.
+
+    It takes no resources on purpose. The notice has to be reachable whatever
+    state the index and /ask are in.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+    """
+    # Only to the person who asked: it is a notice, not something for the channel.
+    await interaction.response.send_message(embed=about_embed(), ephemeral=True)
+
+
 def _wait(seconds: float) -> str:
     """A wait rounded up to whole seconds, or to whole minutes once it is a long one."""
     if seconds < 90:
@@ -255,7 +277,7 @@ def build_bot(
     resources: BotResources,
     ask_concurrency: int = FALLBACK_CAP,
 ) -> commands.Bot:
-    """Build the bot and its three slash commands over one shared set of resources.
+    """Build the bot and its four slash commands over one shared set of resources.
 
     Args:
         bot_cfg: Discord token and guild, and the per-user /ask limits.
@@ -309,6 +331,11 @@ def build_bot(
         fresh: bool = False,
     ):
         await run_ask(interaction, answer_cfg, resources, ask_limiter, question, fuzzy, fresh)
+
+    # Not under `limit_ask`: it costs nothing, and the notice must stay reachable.
+    @bot.tree.command(name="about", description="About this bot: notices, licences and contact.")
+    async def about(interaction: discord.Interaction):
+        await run_about(interaction)
 
     return bot
 

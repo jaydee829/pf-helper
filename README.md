@@ -176,7 +176,9 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 A Discord front-end with `/lookup`, `/search` (instant, local, no LLM), and
 `/ask` (natural-language, powered by the Claude Agent SDK on your Claude
 subscription — no API key). `/ask` answers are grounded in the index and cite
-Archives of Nethys links; frequently-asked questions are cached.
+Archives of Nethys links; frequently-asked questions are cached. `/about`
+shows what the bot is, Paizo's Community Use Policy notice, a contact link and
+a link to the licences and credits.
 
 ### Install
 ```bash
@@ -250,7 +252,8 @@ pf-helper bot
 Then in your server: `/lookup Frightened`, `/search status penalty`,
 `/ask How does flanking work?`. `/lookup` and `/search` never use your Claude
 quota; `/ask` does (and degrades to suggesting `/lookup`·`/search` if Claude is
-rate-limited).
+rate-limited). `/about` replies only to the person who runs it, and works with
+no index and no Claude.
 
 ### Notes
 - Runs the same on your PC or an always-on host — only the environment differs.
@@ -309,8 +312,10 @@ PF_Helper through two community projects:
   the compendium lacks and the page each entry links to.
 
 [`NOTICE.md`](NOTICE.md) has the ORC Notice, the Open Game License copy, the
-per-book credits and the questions that are still open. Bot replies and the MCP
-server's instructions carry a one-line pointer to it.
+per-book credits and the questions that are still open. The Discord bot's
+`/about` command and the MCP server's instructions carry the Paizo notice above
+in full, with a contact link and a link to `NOTICE.md`; each bot reply that
+shows rules text carries a one-line pointer to it.
 
 If you host the bot or the MCP server for other people, you are distributing
 that content: read `NOTICE.md` first, keep the attribution line in place, and

@@ -5,7 +5,12 @@ from __future__ import annotations
 import discord
 
 from pf_helper.answer.base import Answer
-from pf_helper.attribution import NOTICE_LINK, footer_text
+from pf_helper.attribution import (
+    COMMUNITY_USE_NOTICE,
+    CONTACT_URL,
+    NOTICE_LINK,
+    footer_text,
+)
 from pf_helper.models import EntryDetail, RemasteredIn, SearchHit
 
 _DESC_LIMIT = 4096
@@ -171,3 +176,28 @@ def answer_embed(answer: Answer) -> discord.Embed:
         footer.insert(0, f"answered via {answer.engine}")
     embed.set_footer(text=" · ".join(footer))
     return embed
+
+
+def about_embed() -> discord.Embed:
+    """Embed for /about: what the bot is, Paizo's notice, a contact and the notices.
+
+    It is built from constants alone, so it can be sent when there is no index.
+
+    Returns:
+        The embed. It has no footer: the footer is a pointer to the notice, and
+        this embed holds the notice itself.
+    """
+    return discord.Embed(
+        title="About PF_Helper",
+        description="\n\n".join(
+            (
+                "PF_Helper is a fan-made bot that looks up Pathfinder Second Edition rules.",
+                # Whole and unedited: the Community Use Policy offers no short form.
+                COMMUNITY_USE_NOTICE,
+                f"Contact: {CONTACT_URL}",
+                NOTICE_LINK,
+                "PF_Helper's code is under the MIT License. The game content it shows "
+                "is not: it stays under its publishers' licences.",
+            )
+        ),
+    )
