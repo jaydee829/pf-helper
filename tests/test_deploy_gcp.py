@@ -141,6 +141,13 @@ exit 0
 
 _FAKE_CURL = r"""#!/usr/bin/env bash
 { printf 'curl'; printf '\t%s' "$@"; printf '\n'; } >>"$FAKE_LOG"
+all=" $* "
+# As Google's front end did on the first real deploy: a POST with no body has no
+# Content-Length, the connection is dropped, and curl reports status 000.
+if [[ "$all" == *" POST "* && "$all" != *" --data "* ]]; then
+  printf '000'
+  exit 0
+fi
 printf '%s' "${FAKE_HTTP_STATUS:-401}"
 """
 
@@ -852,6 +859,9 @@ def test_first_deploy_is_pinned_locked_down_and_host_checked(sandbox: Sandbox):
     assert methods == ["POST", "GET"]
     assert all(args[-1] == f"https://{DETERMINISTIC_HOST}/mcp" for args in result.tool("curl"))
     assert not any("Authorization" in arg for args in result.tool("curl") for arg in args)
+    # The POST carries a body: without one the request never reaches the container.
+    (post,) = [args for args in result.tool("curl") if "POST" in args]
+    assert post[post.index("--data") + 1] == "{}"
 
     assert (
         f"claude mcp add --transport http pf-helper https://{DETERMINISTIC_HOST}/mcp "

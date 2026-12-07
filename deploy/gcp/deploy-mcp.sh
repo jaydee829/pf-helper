@@ -312,16 +312,23 @@ smoke_test() {
   local endpoint="$1" method status attempt
   say "Smoke test: requests without the token must get 401"
   for method in POST GET; do
+    local -a request=(--request "$method")
+    if [[ "$method" == "POST" ]]; then
+      # A POST with no body has no Content-Length, and Google's front end drops
+      # the connection before the request reaches the container. On the first
+      # real deploy that showed up as status 000 from a healthy service.
+      request+=(--header "Content-Type: application/json" --data "{}")
+    fi
     status=""
     for ((attempt = 1; attempt <= SMOKE_ATTEMPTS; attempt++)); do
-      status="$(http_status --request "$method" "$endpoint")"
+      status="$(http_status "${request[@]}" "$endpoint")"
       [[ "$status" == "401" ]] && break
       if ((attempt < SMOKE_ATTEMPTS)) && ((SMOKE_WAIT_SECONDS > 0)); then
         sleep "$SMOKE_WAIT_SECONDS"
       fi
     done
     [[ "$status" == "401" ]] ||
-      die "smoke test failed: unauthenticated $method $endpoint answered ${status:-nothing}, expected 401"
+      die "smoke test failed: unauthenticated $method $endpoint answered ${status:-nothing}, expected 401 (000 means curl got no HTTP answer at all: check the network, then run the request by hand with 'curl -v')"
     say "  $method without a token: 401"
   done
 }
