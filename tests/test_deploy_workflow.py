@@ -6,10 +6,12 @@ its protections are easy to loosen by accident: a job moved to the other environ
 is checked on the real files, and then on deliberately loosened copies so that a rule
 which has stopped checking anything is noticed too.
 
-The project has no YAML parser among its dependencies, so the files are read as text:
-by indentation for the few blocks that matter, and by pattern for everything else. The
-workflow is written plainly enough for that (block style, one key per line), and
-`test_the_reader_understands_the_real_files` fails if that stops being true.
+The files are parsed with PyYAML (a development dependency only) and the rules read
+the parsed structure, so they hold however the YAML happens to be laid out. Two things
+are still read from the text, because the parser drops them: the version comment after
+each pinned action, and the word `secrets`, which must not appear even in a comment.
+The loosened copies are made by editing the text and parsing the result, which is what
+a real edit to the file would be.
 
 The last test joins the two halves: for each way the workflow can start, the job that
 runs and the environment it names are fed to the Workload Identity condition from
@@ -20,15 +22,20 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from tests.test_deploy_gcp import EXPECTED_CONDITION, REPOSITORY_ID, _condition_allows
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOW_PATH = REPO / ".github" / "workflows" / "deploy.yml"
 ACTION_PATH = REPO / ".github" / "actions" / "deploy-mcp" / "action.yml"
+LOCAL_ACTION = "./.github/actions/deploy-mcp"
 
 # job -> (environment, the events it may run on)
 EXPECTED_JOBS = {
@@ -36,66 +43,100 @@ EXPECTED_JOBS = {
     "refresh": ("production-refresh", {"schedule"}),
 }
 EVENTS = ("push", "schedule", "workflow_dispatch", "pull_request", "pull_request_target")
-PINNED_USE = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+PINNED_USE = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+USES_LINE = re.compile(r"^\s*(?:- )?uses:\s*(\S+)(.*)$")
+VERSION_COMMENT = re.compile(r"^\s+# v\d+\.\d+\.\d+$")
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 
 
-def _code(text: str) -> str:
-    """The text without comments, so that prose about a rule cannot satisfy or break it."""
-    lines = []
-    for line in text.splitlines():
-        if line.lstrip().startswith("#"):
-            continue
-        lines.append(re.sub(r"\s+#\s.*$", "", line))
-    return "\n".join(lines)
+def _load(text: str) -> dict[Any, Any]:
+    """A workflow or action file, parsed; an empty mapping if it is not a mapping."""
+    document = yaml.safe_load(text)
+    return document if isinstance(document, dict) else {}
 
 
-def _block(text: str, key: str, indent: int) -> list[str] | None:
-    """The lines nested under `key:` at `indent` spaces, or None when the key is absent."""
-    lines = _code(text).splitlines()
-    prefix = " " * indent + key + ":"
-    for start, line in enumerate(lines):
-        if line == prefix or line.startswith(prefix + " "):
-            body = []
-            for following in lines[start + 1 :]:
-                if following.strip() and len(following) - len(following.lstrip()) <= indent:
-                    break
-                body.append(following)
-            return body
-    return None
+def _mapping(node: object) -> dict[Any, Any]:
+    """`node` if it is a mapping, else an empty one, so a wrong shape reads as absent."""
+    return node if isinstance(node, dict) else {}
 
 
-def _keys(block: list[str] | None, indent: int) -> set[str]:
-    """The mapping keys written at exactly `indent` spaces in `block`."""
-    found = set()
-    for line in block or []:
-        match = re.match(rf"^ {{{indent}}}([\w.-]+):", line)
-        if match:
-            found.add(match.group(1))
-    return found
+def _triggers(workflow: dict[Any, Any]) -> object:
+    """What the workflow's `on:` key holds.
+
+    PyYAML follows YAML 1.1, where an unquoted `on` is a boolean, so the key arrives
+    as `True` and not as the string "on". GitHub reads it as the string. A quoted
+    `"on":` does arrive as a string, so both are looked up.
+    """
+    return workflow.get(True, workflow.get("on"))
 
 
-def _scalar(text: str, key: str, indent: int) -> str | None:
-    """The value written on the same line as `key:` at `indent` spaces."""
-    for line in _code(text).splitlines():
-        match = re.match(rf"^ {{{indent}}}{re.escape(key)}:\s*(.*)$", line)
-        if match:
-            return match.group(1).strip()
-    return None
+def _trigger_names(triggers: object) -> set[str]:
+    """The events in `on:`, which GitHub accepts as one name, a list, or a mapping."""
+    if isinstance(triggers, str):
+        return {triggers}
+    if isinstance(triggers, dict | list):
+        return {str(name) for name in triggers}
+    return set()
 
 
-def _job(text: str, name: str) -> str:
-    """One job's block as text, dedented so its keys sit at column 0."""
-    block = _block(text, name, 2) or []
-    return "\n".join(line[4:] for line in block)
+def _strings(node: object) -> Iterator[str]:
+    """Every mapping key and scalar under `node`, as text.
+
+    Comments are gone by the time a file is parsed, so prose about a rule can neither
+    satisfy nor break a check made over these.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield str(key)
+            yield from _strings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _strings(item)
+    elif node is not None:
+        yield str(node)
 
 
-def _job_if(job: str) -> str:
-    """A job's `if:` expression on one line (it is written folded, over several)."""
-    inline = _scalar(job, "if", 0) or ""
-    if inline not in {">-", ">", "|"}:
-        return inline
-    return " ".join(line.strip() for line in _block(job, "if", 0) or [])
+def _values(node: object, key: str) -> Iterator[object]:
+    """The value of every `key:` under `node`, at any depth."""
+    if isinstance(node, dict):
+        for name, value in node.items():
+            if name == key:
+                yield value
+            yield from _values(value, key)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _values(item, key)
+
+
+def _run_scripts(document: dict[Any, Any]) -> list[str]:
+    """The body of every `run:` step."""
+    return [script for script in _values(document, "run") if isinstance(script, str)]
+
+
+def _uses(document: dict[Any, Any]) -> list[str]:
+    """Every action or reusable workflow the file calls."""
+    return [str(target) for target in _values(document, "uses")]
+
+
+def _steps(job: dict[Any, Any], action: str) -> list[dict[Any, Any]]:
+    """The job's steps that call `action` (matched up to its `@version`)."""
+    steps = job.get("steps")
+    return [
+        step
+        for step in (steps if isinstance(steps, list) else [])
+        if isinstance(step, dict) and str(step.get("uses", "")).split("@")[0] == action
+    ]
+
+
+def _job(workflow: dict[Any, Any], name: str) -> dict[Any, Any]:
+    """One job's mapping; empty when the workflow has no such job."""
+    return _mapping(_mapping(workflow.get("jobs")).get(name))
+
+
+def _job_if(job: dict[Any, Any]) -> str:
+    """A job's `if:` expression, or "" when it has none or it is not text."""
+    condition = job.get("if")
+    return condition if isinstance(condition, str) else ""
 
 
 def _if_allows(
@@ -121,78 +162,78 @@ def _if_allows(
     return bool(eval(python, {"__builtins__": {}}, names))  # noqa: S307
 
 
-def _run_scripts(text: str) -> list[str]:
-    """The body of every `run:` step."""
-    lines = _code(text).splitlines()
-    scripts = []
-    for start, line in enumerate(lines):
-        match = re.match(r"^(\s*)(?:- )?run:\s*(.*)$", line)
-        if not match:
-            continue
-        indent = len(line) - len(line.lstrip())
-        body = [match.group(2)]
-        for following in lines[start + 1 :]:
-            if following.strip() and len(following) - len(following.lstrip()) <= indent:
-                break
-            body.append(following)
-        scripts.append("\n".join(body))
-    return scripts
-
-
-def problems(workflow: str, action: str) -> list[str]:
+def problems(workflow_text: str, action_text: str) -> list[str]:
     """Every way the two files fall short of the deploy protections.
 
     Args:
-        workflow: The text of `.github/workflows/deploy.yml`.
-        action: The text of `.github/actions/deploy-mcp/action.yml`.
+        workflow_text: The text of `.github/workflows/deploy.yml`.
+        action_text: The text of `.github/actions/deploy-mcp/action.yml`.
 
     Returns:
         One line per broken rule; empty when the files are as they should be.
     """
     found: list[str] = []
-    code = _code(workflow)
-    both = code + "\n" + _code(action)
+    workflow = _load(workflow_text)
+    action = _load(action_text)
+    both = "\n".join([*_strings(workflow), *_strings(action)])
+    raw = workflow_text + "\n" + action_text
 
     # Triggers: a pull request must never be able to start this workflow, and neither
     # must another workflow.
-    triggers = _keys(_block(workflow, "on", 0), 2)
-    if triggers != {"push", "schedule", "workflow_dispatch"}:
-        found.append(f"triggers are {sorted(triggers)}")
+    triggers = _triggers(workflow)
+    names = _trigger_names(triggers)
+    if names != {"push", "schedule", "workflow_dispatch"}:
+        found.append(f"triggers are {sorted(names)}")
     for banned in ("pull_request", "workflow_run", "workflow_call", "issue_comment"):
         if banned in both:
             found.append(f"mentions {banned}")
-    push = "\n".join(_block(workflow, "push", 2) or [])
-    if not re.search(r"^\s+branches: \[main\]$", push, re.MULTILINE):
+    push = _mapping(_mapping(triggers).get("push"))
+    if push.get("branches") != ["main"]:
         found.append("push is not limited to the main branch")
-    if "branches-ignore" in code or "tags:" in push:
+    if set(push) - {"branches", "paths"}:
         found.append("push has a branch or tag filter other than `branches: [main]`")
 
     # Permissions: none by default, and exactly two for a job that deploys.
-    if _scalar(workflow, "permissions", 0) != "{}":
+    if "permissions" not in workflow or workflow["permissions"] != {}:
         found.append("top-level permissions are not `{}`")
     if "write-all" in both or "read-all" in both:
         found.append("a blanket permission is used")
 
-    if _scalar(workflow, "cancel-in-progress", 2) != "false":
+    concurrency = _mapping(workflow.get("concurrency"))
+    if concurrency.get("cancel-in-progress") is not False:
         found.append("a running deploy could be cancelled part-way")
-    group = _scalar(workflow, "group", 2) or ""
-    if not group or "${{" in group:
+    group = concurrency.get("group")
+    if not isinstance(group, str) or not group or "${{" in group:
         found.append("the concurrency group is missing or varies between runs")
 
-    jobs = _keys(_block(workflow, "jobs", 0), 2)
-    if jobs != set(EXPECTED_JOBS):
-        found.append(f"jobs are {sorted(jobs)}; update EXPECTED_JOBS and its reasoning")
+    jobs = sorted(str(name) for name in _mapping(workflow.get("jobs")))
+    if jobs != sorted(EXPECTED_JOBS):
+        found.append(f"jobs are {jobs}; update EXPECTED_JOBS and its reasoning")
     for name, (environment, events) in EXPECTED_JOBS.items():
         job = _job(workflow, name)
-        if _scalar(job, "environment", 0) != environment:
+        # Compared as a value, so the mapping form (`environment: {name: ...}`) and an
+        # expression both fail: the name must be readable without evaluating anything.
+        if job.get("environment") != environment:
             found.append(f"job {name}: environment is not the literal `{environment}`")
-        permissions = {line.strip() for line in _block(job, "permissions", 0) or [] if line.strip()}
-        if permissions != {"contents: read", "id-token: write"}:
-            found.append(f"job {name}: permissions are {sorted(permissions)}")
-        if "concurrency" in _keys(job.splitlines(), 0):
+        permissions = job.get("permissions")
+        if permissions != {"contents": "read", "id-token": "write"}:
+            found.append(f"job {name}: permissions are {permissions!r}")
+        if "concurrency" in job:
             found.append(f"job {name}: overrides the workflow's concurrency group")
-        if "continue-on-error" in job:
+        if "continue-on-error" in "\n".join(_strings(job)):
             found.append(f"job {name}: a failing step could be ignored")
+        checkouts = _steps(job, "actions/checkout")
+        if not checkouts or any(
+            _mapping(step.get("with")).get("persist-credentials") not in (False, "false")
+            for step in checkouts
+        ):
+            found.append(f"job {name}: checkout leaves a token in the working tree")
+        if name == "refresh":
+            deploys = _steps(job, LOCAL_ACTION)
+            if not deploys or any(
+                _mapping(step.get("with")).get("index-gate") != "enforce" for step in deploys
+            ):
+                found.append("job refresh: the unattended run does not enforce the index gate")
         condition = _job_if(job)
         try:
             runs_on = {event for event in EVENTS if _if_allows(condition, event)}
@@ -209,24 +250,28 @@ def problems(workflow: str, action: str) -> list[str]:
             found.append(f"job {name}: runs before the owner has switched deploys on")
         if f"github.repository_id == '{REPOSITORY_ID}'" not in condition:
             found.append(f"job {name}: is not limited to this repository's numeric ID")
-        if "persist-credentials: false" not in job:
-            found.append(f"job {name}: checkout leaves a token in the working tree")
-        if "index-gate: enforce" not in job and name == "refresh":
-            found.append("job refresh: the unattended run does not enforce the index gate")
 
     # Supply chain: every action is this repository's own or pinned to a commit.
-    for line in both.splitlines():
-        if not re.match(r"^\s*(- )?uses:", line):
-            continue
-        target = line.split("uses:", 1)[1].strip()
-        if target.startswith("./"):
-            continue
-        raw = next(raw for raw in (workflow + "\n" + action).splitlines() if target in raw)
-        if not PINNED_USE.match(raw.split("uses:", 1)[1].strip()):
-            found.append(f"action not pinned to a full commit SHA with its version: {target}")
+    used = [target for target in _uses(workflow) + _uses(action) if not target.startswith("./")]
+    for target in used:
+        if not PINNED_USE.match(target):
+            found.append(f"action not pinned to a full commit SHA: {target}")
+    # The version each SHA stands for is a comment, which only the text still has.
+    written = []
+    for line in raw.splitlines():
+        match = USES_LINE.match(line)
+        if match and not match.group(1).startswith("./"):
+            written.append(match.group(1))
+            if not VERSION_COMMENT.match(match.group(2)):
+                found.append(f"action not pinned with its version in a comment: {line.strip()}")
+    if sorted(written) != sorted(used):
+        found.append(f"a `uses:` is written in a way the version check cannot read: {used}")
 
-    # Nothing secret, and no long-lived credential.
-    for banned in ("secrets", "credentials_json", "token_format", "access_token", "GITHUB_TOKEN"):
+    # Nothing secret, and no long-lived credential. `secrets` is looked for in the text
+    # as written, comments included: nothing in either file has a reason to say it.
+    if "secrets" in raw:
+        found.append("mentions secrets")
+    for banned in ("credentials_json", "token_format", "access_token", "GITHUB_TOKEN"):
         if banned in both:
             found.append(f"mentions {banned}")
     for expression in EXPRESSION.findall(both):
@@ -264,20 +309,36 @@ def action() -> str:
     return ACTION_PATH.read_text(encoding="utf-8")
 
 
-def test_the_reader_understands_the_real_files(workflow: str, action: str):
-    # If these fail, the text reader has lost track of the file's layout and the rules
-    # below would be checking nothing.
-    assert _keys(_block(workflow, "jobs", 0), 2) == set(EXPECTED_JOBS)
-    assert _scalar(_job(workflow, "deploy"), "environment", 0) == "production"
-    assert "github.event_name == 'push'" in _job_if(_job(workflow, "deploy"))
-    assert len(_run_scripts(action)) == 2
-    assert any("deploy-mcp.sh" in script for script in _run_scripts(action))
-    uses = [line for line in _code(workflow + "\n" + action).splitlines() if "uses:" in line]
-    assert len(uses) == 6
+def test_the_parser_reads_the_real_files(workflow: str, action: str):
+    # If these fail, the parsed files are not shaped the way the rules below walk them
+    # and those rules would be checking nothing.
+    parsed, composite = _load(workflow), _load(action)
+    assert set(parsed) == {"name", True, "permissions", "concurrency", "jobs"}
+    assert _trigger_names(_triggers(parsed)) == {"push", "schedule", "workflow_dispatch"}
+    assert set(parsed["jobs"]) == set(EXPECTED_JOBS)
+    assert parsed["jobs"]["deploy"]["environment"] == "production"
+    assert "github.event_name == 'push'" in _job_if(_job(parsed, "deploy"))
+    assert "\n" not in _job_if(_job(parsed, "deploy"))
+    assert _run_scripts(parsed) == []
+    assert len(_run_scripts(composite)) == 2
+    assert any("deploy-mcp.sh" in script for script in _run_scripts(composite))
+    assert len(_uses(parsed)) == 4 and len(_uses(composite)) == 2
+    for name in EXPECTED_JOBS:
+        assert len(_steps(_job(parsed, name), "actions/checkout")) == 1
+        assert len(_steps(_job(parsed, name), LOCAL_ACTION)) == 1
 
 
 def test_the_deploy_workflow_keeps_its_protections(workflow: str, action: str):
     assert problems(workflow, action) == []
+
+
+def test_a_quoted_on_key_is_read_like_a_bare_one(workflow: str, action: str):
+    # The bare key parses as the boolean True and the quoted one as a string; a reader
+    # that knew only one would report a correct workflow as having no triggers.
+    assert "\non:\n" in workflow
+    quoted = workflow.replace("\non:\n", '\n"on":\n')
+    assert "on" in _load(quoted) and True not in _load(quoted)
+    assert problems(quoted, action) == []
 
 
 @pytest.mark.parametrize(
@@ -289,14 +350,24 @@ def test_the_deploy_workflow_keeps_its_protections(workflow: str, action: str):
             "  workflow_dispatch:\n  pull_request_target:\n",
             "pull_request",
         ),
+        ("  workflow_dispatch:\n", "  workflow_dispatch:\n  workflow_run:\n", "workflow_run"),
         ("    branches: [main]\n", "    branches: [main, staging]\n", "main branch"),
-        ("permissions: {}\n", "permissions: write-all\n", "permissions"),
+        ("    branches: [main]\n", "    branches: [main]\n    tags: ['v*']\n", "tag filter"),
+        ("permissions: {}\n", "permissions: write-all\n", "top-level permissions"),
+        ("permissions: {}\n", "", "top-level permissions"),
         (
             "      id-token: write\n",
             "      id-token: write\n      packages: write\n",
             "permissions",
         ),
+        (
+            # Flow style, which a reader going by indentation would not have followed.
+            "    permissions:\n      contents: read\n      id-token: write\n",
+            "    permissions: {contents: write, id-token: write}\n",
+            "job deploy: permissions",
+        ),
         ("  cancel-in-progress: false", "  cancel-in-progress: true", "cancelled"),
+        ("  group: pf-helper-deploy", "  group: deploy-${{ github.ref }}", "concurrency group"),
         (
             "    environment: production-refresh\n",
             "    environment: production\n",
@@ -305,6 +376,12 @@ def test_the_deploy_workflow_keeps_its_protections(workflow: str, action: str):
         (
             "    environment: production\n",
             "    environment: ${{ inputs.environment }}\n",
+            "job deploy: environment",
+        ),
+        (
+            # The right name, but no longer a plain string.
+            "    environment: production\n",
+            "    environment:\n      name: production\n",
             "job deploy: environment",
         ),
         (
@@ -327,7 +404,17 @@ def test_the_deploy_workflow_keeps_its_protections(workflow: str, action: str):
         ("      && vars.PF_HELPER_DEPLOY_ENABLED == 'true'\n", "", "switched deploys on"),
         ("@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "@v7", "not pinned"),
         ("@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "@3d3c42e # v7.0.1", "not pinned"),
+        (
+            "@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+            "@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "version in a comment",
+        ),
         ("          persist-credentials: false\n", "", "checkout leaves a token"),
+        (
+            "          persist-credentials: false\n",
+            "          persist-credentials: true\n",
+            "checkout leaves a token",
+        ),
         (
             "${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}",
             "${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}",
@@ -379,9 +466,11 @@ def test_a_loosened_action_is_caught(workflow: str, action: str, old: str, new: 
 def test_github_and_google_agree_on_who_may_deploy(workflow: str, event: str):
     # The job that runs for this event, with the environment it names, must be one
     # Google accepts...
-    running = [name for name in EXPECTED_JOBS if _if_allows(_job_if(_job(workflow, name)), event)]
+    parsed = _load(workflow)
+    running = [name for name in EXPECTED_JOBS if _if_allows(_job_if(_job(parsed, name)), event)]
     assert len(running) == 1, f"{event} starts {running}"
-    environment = _scalar(_job(workflow, running[0]), "environment", 0)
+    environment = _job(parsed, running[0])["environment"]
+    assert isinstance(environment, str)
     claims = {
         "repository_id": REPOSITORY_ID,
         "ref": "refs/heads/main",
@@ -399,21 +488,29 @@ def test_github_and_google_agree_on_who_may_deploy(workflow: str, event: str):
 def test_no_other_workflow_can_reach_the_deploy_credentials():
     # A second workflow naming a deploy environment would be accepted by Google just
     # as this one is; the environment's own protection rules would be all that is left.
-    for path in sorted((REPO / ".github" / "workflows").glob("*.y*ml")):
-        if path == WORKFLOW_PATH:
-            continue
-        code = _code(path.read_text(encoding="utf-8"))
-        assert "id-token" not in code, f"{path.name} asks for an identity token"
-        assert not re.search(r"environment:\s*(name:\s*)?[\"']?production", code), (
-            f"{path.name} names a deploy environment"
-        )
-        assert "google-github-actions" not in code, f"{path.name} authenticates to Google"
+    others = [
+        path
+        for path in sorted((REPO / ".github" / "workflows").glob("*.y*ml"))
+        if path != WORKFLOW_PATH
+    ]
+    assert others, "the CI workflow should be here; the glob has stopped matching"
+    for path in others:
+        parsed = _load(path.read_text(encoding="utf-8"))
+        assert _mapping(parsed.get("jobs")), f"{path.name} did not parse as a workflow"
+        everything = "\n".join(_strings(parsed))
+        assert "id-token" not in everything, f"{path.name} asks for an identity token"
+        assert "google-github-actions" not in everything, f"{path.name} authenticates to Google"
+        for environment in _values(parsed, "environment"):
+            # Either form GitHub accepts: a plain name, or a mapping with `name:`.
+            named = "\n".join(_strings(environment))
+            assert "production" not in named, f"{path.name} names a deploy environment"
+            assert "${{" not in named, f"{path.name} computes its environment's name"
 
 
 def test_bootstrap_prints_exactly_the_variables_the_workflow_reads(workflow: str):
     # The owner sets the variables from what bootstrap.sh prints; a name that differs
     # between the two shows up only as a failed first run.
-    read = set(re.findall(r"vars\.([A-Z_]+)", _code(workflow)))
+    read = set(re.findall(r"vars\.([A-Z_]+)", "\n".join(_strings(_load(workflow)))))
     # The on/off switch is set by hand as the last setup step, not from the bootstrap.
     read.discard("PF_HELPER_DEPLOY_ENABLED")
     bootstrap = (REPO / "deploy" / "gcp" / "bootstrap.sh").read_text(encoding="utf-8")
@@ -436,3 +533,19 @@ def test_cleanup_policy_keeps_what_a_rollback_and_the_service_need():
     # A delete rule with no age would remove a just-pushed image that a keep rule
     # failed to match.
     assert delete[0]["condition"]["olderThan"] == "7d"
+
+
+def test_the_yaml_parser_stays_a_development_dependency():
+    # It is here to read the workflow in tests. The image installs only the runtime
+    # dependencies, so an import from shipped code would fail there and nowhere else.
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    shipped = [
+        *project["project"]["dependencies"],
+        *(name for extra in project["project"]["optional-dependencies"].values() for name in extra),
+    ]
+    assert not [name for name in shipped if "yaml" in name.lower()]
+    assert any(name.lower().startswith("pyyaml") for name in project["dependency-groups"]["dev"])
+    for directory in ("pf_helper", "deploy"):
+        for path in sorted((REPO / directory).rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            assert not re.search(r"^\s*(import|from)\s+yaml\b", source, re.MULTILINE), path
