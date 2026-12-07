@@ -78,7 +78,10 @@ docker run -d --name pf-helper-mcp \
 The server listens on `0.0.0.0:$PORT` (8000 unless you set `PORT`) and serves
 MCP over streamable HTTP at `/mcp`. Every request must carry
 `Authorization: Bearer <token>`; anything else gets `401`. The server refuses
-to start without a token.
+to start (exit status 2) without a token. Clients use `POST` only; a `GET` on
+the endpoint gets `405`. "Serve over HTTP" in the
+[README](../README.md#serve-over-http-remote-clients) describes the server
+itself.
 
 Keep the token you generated: clients need it. For example, with Claude Code:
 
@@ -95,7 +98,11 @@ something that terminates TLS; the server itself speaks plain HTTP.
 |---|---|---|
 | `PF_HELPER_MCP_TOKEN` | yes | The shared bearer token. |
 | `PORT` | no | Port to listen on. Default `8000`. |
-| `PF_HELPER_MCP_ALLOWED_HOSTS` | no | `Host` headers to accept, when the server is reached by a public hostname. |
+| `PF_HELPER_MCP_ALLOWED_HOSTS` | no | Comma-separated `Host` header values to accept, for example `rules.example.com,rules.example.com:*`. Other hosts get `421`. |
+
+The container binds `0.0.0.0`, so unless you set
+`PF_HELPER_MCP_ALLOWED_HOSTS` the `Host` header is not checked and the token is
+the only gate. Set it once you know the public hostname.
 
 ## Run the Discord bot
 
@@ -264,15 +271,20 @@ source.
 
 ## Image sizes
 
-Measured on linux/amd64 on 2026-12-07 (`docker image ls`, uncompressed):
+Measured on linux/amd64 on 2026-12-07, with an index of 35,069 entries
+(`pf2e.db`, 246 MB). "Compressed" is what a registry stores and a host pulls;
+"unpacked" is the space the image's files take once it is pulled.
 
-| Image | Size | Of which |
-|---|---|---|
-| `mcp` | SIZE_MCP | SIZE_NOTES_MCP |
-| `bot`, Claude provider (default) | SIZE_BOT | SIZE_NOTES_BOT |
-| `bot`, API-key provider (`bot,openai` without the Agent SDK) | SIZE_BOT_API | |
+| Image | Compressed | Unpacked | Largest parts, unpacked |
+|---|---|---|---|
+| `mcp` | 108 MB | about 430 MB | index 246 MB, Python environment 65 MB, base image the rest |
+| `bot`, Claude provider (default) | 313 MB | about 860 MB | Python environment 520 MB (the bundled Claude CLI is 428 MB of it), index 246 MB |
+| `bot`, API-key provider (`bot,openai` without the Agent SDK) | 119 MB | about 480 MB | index 246 MB, Python environment 118 MB |
 
-BUILD_TIME_NOTES
+A build from an empty cache took 5 to 8 minutes on a home connection. Nearly
+all of it is the index step (3 to 6 minutes: the clone, a few dozen requests to
+Archives of Nethys, and the indexing itself). A rebuild that reuses the index
+takes well under a minute.
 
 ## How the Dockerfile is put together
 
