@@ -227,6 +227,17 @@ async def test_rejected_request_names_the_model_setting(provider, status):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 404, 422])
+async def test_rejected_tool_request_falls_back_instead_of_failing(provider, status):
+    # A model with no tool support refuses the tools outright. The single-shot engine
+    # sends none, so it must get its turn rather than /ask failing for good.
+    provider.replies.append(_error(status))
+    with pytest.raises(EngineUnavailable):
+        await OpenAiAgentAnswerer(FakeRetriever(), _cfg(provider)).answer("x")
+    assert "tools" in provider.requests[0]["body"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [429, 500, 503])
 async def test_rate_limits_and_outages_fall_back(provider, status):
     provider.replies.append(_error(status))

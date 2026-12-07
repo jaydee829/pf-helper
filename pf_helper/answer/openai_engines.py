@@ -137,6 +137,11 @@ class _Chat:
                 # OpenAI's code for a prompt that is too long. The fallback engine sends less.
                 raise EngineUnavailable(str(exc)) from exc
             _log.warning("/ask provider rejected the request: %s", exc)
+            if tools:
+                # The rejection may be about the tools rather than the request: a model
+                # without tool support (common with local ones) refuses them outright.
+                # The single-shot engine sends none, so let it try before giving up.
+                raise EngineUnavailable(f"rejected a request carrying tools: {exc}") from exc
             raise AnswerError(
                 "error",
                 "The /ask provider rejected the request. Check the model name "
