@@ -21,8 +21,16 @@ from discord import app_commands
 import pf_helper.bot.main as botmain
 from pf_helper.answer import Answer, AnswerConfig, AnswerError
 from pf_helper.answer.service import AnswerResources
+from pf_helper.attribution import COMMUNITY_USE_NOTICE, CONTACT_URL, NOTICE_URL
 from pf_helper.bot.config import BotConfig
-from pf_helper.bot.main import BotResources, build_bot, run_ask, run_lookup, run_search
+from pf_helper.bot.main import (
+    BotResources,
+    build_bot,
+    run_about,
+    run_ask,
+    run_lookup,
+    run_search,
+)
 from pf_helper.config import Config
 from pf_helper.ingest.build import build_index
 from pf_helper.ingest.sources import FoundrySource
@@ -247,9 +255,37 @@ def test_open_keeps_lookup_working_when_ask_cannot_be_set_up(tmp_path, monkeypat
     cfg.core.db_path.unlink()
 
 
-def test_build_bot_registers_the_three_commands(tmp_path):
+def test_build_bot_registers_the_four_commands(tmp_path):
     bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
-    assert {c.name for c in bot.tree.get_commands()} == {"lookup", "search", "ask"}
+    assert {c.name for c in bot.tree.get_commands()} == {"lookup", "search", "ask", "about"}
+
+
+async def test_about_replies_privately_with_the_notice_contact_and_notices_link():
+    interaction = FakeInteraction()
+    await run_about(interaction)
+    kind, args, kwargs = interaction.last
+    assert kind == "response" and not args
+    assert kwargs["ephemeral"] is True
+    description = kwargs["embed"].description
+    assert COMMUNITY_USE_NOTICE in description
+    assert CONTACT_URL in description
+    assert NOTICE_URL in description
+
+
+async def test_about_works_without_an_index_and_is_not_rate_limited(tmp_path):
+    # The notice has to be reachable when nothing else is: no index, /ask used up.
+    bot = build_bot(
+        BotConfig(token="t", ask_per_minute=1, ask_per_hour=1),
+        _answer_cfg(tmp_path),
+        BotResources(retriever=None),
+    )
+    about = bot.tree.get_command("about")
+    assert about.checks == []
+    assert about.parameters == []
+    interaction = FakeInteraction()
+    await about.callback(interaction)
+    assert interaction.last[2]["ephemeral"] is True
+    assert COMMUNITY_USE_NOTICE in interaction.last[2]["embed"].description
 
 
 def test_main_closes_the_resources_when_the_bot_stops(tmp_path, monkeypatch):

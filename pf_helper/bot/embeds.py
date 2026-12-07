@@ -5,8 +5,13 @@ from __future__ import annotations
 import discord
 
 from pf_helper.answer.base import Answer
-from pf_helper.attribution import NOTICE_LINK, footer_text
-from pf_helper.models import EntryDetail, SearchHit
+from pf_helper.attribution import (
+    COMMUNITY_USE_NOTICE,
+    CONTACT_URL,
+    NOTICE_LINK,
+    footer_text,
+)
+from pf_helper.models import EntryDetail, RemasteredIn, SearchHit
 
 _DESC_LIMIT = 4096
 _FIELD_LIMIT = 1024
@@ -21,6 +26,8 @@ _STATS_LIMIT = 1500
 # the text above it has been cut to size, never before: a masked link cut in
 # half shows as raw markdown and goes nowhere.
 _NOTICE_SUFFIX = f"\n\n{NOTICE_LINK}"
+# A note above the entry text (former names, the pointer to remastered rules).
+_NOTE_LIMIT = 300
 
 
 def truncate(text: str, limit: int) -> str:
@@ -49,19 +56,35 @@ def _hit_line(hit: SearchHit) -> str:
     tags = [hit.category]
     if hit.license:
         tags.append(hit.license)
+    if hit.remastered_in:
+        tags.append(f"legacy, see {truncate(hit.remastered_in.name, 60)}")
     former = f" (formerly {', '.join(hit.former_names)})" if hit.former_names else ""
     return f"- {name}{former} · {' · '.join(tags)} — {truncate(hit.excerpt, 120)}"
 
 
+def _remastered_note(pointer: RemasteredIn) -> str:
+    """One line saying the text is legacy and where the remastered rules are."""
+    lead = f"Legacy text. Remastered {pointer.category}: "
+    linked = f"*{lead}[{pointer.name}]({pointer.source_url})*"
+    if pointer.source_url and len(linked) <= _NOTE_LIMIT:
+        return linked
+    # Without the link rather than with half of one: a masked link cut short
+    # shows as raw markdown and goes nowhere.
+    return f"*{truncate(lead + pointer.name, _NOTE_LIMIT - 2)}*"
+
+
 def lookup_embed(detail: EntryDetail) -> discord.Embed:
     """Embed for one entry: its text, statblock fields, links and licence."""
-    former = ""
+    notes = ""
+    if detail.remastered_in:
+        notes += _remastered_note(detail.remastered_in) + "\n\n"
     if detail.former_names:
-        former = truncate(f"*Formerly: {', '.join(detail.former_names)}*", 300) + "\n\n"
+        notes += truncate(f"*Formerly: {', '.join(detail.former_names)}*", _NOTE_LIMIT) + "\n\n"
+    body = truncate(detail.text, _DESC_LIMIT - 200 - len(notes))
     embed = discord.Embed(
         title=detail.name,
         url=detail.source_url or None,
-        description=former + truncate(detail.text, _DESC_LIMIT - 200 - len(former)),
+        description=notes + body,
     )
     embed.add_field(name="Category", value=detail.category, inline=True)
     if detail.level is not None:
@@ -91,8 +114,12 @@ def lookup_embed(detail: EntryDetail) -> discord.Embed:
     overflow = len(embed) - _EMBED_LIMIT
     if overflow > 0:
         # The description is what gives way: the fields hold the statblock and
-        # the notices link, and the footer is the attribution.
-        embed.description = truncate(embed.description, max(0, len(embed.description) - overflow))
+        # the notices link, and the footer is the attribution. Its text goes
+        # first, so that the notes above it (one may hold a link) stay whole.
+        embed.description = notes + truncate(body, max(0, len(body) - overflow))
+        overflow = len(embed) - _EMBED_LIMIT
+        if overflow > 0:
+            embed.description = truncate(notes, max(0, len(notes) - overflow))
     return embed
 
 
@@ -149,3 +176,28 @@ def answer_embed(answer: Answer) -> discord.Embed:
         footer.insert(0, f"answered via {answer.engine}")
     embed.set_footer(text=" · ".join(footer))
     return embed
+
+
+def about_embed() -> discord.Embed:
+    """Embed for /about: what the bot is, Paizo's notice, a contact and the notices.
+
+    It is built from constants alone, so it can be sent when there is no index.
+
+    Returns:
+        The embed. It has no footer: the footer is a pointer to the notice, and
+        this embed holds the notice itself.
+    """
+    return discord.Embed(
+        title="About PF_Helper",
+        description="\n\n".join(
+            (
+                "PF_Helper is a fan-made bot that looks up Pathfinder Second Edition rules.",
+                # Whole and unedited: the Community Use Policy offers no short form.
+                COMMUNITY_USE_NOTICE,
+                f"Contact: {CONTACT_URL}",
+                NOTICE_LINK,
+                "PF_Helper's code is under the MIT License. The game content it shows "
+                "is not: it stays under its publishers' licences.",
+            )
+        ),
+    )

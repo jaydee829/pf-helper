@@ -467,3 +467,97 @@ def test_foundry_former_name_needs_exactly_one_entry_with_the_current_name(tmp_p
         "current name not in Foundry": 2,
     }
     assert not src.former_names
+
+
+def _class_links(tmp_path, docs):
+    from pf_helper.ingest.aon_links import build_link_index
+
+    links = tmp_path / "links"
+    links.mkdir()
+    (links / "class.json").write_text(json.dumps(docs), encoding="utf-8")
+    return build_link_index(links)
+
+
+_CHAMPION_LINKS = [
+    {"id": "class-56", "name": "Champion", "url": "/Classes.aspx?ID=56"},
+    {"id": "class-57", "name": "Cleric", "url": "/Classes.aspx?ID=57"},
+    {"id": "class-4", "name": "Champion", "url": "/Classes.aspx?ID=4", "remaster_id": ["class-56"]},
+]
+
+_CHAMPION_FEATURES = [
+    # Kept: the remastered Champion has no feature called Divine Ally.
+    {
+        "id": "class-feature-1",
+        "name": "Divine Ally",
+        "class": "Champion",
+        "remaster_id": ["class-56"],
+    },
+    # Left out: the remastered class has a feature of the same name.
+    {
+        "id": "class-feature-2",
+        "name": "Deity and Cause",
+        "class": "Champion",
+        "remaster_id": ["class-56"],
+    },
+    {"id": "class-feature-3", "name": "Deity and Cause", "class": "Champion"},
+]
+
+
+def test_kept_legacy_class_feature_points_at_its_remastered_class(tmp_path):
+    aon = tmp_path / "aon"
+    aon.mkdir()
+    _aon_dir(aon, "class-feature", [dict(d) for d in _CHAMPION_FEATURES])
+    src = AonSource(aon, _class_links(tmp_path, _CHAMPION_LINKS))
+    entries = {e.name: e for e in src.iter_entries()}
+    assert set(entries) == {"Divine Ally", "Deity and Cause"}
+    pointer = entries["Divine Ally"].remastered_in
+    assert (pointer.name, pointer.category, pointer.source_url) == (
+        "Champion",
+        "class",
+        "https://2e.aonprd.com/Classes.aspx?ID=56",
+    )
+    # The legacy text is still there, still marked legacy, and not an alias.
+    assert entries["Divine Ally"].license == "OGL"
+    assert entries["Divine Ally"].former_names == ()
+    assert entries["Deity and Cause"].remastered_in is None
+    assert entries["Deity and Cause"].former_names == ()
+    assert src.report.kept_legacy == {"class-feature": 1}
+    assert not src.report.pointer_unresolved
+
+
+def test_kept_legacy_entry_has_no_pointer_without_a_link_index(tmp_path):
+    _aon_dir(tmp_path, "class-feature", [dict(d) for d in _CHAMPION_FEATURES])
+    src = AonSource(tmp_path)
+    entries = {e.name: e for e in src.iter_entries()}
+    assert entries["Divine Ally"].remastered_in is None
+    assert sum(src.report.pointer_unresolved.values()) == 1
+
+
+def test_pointer_needs_exactly_one_live_target(tmp_path):
+    aon = tmp_path / "aon"
+    aon.mkdir()
+    _aon_dir(
+        aon,
+        "class-feature",
+        [
+            # Its target is not a live entry in the link cache.
+            {"id": "class-feature-1", "name": "Gone", "class": "X", "remaster_id": ["class-999"]},
+            # Its target is itself a superseded entry.
+            {"id": "class-feature-2", "name": "Stale", "class": "X", "remaster_id": ["class-4"]},
+            # Two different targets: nothing says which one to read.
+            {
+                "id": "class-feature-3",
+                "name": "Split",
+                "class": "X",
+                "remaster_id": ["class-56", "class-57"],
+            },
+            # AON's placeholder is not a link, so there is nothing to resolve or count.
+            {"id": "class-feature-4", "name": "Never", "class": "X", "remaster_id": ["0"]},
+        ],
+    )
+    src = AonSource(aon, _class_links(tmp_path, _CHAMPION_LINKS))
+    entries = {e.name: e for e in src.iter_entries()}
+    assert set(entries) == {"Gone", "Stale", "Split", "Never"}
+    assert all(e.remastered_in is None for e in entries.values())
+    assert sum(src.report.pointer_unresolved.values()) == 3
+    assert len(src.report.pointer_unresolved) == 2

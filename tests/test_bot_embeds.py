@@ -11,7 +11,7 @@ from pf_helper.bot.embeds import (
     truncate,
 )
 from pf_helper.bot.main import _close_names
-from pf_helper.models import EntryDetail, SearchHit
+from pf_helper.models import EntryDetail, RemasteredIn, SearchHit
 
 
 def test_bot_config_requires_token(monkeypatch):
@@ -170,3 +170,84 @@ def test_search_embed_marks_licence_and_former_names_per_hit():
     # No link to give: the name is shown plain rather than as an empty link.
     assert second.startswith("- **Old Feat** · feat · OGL")
     assert third.startswith("- **Rule** · rules — ")
+
+
+_CHAMPION = RemasteredIn(
+    name="Champion", category="class", source_url="https://2e.aonprd.com/Classes.aspx?ID=56"
+)
+
+
+def _legacy_detail(**overrides) -> EntryDetail:
+    base = dict(
+        id="class-feature:divine-ally",
+        name="Divine Ally",
+        category="class-feature",
+        text="Your devotion attracts a spirit of your deity's alignment.",
+        license="OGL",
+        remastered_in=_CHAMPION,
+    )
+    base.update(overrides)
+    return EntryDetail(**base)
+
+
+def test_lookup_embed_points_legacy_text_at_the_remastered_class():
+    e = lookup_embed(_legacy_detail())
+    assert e.description.startswith(
+        "*Legacy text. Remastered class: [Champion](https://2e.aonprd.com/Classes.aspx?ID=56)*\n\n"
+    )
+    assert "attracts a spirit" in e.description
+    assert e.title == "Divine Ally"
+    assert e.footer.text.startswith("OGL (legacy) · ")
+
+
+def test_lookup_embed_names_the_remastered_class_plainly_without_a_link():
+    pointer = RemasteredIn(name="Champion", category="class")
+    e = lookup_embed(_legacy_detail(remastered_in=pointer))
+    assert e.description.startswith("*Legacy text. Remastered class: Champion*\n\n")
+    # A link too long to show whole is dropped rather than cut in half.
+    long_url = RemasteredIn(
+        name="Champion", category="class", source_url="https://2e.aonprd.com/x?" + "q" * 400
+    )
+    e = lookup_embed(_legacy_detail(remastered_in=long_url))
+    assert e.description.startswith("*Legacy text. Remastered class: Champion*\n\n")
+
+
+def test_lookup_embed_keeps_the_pointer_whole_within_discord_limits():
+    line = "*Legacy text. Remastered class: [Champion](https://2e.aonprd.com/Classes.aspx?ID=56)*"
+    for stats in (
+        {f"Stat {i}": "x" * 60 for i in range(12)},
+        # Large enough that the description has to give way to stay under 6,000.
+        {f"Stat {i}": "x" * 900 for i in range(30)},
+    ):
+        e = lookup_embed(
+            _legacy_detail(
+                text="rules " * 5000,
+                traits=["huge"] * 40,
+                stats=stats,
+                source_book="Core Rulebook",
+                source_url="https://2e.aonprd.com/Classes.aspx?ID=4",
+                former_names=["Old Name"],
+            )
+        )
+        assert e.description.startswith(line)
+        assert len(e.description) <= 4096
+        assert len(e) <= 6000
+
+
+def test_search_embed_marks_a_legacy_hit_with_its_remastered_class():
+    hits = [
+        SearchHit(
+            id="class-feature:divine-ally",
+            name="Divine Ally",
+            category="class-feature",
+            excerpt="Your devotion...",
+            license="OGL",
+            remastered_in=_CHAMPION,
+        ),
+        SearchHit(id="rules:r", name="Rule", category="rules", excerpt="r..."),
+    ]
+    first, second = search_embeds(hits).description.splitlines()[:2]
+    assert first.startswith(
+        "- **Divine Ally** · class-feature · OGL · legacy, see Champion — Your devotion"
+    )
+    assert "legacy" not in second

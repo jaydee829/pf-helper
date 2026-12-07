@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 from pf_helper.ingest.aon_clean import clean_aon
 from pf_helper.ingest.clean import clean_text
 from pf_helper.ingest.extract import extract_stats
-from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry
+from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
 CATEGORY_MAP: dict[str, str] = {
@@ -235,12 +235,16 @@ class AonReport:
         kept_legacy: Kept; nothing in the caches replaces the document.
         former_names: Old names attached to replacements, by the replacement's
             category. Lower than `renamed` where an old name was not usable.
+        pointer_unresolved: Kept legacy documents given no pointer to a
+            remastered entry, by reason. The build drops further pointers whose
+            target is not in the index; those are counted there.
     """
 
     duplicates: Counter[str] = field(default_factory=Counter)
     renamed: Counter[str] = field(default_factory=Counter)
     kept_legacy: Counter[str] = field(default_factory=Counter)
     former_names: Counter[str] = field(default_factory=Counter)
+    pointer_unresolved: Counter[str] = field(default_factory=Counter)
 
     @property
     def skipped(self) -> Counter[str]:
@@ -260,22 +264,31 @@ class AonSource(Source):
     name is kept on it as a former name. A legacy document whose replacement is
     not in the caches is the only copy there is, so it stays (marked OGL).
 
+    Such a kept document is usually a legacy class feature, which AON links to
+    the remastered class as a whole. Where the link index knows that class, the
+    entry carries a pointer to it (`Entry.remastered_in`): the legacy text stays
+    under its own name and says where the current rules are. The build keeps
+    the pointer only if its target is in the index.
+
     Attributes:
         report: Counts from the most recent `iter_entries` pass.
     """
 
-    def __init__(self, aon_dir: str | Path):
+    def __init__(self, aon_dir: str | Path, link_index: AonLinkIndex | None = None):
         self.aon_dir = Path(aon_dir)
+        self._link_index = link_index
         self.report = AonReport()
 
     def iter_entries(self) -> Iterator[Entry]:
         docs = list(self._iter_docs())
         self.report = AonReport()
-        skip, former_names = self._plan(docs)
+        skip, former_names, pointers = self._plan(docs)
         for position, doc in enumerate(docs):
             if position in skip:
                 continue
-            yield self._to_entry(doc, tuple(former_names.get(doc["id"], ())))
+            entry = self._to_entry(doc, tuple(former_names.get(doc["id"], ())))
+            pointer = pointers.get(position)
+            yield replace(entry, remastered_in=pointer) if pointer else entry
 
     def _iter_docs(self) -> Iterator[dict]:
         for category in AON_CATEGORIES:
@@ -298,12 +311,31 @@ class AonSource(Source):
                 ):
                     yield doc
 
-    def _plan(self, docs: list[dict]) -> tuple[set[int], dict[str, list[str]]]:
-        """Decide which documents to leave out and which former names to attach.
+    def _pointer(self, targets: tuple[str, ...]) -> RemasteredIn | None:
+        """Where a kept legacy document's `remaster_id` leads, if to one place."""
+        if self._link_index is None:
+            self.report.pointer_unresolved["no AON link cache to resolve the target"] += 1
+            return None
+        found = {self._link_index.live_entry(t) for t in targets}
+        if None in found:
+            self.report.pointer_unresolved["target is not a current entry in the link cache"] += 1
+            return None
+        if len(found) != 1:
+            # Two targets give the reader two places to look and no way to choose.
+            self.report.pointer_unresolved["more than one target"] += 1
+            return None
+        ((category, name, url),) = found
+        return RemasteredIn(name=name, category=category, source_url=url)
+
+    def _plan(
+        self, docs: list[dict]
+    ) -> tuple[set[int], dict[str, list[str]], dict[int, RemasteredIn]]:
+        """Decide which documents to leave out and what to attach to the rest.
 
         Returns:
-            The positions in ``docs`` to skip, and former names keyed by the AON
-            id of the document that carries them.
+            The positions in ``docs`` to skip; former names keyed by the AON id
+            of the document that carries them; and, by position, the pointer a
+            kept legacy document carries to its remastered entry.
         """
         live = {doc["id"]: doc for doc in docs if not remaster_targets(doc)}
         live_names: dict[str, set[str]] = {}
@@ -314,6 +346,7 @@ class AonSource(Source):
                 live_class_features.add((doc["category"], doc["class"], _slug(doc["name"])))
 
         skip: set[int] = set()
+        pointers: dict[int, RemasteredIn] = {}
         # (category, old name slug) -> {replacement id: old name as written}
         claims: dict[tuple[str, str], dict[str, str]] = {}
         for position, doc in enumerate(docs):
@@ -339,6 +372,9 @@ class AonSource(Source):
                 self.report.duplicates[category] += 1
             else:
                 self.report.kept_legacy[category] += 1
+                pointer = self._pointer(targets)
+                if pointer:
+                    pointers[position] = pointer
 
         former_names: dict[str, list[str]] = {}
         for (category, old), by_replacement in claims.items():
@@ -351,7 +387,7 @@ class AonSource(Source):
             ((replacement_id, name),) = by_replacement.items()
             former_names.setdefault(replacement_id, []).append(name)
             self.report.former_names[category] += 1
-        return skip, former_names
+        return skip, former_names, pointers
 
     def _to_entry(self, doc: dict, former_names: tuple[str, ...] = ()) -> Entry:
         name, category, aon_id = doc["name"], doc["category"], doc["id"]

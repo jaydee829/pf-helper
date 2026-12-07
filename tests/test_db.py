@@ -329,3 +329,98 @@ def test_index_built_before_the_new_columns_still_opens_and_reads(tmp_path):
         assert db.row_former_names(hit) == []
     finally:
         conn.close()
+
+
+def test_remastered_in_roundtrips(tmp_path):
+    from pf_helper.models import RemasteredIn
+
+    pointer = RemasteredIn(
+        name="Champion", category="class", source_url="https://2e.aonprd.com/Classes.aspx?ID=56"
+    )
+    conn = db.connect(tmp_path / "t.db")
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                _entry(
+                    id="class-feature:divine-ally",
+                    name="Divine Ally",
+                    category="class-feature",
+                    license="OGL",
+                    remastered_in=pointer,
+                ),
+                _entry(),
+            ],
+        )
+        assert db.row_remastered_in(db.get_by_name(conn, "Divine Ally")) == pointer
+        assert db.row_remastered_in(db.get_by_name(conn, "Frightened")) is None
+        (hit,) = db.fts_search(conn, "divine", limit=5)
+        assert db.row_remastered_in(hit) == pointer
+        # The pointer is not a name of the entry: the class must not be found by it,
+        # nor the feature by the class's name.
+        assert db.get_by_name(conn, "Champion") is None
+        assert db.fts_search(conn, "champion", limit=5) == []
+    finally:
+        conn.close()
+
+
+def test_row_remastered_in_ignores_a_value_it_cannot_read(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    try:
+        db.create_schema(conn)
+        db.insert_entries(conn, [_entry()])
+        for bad in ("not json", "[]", '{"name": "Champion"}', ""):
+            conn.execute("UPDATE entries SET remastered_in = ?", (bad,))
+            assert db.row_remastered_in(db.get_by_name(conn, "Frightened")) is None
+    finally:
+        conn.close()
+
+
+def _index_without_remastered_in(path: Path) -> Path:
+    """An index as built after `license` and `former_names`, before `remastered_in`."""
+    old = sqlite3.connect(path)
+    old.executescript(
+        "CREATE TABLE entries (id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,"
+        " traits TEXT NOT NULL, level INTEGER, source_book TEXT, text TEXT NOT NULL,"
+        " stats_json TEXT NOT NULL DEFAULT '[]', source_url TEXT NOT NULL DEFAULT '',"
+        " license TEXT, former_names TEXT NOT NULL DEFAULT '', raw_json TEXT NOT NULL);"
+        "CREATE VIRTUAL TABLE entries_fts USING fts5(name, category UNINDEXED, traits, text,"
+        " former_names, content='entries', content_rowid='rowid');"
+        "INSERT INTO entries VALUES ('class-feature:divine-ally', 'Divine Ally',"
+        " 'class-feature', '', 3, 'Core Rulebook', 'Your devotion attracts a spirit.', '[]',"
+        " 'https://2e.aonprd.com/Classes.aspx?ID=4', 'OGL', '', '{}');"
+        "INSERT INTO entries VALUES ('trait:spellshape', 'Spellshape', 'trait', '', NULL,"
+        " 'Player Core', 'Actions that tweak your spells.', '[]', '', 'ORC', 'Metamagic', '{}');"
+        "INSERT INTO entries_fts(entries_fts) VALUES('rebuild');"
+    )
+    old.commit()
+    old.close()
+    return path
+
+
+def test_index_built_before_remastered_in_still_opens_and_reads(tmp_path):
+    for build in (_index_without_new_columns, _index_without_remastered_in):
+        path = tmp_path / f"{build.__name__}.db"
+        conn = db.open_index(build(path))
+        try:
+            rows = conn.execute("SELECT * FROM entries").fetchall()
+            hits = db.fts_search(conn, "fear spirit spells", limit=5)
+            assert rows and hits
+            assert all(db.row_remastered_in(row) is None for row in rows + hits)
+        finally:
+            conn.close()
+
+
+def test_index_built_before_remastered_in_keeps_its_licence_and_former_names(tmp_path):
+    conn = db.open_index(_index_without_remastered_in(tmp_path / "pf2e.db"))
+    try:
+        row = db.get_by_name(conn, "Metamagic")
+        assert (row["name"], db.row_license(row), db.row_former_names(row)) == (
+            "Spellshape",
+            "ORC",
+            ["Metamagic"],
+        )
+        assert db.row_license(db.get_by_name(conn, "Divine Ally")) == "OGL"
+    finally:
+        conn.close()

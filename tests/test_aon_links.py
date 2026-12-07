@@ -191,3 +191,38 @@ def test_unreplaced_legacy_entry_does_not_make_a_current_entrys_link_ambiguous(t
     _write(tmp_path, "heritage", [{"name": "Aasimar", "url": "/Heritages.aspx?ID=300"}])
     idx = build_link_index(tmp_path)
     assert idx.url_for("ancestry", "Aasimar") == "https://2e.aonprd.com/Heritages.aspx?ID=300"
+
+
+def test_live_entry_resolves_an_aon_id_to_the_current_entry(tmp_path):
+    _write(
+        tmp_path,
+        "class",
+        [
+            {"id": "class-56", "name": "Champion", "url": "/Classes.aspx?ID=56"},
+            # A cache fetched before `id` was projected: the id comes from the link.
+            {"name": "Cleric", "url": "/Classes.aspx?ID=33"},
+            {
+                "id": "class-4",
+                "name": "Champion",
+                "url": "/Classes.aspx?ID=4",
+                "remaster_id": ["class-56"],
+            },
+        ],
+    )
+    _write(tmp_path, "heritage", [{"id": "heritage-9", "name": "Aasimar", "url": "/H.aspx?ID=9"}])
+    idx = build_link_index(tmp_path)
+    assert idx.live_entry("class-56") == (
+        "class",
+        "Champion",
+        "https://2e.aonprd.com/Classes.aspx?ID=56",
+    )
+    assert idx.live_entry("class-33") == (
+        "class",
+        "Cleric",
+        "https://2e.aonprd.com/Classes.aspx?ID=33",
+    )
+    # A superseded entry is not somewhere to send a reader for current rules.
+    assert idx.live_entry("class-4") is None
+    assert idx.live_entry("class-999") is None
+    # Foundry files heritages under 'ancestry', and that is where the index has them.
+    assert idx.live_entry("heritage-9")[0] == "ancestry"

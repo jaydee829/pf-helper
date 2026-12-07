@@ -5,6 +5,11 @@ The full notices (ORC Notice, Open Game License copy, per-book credits) live in
 tool result cannot hold them. The MCP server carries one paragraph that names
 the owner, the licences and the sources; a Discord embed carries a one-line
 footer and, in its body, a link to the notices.
+
+Paizo's Community Use Policy notice is the exception: it is short, and the
+policy asks for it "in a legible/accessible form in each project, product, or
+on each website". So each served product carries it whole, once: the MCP
+server in its instructions, the Discord bot in its `/about` reply.
 """
 
 from __future__ import annotations
@@ -15,9 +20,21 @@ from pf_helper.models import LICENSE_OGL, LICENSE_ORC
 # the notices describe the content, which is the same whoever hosts it.
 NOTICE_URL = "https://github.com/jaydee829/pf-helper/blob/main/NOTICE.md"
 
-# "not published, endorsed, or specifically approved by Paizo" is the wording of
-# Paizo's Community Use Policy notice; keep it intact if this line is edited.
-_UNOFFICIAL = "PF_Helper is not published, endorsed, or specifically approved by Paizo."
+# The notice of Paizo's Community Use Policy (as last updated 2024-08-22), with
+# PF_Helper as the product name. The policy gives this wording and no shorter
+# form, so it is not to be reworded or cut; tests hold it to the policy's text
+# and to the copy in NOTICE.md.
+COMMUNITY_USE_NOTICE = (
+    "PF_Helper uses trademarks and/or copyrights owned by Paizo Inc., used under "
+    "Paizo's Community Use Policy (paizo.com/licenses/communityuse). We are "
+    "expressly prohibited from charging you to use or access this content. "
+    "PF_Helper is not published, endorsed, or specifically approved by Paizo. "
+    "For more information about Paizo Inc. and Paizo products, visit paizo.com."
+)
+
+# The policy asks for "up-to-date contact information in a visible location".
+# Like NOTICE_URL this is the upstream project's, and the same one NOTICE.md gives.
+CONTACT_URL = "https://github.com/jaydee829/pf-helper/issues"
 
 # A Discord footer shows neither markdown nor links, so the link to the notices
 # goes in the embed body, where a masked link is clickable.
@@ -49,14 +66,18 @@ def footer_text(license: str | None = None) -> str:
 
 SERVER_INSTRUCTIONS = (
     "PF_Helper serves Pathfinder Second Edition rules text for lookup. "
-    f"{_UNOFFICIAL} The rules content is owned by Paizo Inc. and the other "
+    f"{COMMUNITY_USE_NOTICE} Contact for this project: {CONTACT_URL}. "
+    "The rules content is owned by Paizo Inc. and the other "
     "publishers credited in the notices, and is published under the ORC License "
     "(remastered content) or the Open Game License 1.0a (legacy content). It "
     "reaches this server through the FoundryVTT pf2e system and Archives of "
     "Nethys. Each entry's `license` field says which of the two licences it is "
     "under (`ORC` or `OGL`; null when unknown): tell the user when you answer "
     "from a legacy (OGL) entry. `former_names` lists what a renamed entry used "
-    "to be called. Cite each entry's `source_url` when you answer from it. The "
+    "to be called. `remastered_in`, when set, marks legacy text whose class was "
+    "remastered without a feature of that name: look up the entry it names for "
+    "the current rules and say that the text is legacy. Cite each entry's "
+    "`source_url` when you answer from it. The "
     f"required notices and credits are at {NOTICE_URL}; point people there if "
     "they ask about licensing or reuse."
 )

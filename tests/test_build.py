@@ -7,6 +7,7 @@ import pf_helper.ingest.build as build_mod
 from pf_helper.config import Config
 from pf_helper.ingest.build import build_index
 from pf_helper.ingest.sources import AonSource, FoundrySource, Source
+from pf_helper.models import Entry, RemasteredIn
 from pf_helper.retrieval.fts5 import Fts5Retriever
 from pf_helper.store import db
 
@@ -218,3 +219,144 @@ def test_foundry_entry_is_reachable_by_the_name_aon_says_it_used_to_have(tmp_pat
     assert lines[0] == "Attached 1 former names to Foundry entries:"
     assert any("old name is still an entry" in line for line in lines)
     assert build_mod.foundry_report_lines(FoundrySource(packs)) == []
+
+
+def _class_pack(packs, classes):
+    folder = packs / "pf2e" / "classes"
+    folder.mkdir(parents=True)
+    for doc_id, name in classes:
+        doc = {
+            "_id": doc_id,
+            "name": name,
+            "type": "class",
+            "system": {
+                "description": {"value": f"<p>{name} class text.</p>"},
+                "publication": {"license": "ORC", "title": "Player Core 2"},
+            },
+        }
+        (folder / f"{doc_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _legacy_feature_build(tmp_path, classes, link_docs):
+    """Build an index holding one kept legacy Champion feature. Returns (cfg, report)."""
+    packs = tmp_path / "packs"
+    _class_pack(packs, classes)
+    links = tmp_path / "links"
+    links.mkdir()
+    (links / "class.json").write_text(json.dumps(link_docs), encoding="utf-8")
+    aon_dir = tmp_path / "aon-cache"
+    _write_aon(
+        aon_dir,
+        "class-feature",
+        [
+            {
+                "id": "class-feature-1",
+                "name": "Divine Ally",
+                "class": "Champion",
+                "url": "/Classes.aspx?ID=4&Feature=1",
+                "remaster_id": ["class-56"],
+            }
+        ],
+    )
+    link_index = build_mod.build_link_index(links)
+    cfg = Config(data_dir=tmp_path / "data")
+    report = build_mod.PointerReport()
+    build_index(
+        cfg, [FoundrySource(packs, link_index), AonSource(aon_dir, link_index)], pointers=report
+    )
+    return cfg, report
+
+
+_CHAMPION_LINK = {"id": "class-56", "name": "Champion", "url": "/Classes.aspx?ID=56"}
+
+
+def test_kept_legacy_feature_points_at_the_remastered_class_after_a_build(tmp_path):
+    cfg, report = _legacy_feature_build(tmp_path, [("c1", "Champion")], [_CHAMPION_LINK])
+    retriever = Fts5Retriever(cfg.db_path)
+    try:
+        detail = retriever.get("Divine Ally", category=None)
+        # Still the legacy entry itself, not the class under an old name.
+        assert (detail.name, detail.category, detail.license) == (
+            "Divine Ally",
+            "class-feature",
+            "OGL",
+        )
+        assert "Text of Divine Ally" in detail.text
+        assert detail.remastered_in.model_dump() == {
+            "name": "Champion",
+            "category": "class",
+            "source_url": "https://2e.aonprd.com/Classes.aspx?ID=56",
+        }
+        (hit,) = retriever.search("divine ally", "class-feature", 5)
+        assert hit.remastered_in == detail.remastered_in
+        champion = retriever.get("Champion", category="class")
+        assert champion.remastered_in is None and champion.former_names == []
+    finally:
+        retriever.close()
+    assert report.attached == {"Champion": 1}
+    assert not report.dropped
+    lines = build_mod.pointer_report_lines(report)
+    assert lines[0].startswith("Pointed 1 kept legacy AON entries at the remastered entry")
+    assert "Champion" in lines[1]
+
+
+def test_pointer_is_dropped_when_its_target_is_not_in_the_index(tmp_path):
+    cfg, report = _legacy_feature_build(tmp_path, [("c1", "Cleric")], [_CHAMPION_LINK])
+    retriever = Fts5Retriever(cfg.db_path)
+    try:
+        assert retriever.get("Divine Ally", category=None).remastered_in is None
+    finally:
+        retriever.close()
+    assert not report.attached
+    assert sum(report.dropped.values()) == 1
+    assert any("1" in line for line in build_mod.pointer_report_lines(report))
+
+
+def test_pointer_is_dropped_when_its_target_name_is_not_unique_in_the_index(tmp_path):
+    cfg, report = _legacy_feature_build(
+        tmp_path, [("c1", "Champion"), ("c2", "Champion")], [_CHAMPION_LINK]
+    )
+    retriever = Fts5Retriever(cfg.db_path)
+    try:
+        assert retriever.get("Divine Ally", category=None).remastered_in is None
+    finally:
+        retriever.close()
+    assert not report.attached
+    assert sum(report.dropped.values()) == 1
+
+
+def test_build_without_a_pointer_report_still_resolves_pointers(tmp_path):
+    packs = tmp_path / "packs"
+    _class_pack(packs, [("c1", "Champion")])
+    pointer = RemasteredIn(name="champion", category="class")
+
+    class OneLegacyEntry(Source):
+        def iter_entries(self):
+            yield Entry(
+                id="class-feature:divine-ally",
+                name="Divine Ally",
+                category="class-feature",
+                traits=(),
+                level=3,
+                source_book="Core Rulebook",
+                text="Legacy text.",
+                raw_json="{}",
+                remastered_in=pointer,
+            )
+
+    cfg = Config(data_dir=tmp_path / "data")
+    # Listed before its target: the order of the sources must not matter.
+    build_index(cfg, [OneLegacyEntry(), FoundrySource(packs)])
+    retriever = Fts5Retriever(cfg.db_path)
+    try:
+        resolved = retriever.get("Divine Ally", category=None).remastered_in
+        # The name is the indexed entry's, so it is one a lookup will find; the
+        # link is the one that entry is served with.
+        assert resolved.name == "Champion"
+        assert resolved.source_url == retriever.get("Champion", category="class").source_url
+    finally:
+        retriever.close()
+
+
+def test_pointer_report_lines_stay_quiet_when_there_is_nothing_to_say():
+    assert build_mod.pointer_report_lines(build_mod.PointerReport()) == []

@@ -1,15 +1,24 @@
+import re
 from pathlib import Path
 
 from pf_helper import server
 from pf_helper.answer.base import Answer
 from pf_helper.attribution import (
+    COMMUNITY_USE_NOTICE,
+    CONTACT_URL,
     FOOTER_ATTRIBUTION,
     FOOTER_MAX_LENGTH,
     NOTICE_LINK,
     NOTICE_URL,
     footer_text,
 )
-from pf_helper.bot.embeds import answer_embed, lookup_embed, lookup_miss_embed, search_embeds
+from pf_helper.bot.embeds import (
+    about_embed,
+    answer_embed,
+    lookup_embed,
+    lookup_miss_embed,
+    search_embeds,
+)
 from pf_helper.models import EntryDetail, SearchHit
 
 REPO = Path(__file__).parent.parent
@@ -201,7 +210,87 @@ def test_mcp_server_instructions_carry_attribution():
     assert NOTICE_URL in instructions
 
 
+def test_mcp_server_instructions_carry_the_whole_community_use_notice_and_a_contact():
+    instructions = server.mcp.instructions
+    assert COMMUNITY_USE_NOTICE in instructions
+    assert CONTACT_URL in instructions
+
+
 def test_mcp_server_instructions_explain_the_licence_field():
     instructions = server.mcp.instructions
     assert "`license`" in instructions and "legacy (OGL)" in instructions
     assert "`former_names`" in instructions
+
+
+def test_mcp_server_instructions_explain_the_remastered_in_field():
+    instructions = server.mcp.instructions
+    assert "`remastered_in`" in instructions and "current rules" in instructions
+
+
+# The notice as Paizo's Community Use Policy (last updated 2024-08-22) words it,
+# with its placeholder left in. Typed out here rather than built from the
+# constant, so an edit to the constant alone fails.
+_PLACEHOLDER = "[This website, product name, Twitch show title, etc.]"
+_POLICY_NOTICE = (
+    f"{_PLACEHOLDER} uses trademarks and/or copyrights owned by Paizo Inc., used "
+    "under Paizo's Community Use Policy (paizo.com/licenses/communityuse). We are "
+    "expressly prohibited from charging you to use or access this content. "
+    f"{_PLACEHOLDER} is not published, endorsed, or specifically approved by Paizo. "
+    "For more information about Paizo Inc. and Paizo products, visit paizo.com."
+)
+
+
+def _one_line(markdown: str) -> str:
+    """Markdown as running text: unwrapped, with block-quote markers dropped."""
+    return " ".join(markdown.replace(">", " ").split())
+
+
+def test_community_use_notice_is_the_policy_wording_with_the_product_named():
+    assert COMMUNITY_USE_NOTICE == _POLICY_NOTICE.replace(_PLACEHOLDER, "PF_Helper")
+
+
+def test_community_use_notice_matches_notice_md_sentence_for_sentence():
+    # NOTICE.md makes the last "paizo.com" a link; that does not change the wording.
+    notice_md = _one_line((REPO / "NOTICE.md").read_text(encoding="utf-8"))
+    notice_md = notice_md.replace("[paizo.com](https://paizo.com)", "paizo.com")
+    sentences = re.split(r"(?<=\.) (?=[A-Z])", COMMUNITY_USE_NOTICE)
+    assert len(sentences) == 4
+    for sentence in sentences:
+        assert sentence in notice_md, sentence
+    assert COMMUNITY_USE_NOTICE in notice_md
+
+
+def test_contact_is_the_one_notice_md_gives():
+    assert CONTACT_URL.startswith("https://")
+    assert f"<{CONTACT_URL}>" in (REPO / "NOTICE.md").read_text(encoding="utf-8")
+
+
+def test_about_embed_carries_the_whole_notice_contact_and_notices_link():
+    embed = about_embed()
+    assert COMMUNITY_USE_NOTICE in embed.description
+    assert CONTACT_URL in embed.description
+    assert NOTICE_LINK in embed.description
+    assert "MIT" in embed.description
+    assert len(embed.description) <= 4096
+    assert len(embed) <= 6000
+
+
+def test_about_embed_says_what_the_bot_is_before_the_notice():
+    first, rest = about_embed().description.split("\n", 1)
+    assert "Pathfinder Second Edition" in first
+    assert COMMUNITY_USE_NOTICE in rest
+
+
+def test_about_embed_claims_no_endorsement_or_compliance():
+    text = about_embed().description.replace(COMMUNITY_USE_NOTICE, "").lower()
+    for claim in ("official", "endorsed", "approved", "compliant", "complies", "licensed by"):
+        assert claim not in text
+
+
+def test_setup_guide_gives_the_notice_as_the_profile_description():
+    guide = _one_line((REPO / "docs" / "discord-bot-setup.md").read_text(encoding="utf-8"))
+    assert COMMUNITY_USE_NOTICE in guide
+    # What the guide says of Discord's 400-character application description.
+    assert f"The notice is {len(COMMUNITY_USE_NOTICE)} characters" in guide
+    assert len(COMMUNITY_USE_NOTICE) <= 400
+    assert "`/about`" in guide
