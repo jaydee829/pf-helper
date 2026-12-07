@@ -3,8 +3,9 @@
 # image, push it to Artifact Registry and deploy it by digest. Used for the first
 # deploy, before the GitHub workflow exists; safe to run again.
 #
-# DRAFT: written from documentation and tested against fake `gcloud`, `docker` and
-# `curl` only. It has not yet been run against a real project. See README.md here.
+# First run against a real project on 2026-12-07; Claude Code then connected to the
+# deployed server. A re-deploy over an existing service is still untested. See
+# README.md here.
 #
 # The access token is never read, printed or put on a command line: Cloud Run reads
 # it from Secret Manager, and this script only names the secret and a version number.
@@ -182,7 +183,7 @@ secret_version() {
   printf '%s' "$newest"
 }
 
-# UNVERIFIED: the `metadata.name` field. If it is wrong the service always looks
+# UNVERIFIED for a service that exists: the `metadata.name` field. If it is wrong the service always looks
 # new, which costs one extra revision per run and nothing else.
 service_exists() {
   local out
@@ -194,7 +195,7 @@ service_exists() {
 # Every run.app hostname the service answers on, one per line. A service has two:
 # the deterministic one (SERVICE-PROJECT_NUMBER.REGION.run.app) and an older
 # hash-based one, and a client may have been given either.
-# UNVERIFIED: that the describe output lists both forms. The hostnames are scraped
+# The describe output listed both forms on the first real deploy. The hostnames are scraped
 # from the whole JSON rather than read from one named field, so any form the API
 # reports is picked up; a form it does not report is answered with 421 by the
 # server's Host check, which fails closed.
@@ -380,8 +381,8 @@ main() {
   # The deterministic hostname is known before the service exists, so even the
   # first revision starts with Host checking on. Any other hostname can only be
   # read back from the service, hence the second step after the deploy.
-  # UNVERIFIED: that Cloud Run forwards the hostname the client used, without a
-  # port, as the Host header. If not, authenticated requests are answered 421.
+  # Cloud Run forwards the hostname the client used, without a port, as the Host
+  # header: an authenticated client got answers, where a mismatch would give 421.
   local deterministic="${SERVICE}-${number}.${REGION}.run.app"
   if service_exists; then
     hosts="$({ printf '%s\n' "$deterministic"; reported_hosts; } | join_hosts)"

@@ -2,9 +2,10 @@
 # One-time Google Cloud setup for PF_Helper. Run by the project owner under their
 # own `gcloud` login; safe to run again at any time.
 #
-# DRAFT: written from documentation and tested against a fake `gcloud` only. It has
-# not yet been run against a real project. See README.md in this directory, which
-# also lists the documentation pages each command was checked against.
+# First run against a real project on 2026-12-07 (stages base, mcp and deploy, then
+# again to confirm nothing is created twice). README.md in this directory says what
+# that proved, what is still untested, and which documentation pages each command
+# was checked against.
 #
 # The script never generates, reads, prints or logs a secret value. It creates the
 # empty secret and ends by printing the command the owner runs to fill it.
@@ -25,7 +26,8 @@ readonly WIF_PROVIDER="github-actions"
 # by someone else after a rename or deletion, an ID cannot.
 readonly GITHUB_REPOSITORY_ID="1254069261"
 readonly GITHUB_REF="refs/heads/main"
-# UNVERIFIED: the form without a trailing slash. It matches the `iss` claim in
+# UNVERIFIED until a GitHub token is exchanged (Phase 6): the form without a
+# trailing slash. The provider was created with it. It matches the `iss` claim in
 # GitHub's token and the google-github-actions/auth README; Google's federation
 # guide writes it with a trailing slash.
 readonly GITHUB_ISSUER="https://token.actions.githubusercontent.com"
@@ -63,7 +65,8 @@ SKIP_BUDGET=0
 SKIP_AUDIT_LOGS=0
 ENFORCE_NO_SA_KEYS=0
 # A service account is not always visible to IAM the moment it is created.
-# UNVERIFIED: how long that takes. If a binding fails with "does not exist", re-run.
+# Ten seconds was enough on the first real run. If a binding fails with "does not
+# exist", re-run.
 SA_SETTLE_SECONDS="${PF_HELPER_GCP_SA_SETTLE_SECONDS:-10}"
 
 # How many times a create is tried while the resource it depends on settles.
@@ -142,10 +145,10 @@ has_name() {
 # Existence is decided from a listing, not from a failed `describe`: a listing
 # succeeds with no rows when the resource is absent, so any failure here is a real
 # error (permissions, network) and stops the script instead of looking like "absent".
-# UNVERIFIED: the field each caller asks for (name, email, metadata.name). They
-# follow the REST resources, but the real output has not been seen. A wrong field
-# makes a resource look absent, and the create that follows then fails with
-# "already exists"; it cannot delete or overwrite anything.
+# The fields asked for (name, email, displayName) were confirmed by a real re-run,
+# which found every resource. UNVERIFIED: `metadata.name` for a Cloud Run service
+# that exists. A wrong field makes a resource look absent, and the create that
+# follows then fails with "already exists"; it cannot delete or overwrite anything.
 listed() {
   local wanted="$1" out
   shift
@@ -237,8 +240,8 @@ preflight() {
   [[ "$PROJECT_NUMBER" =~ ^[0-9]+$ ]] ||
     die "could not read the project number of '$PROJECT_ID': check the ID with 'gcloud projects list'"
 
-  # UNVERIFIED: that this works before the Cloud Billing API is enabled on a new
-  # project (the base stage enables it, but only after this check).
+  # This runs before the base stage enables the Cloud Billing API; on a new project
+  # it answered all the same.
   local billing
   billing="$(gcloud billing projects describe "$PROJECT_ID" --format="value(billingEnabled)")" ||
     die "could not read billing for '$PROJECT_ID': link a billing account at https://console.cloud.google.com/billing/projects"
@@ -290,7 +293,7 @@ ensure_budget() {
 
     # --billing-project: the Budget API is called on behalf of this project, where
     # base has just enabled it; without it gcloud may use a shared quota project.
-    # UNVERIFIED: that the flag is needed. It is a documented gcloud-wide flag.
+    # The commands work with the flag; whether they would without it was not tried.
     local existing
     existing="$(gcloud billing budgets list --billing-account="$account" \
       --billing-project="$PROJECT_ID" --format="value(displayName)")" ||
@@ -305,9 +308,9 @@ ensure_budget() {
   # given, the alerts go to the billing account's administrators and users.
   # --filter-projects: a billing account can pay for other projects too, and
   # without the filter this budget would count their spending as well.
-  # UNVERIFIED: the project-ID form of the filter. gcloud documents
-  # projects/{project_id}; the API is known to report projects/{number}. If the ID
-  # form is refused the create fails outright, it does not create an unscoped budget.
+  # The project-ID form of the filter, as gcloud documents it, was accepted on the
+  # first real run. Had it been refused the create would have failed outright; it
+  # cannot create an unscoped budget.
   say "Creating budget '$display_name' ($BUDGET_AMOUNT a month, alerts at 50%, 90% and 100%)"
   run gcloud billing budgets create \
     --billing-account="$account" \

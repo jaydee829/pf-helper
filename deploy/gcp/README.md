@@ -290,40 +290,13 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
 - **Still untested:** a custom connector in Claude Desktop / claude.ai, a re-deploy
   over the existing service, token rotation, and anything the deploy identity
   does (Phase 6).
+- **The Cloud Run `metadata.name` listing field when the service exists.** The first
+  deploy only exercised the "no service yet" answer. If the field were wrong, a
+  re-deploy would cost one extra revision and `bootstrap.sh --stage deploy` would
+  keep skipping the service-level grant.
 - **Missing `environment` claim** (`bootstrap.sh`). A job with no environment carries
   no such claim. The condition cannot accept such a token, but whether Google reports
   that as "condition false" or as an evaluation error was not confirmed.
-- **Both hostnames in `describe` output** (`deploy-mcp.sh`). The documentation says a
-  service has two `run.app` hostnames and shows how to read one (`status.url`). The
-  script scrapes every `run.app` URL from the JSON description; whether the hash-based
-  one appears there was not confirmed. If it does not, requests to that hostname get
-  `421` and the deterministic one works.
-- **The `Host` header Cloud Run forwards.** Assumed to be the `run.app` hostname the
-  client used, with no port. A `421` on an authenticated request means it is not.
-- **The budget's project filter** (`bootstrap.sh`). gcloud documents
-  `--filter-projects` as `projects/{project_id}`, which is what the script passes;
-  the Budget API's own reference says only `projects/{project}`. If the ID form is
-  refused, the create fails (it does not fall back to an unscoped budget): create the
-  budget in the console, scoped to this project, and re-run with `--skip-budget`.
-  After the first run, check in *Billing > Budgets & alerts* that the budget's scope
-  shows this project only.
-- **The image on Cloud Run.** The image was built and run locally, not on Cloud Run:
-  that its command picks up Cloud Run's `PORT`, and that the index fits in 512 MiB
-  there, are untested.
-- **Listing field names.** Existence checks read `name`, `email`, `displayName` and
-  `metadata.name` from `gcloud ... list --format=value(...)`. These follow the REST
-  resources, but the exact output was not seen. A wrong field makes a resource look
-  absent, and the following `create` then fails with "already exists"; it cannot
-  delete or overwrite anything. The same goes for the other values read back:
-  `billingEnabled` (expected to print `True`), `parent.type`, `attributeCondition`,
-  and the `state=ENABLED` filter on secret versions. Each fails closed: the script
-  stops with a message rather than going on.
-- **`gcloud billing projects describe` before the Cloud Billing API is enabled.** The
-  preflight calls it first. If it fails on a brand-new project, enable the API by
-  hand (`gcloud services enable cloudbilling.googleapis.com --project=<PROJECT_ID>`)
-  and run again.
-- **`--billing-project` on the budget commands.** A documented gcloud-wide flag, used
-  so the Budget API call is counted against this project; not confirmed to be needed.
 - **Issuer URL form.** Google's federation guide writes the GitHub issuer with a
   trailing slash; GitHub's own token and the `google-github-actions/auth` README use
   none. The script uses none.
