@@ -1,0 +1,91 @@
+# The steps both jobs of .github/workflows/deploy.yml share. It lives here so that
+# each job can name its GitHub environment as a plain string: the environment is what
+# Google checks, and an expression choosing between two of them would be one edit
+# away from handing the unattended path to a manual run.
+#
+# The calling job must have checked the repository out and must hold
+# `id-token: write`. Inputs reach the scripts as environment variables, never by
+# being pasted into a script's text.
+name: Deploy the MCP server
+description: >-
+  Authenticate to Google Cloud by Workload Identity Federation, then build, check and
+  deploy the MCP server with deploy/gcp/deploy-mcp.sh --ci.
+
+inputs:
+  project-id:
+    description: Google Cloud project ID.
+    required: true
+  project-number:
+    description: The project's number (digits).
+    required: true
+  region:
+    description: Cloud Run and Artifact Registry region. Empty means us-central1.
+    required: false
+    default: ""
+  workload-identity-provider:
+    description: Full resource name of the Workload Identity provider.
+    required: true
+  service-account:
+    description: Email of the deploy service account.
+    required: true
+  index-gate:
+    description: Index sanity gate mode, enforce or warn.
+    required: false
+    default: enforce
+
+runs:
+  using: composite
+  steps:
+    - name: Check the repository variables
+      shell: bash
+      env:
+        GCP_PROJECT_ID: ${{ inputs.project-id }}
+        GCP_PROJECT_NUMBER: ${{ inputs.project-number }}
+        GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.workload-identity-provider }}
+        GCP_DEPLOY_SERVICE_ACCOUNT: ${{ inputs.service-account }}
+      run: |
+        missing=0
+        for name in GCP_PROJECT_ID GCP_PROJECT_NUMBER GCP_WORKLOAD_IDENTITY_PROVIDER GCP_DEPLOY_SERVICE_ACCOUNT; do
+          if [[ -z "${!name}" ]]; then
+            echo "::error title=Missing repository variable::$name is not set. See deploy/gcp/README.md, step 9."
+            missing=1
+          fi
+        done
+        exit "$missing"
+
+    # No key file and no stored secret: GitHub's own token for this job is exchanged
+    # for short-lived access as the deploy service account. Google refuses the
+    # exchange unless the token names this repository, main and an allowed environment.
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        project_id: ${{ inputs.project-id }}
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+
+    - name: Set up the gcloud CLI
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - name: Build, check the index, deploy
+      shell: bash
+      env:
+        PF_HELPER_GCP_PROJECT: ${{ inputs.project-id }}
+        PF_HELPER_GCP_PROJECT_NUMBER: ${{ inputs.project-number }}
+        REGION: ${{ inputs.region }}
+        INDEX_GATE: ${{ inputs.index-gate }}
+      run: |
+        # The script also takes "off"; a pipeline run always compares.
+        case "$INDEX_GATE" in
+          enforce | warn) ;;
+          *)
+            echo "::error title=Bad index-gate value::use enforce or warn"
+            exit 1
+            ;;
+        esac
+        # A re-run and the weekly refresh both build the same commit again, so the
+        # commit alone would not name one image.
+        tag="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        bash deploy/gcp/deploy-mcp.sh --ci \
+          --region "${REGION:-us-central1}" \
+          --image-tag "$tag" \
+          --index-gate "$INDEX_GATE"

@@ -21,5 +21,8 @@ pf2e-peek/
 # Local secrets (API keys); load with `uv run --env-file .env ...`
 .env
 
+# Written into the workspace by google-github-actions/auth during a deploy run.
+gha-creds-*.json
+
 # Agent worktrees: untracked checkouts that make the tree look dirty to the deploy script
 .claude/worktrees/
