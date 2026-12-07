@@ -1,13 +1,13 @@
 # PF_Helper — Google Cloud Deployment (Design Spec)
 
 **Date:** 2026-12-06
-**Status:** Draft for review, revised 2026-12-06 for layering and ordering. The
-hosting, credential, client, repository and ordering choices under "Decisions"
-were agreed in conversation; items marked *(proposed)* were not discussed and
-are open to change. Nothing here is built yet.
+**Status:** Draft for review, revised 2026-12-06 for layering and ordering and
+2026-12-07 for the owner's decisions after PR #8 merged. The choices under
+"Decisions" were agreed in conversation; items marked *(proposed)* are still
+open to change. Nothing here is built yet.
 **Builds on:** the MCP server and Discord bot on `main`, including the `/ask`
-lockdown (PR #49, merged). **The bot's deployment waits for PR #8** (pluggable
-`/ask` provider); the MCP server's does not. See "Rollout".
+lockdown (PR #49) and the pluggable `/ask` provider (PR #8), both merged. See
+"Rollout".
 
 ## Goal
 
@@ -30,16 +30,16 @@ touching anything Google-specific. "Layering" says how that is kept true.
 | Question | Decision | Why |
 |---|---|---|
 | Repository | **One repo.** Google-specific files are confined to `deploy/gcp/` | A second repo would have to be kept version-matched by a solo maintainer; a self-contained folder can be moved out later |
-| Order of work | **PR #8 before the bot's deployment** | The `/ask` provider decides the bot image's contents, its secret and its memory needs |
+| Order of work | **PR #8 before the bot's deployment** (merged 2026-12-07) | The `/ask` provider decides the bot image's contents, its secret and its memory needs |
 | Bot host | One always-on **e2-micro VM** | About $4/month against about $28 for a Cloud Run worker pool (see "Cost") |
 | Start/stop on demand | **No.** The VM stays on | Stopping saves at most the $3.65 IP charge and needs a second Discord app to start it again |
-| Claude credential for `/ask` | **Subscription token** from `claude setup-token` | Owner's decision: a personal server used by the owner and a few friends (see "Subscription token") |
+| `/ask` provider on the cloud bot | **Claude, on the subscription token** from `claude setup-token`; the bot image keeps the bundled CLI | Owner's decision, confirmed after PR #8: a personal server used by the owner and a few friends (see "Subscription token") |
 | MCP host | **Cloud Run service**, scale to zero | Free at this scale; gives a public HTTPS URL with no certificate to manage |
 | MCP clients | **Claude Code and Claude Desktop / claude.ai**, one URL, one shared bearer token | Custom connectors accept an API key sent as `Authorization: Bearer`, so OAuth is not needed |
 | Images | One generic Dockerfile, two targets: `bot` and `mcp`; the VM runs `bot` plus a startup script from `deploy/gcp/` *(proposed)* | The public-facing MCP image should not carry the Claude CLI or Discord code, and neither generic image should carry Google code |
-| Secret delivery on the VM | Fetched inside the container at start, by a startup script in `deploy/gcp/` *(proposed)* | Keeps values off the disk, out of instance metadata and out of `docker inspect`, and keeps Google code out of the package |
-| Infrastructure tooling | One idempotent `gcloud` script *(proposed)* | Two resources do not justify Terraform and a state bucket |
-| Concurrent `/ask` calls | Capped at 1 *(proposed)* | The VM has 1 GiB of RAM (see "Memory") |
+| Secret delivery on the VM | Fetched from Secret Manager inside the container at start, by a startup script in `deploy/gcp/` | Keeps values off the disk, out of instance metadata and out of `docker inspect`, and keeps Google code out of the package |
+| Infrastructure tooling | One idempotent `gcloud` script for first-time setup | Two resources do not justify Terraform and a state bucket |
+| Concurrent `/ask` calls | Capped, with the cap sized from the host's memory at start unless set explicitly; the sizing rule is *(proposed)* | 1 GiB on the VM must not be exhausted, and a larger host should scale up without a code change (see "Memory") |
 
 ## Non-goals
 
@@ -48,8 +48,8 @@ touching anything Google-specific. "Layering" says how that is kept true.
 - No OAuth and no per-user access control on the MCP server.
 - No change to local use: bare `pf-helper` still serves stdio, and `setup`,
   `register`, `ingest` and a locally run bot behave as they do today.
-- No `/ask` provider work. PR #8 owns that and lands first; this spec relies
-  only on its contract: the provider is chosen by configuration and its
+- No `/ask` provider work. PR #8 did that; this spec relies only on its
+  contract: the provider is chosen by configuration and its
   credential is read from an environment variable.
 - No high availability, autoscaling or multi-region.
 
@@ -146,8 +146,8 @@ One `Dockerfile` with a shared build stage and two final targets.
 - **`bot` target:** adds the `bot` extra (discord.py and the Agent SDK with its
   CLI), same index, non-root user, `CMD pf-helper bot`. The extras are a build
   argument, because the `/ask` provider decides them: the Claude provider needs
-  the Agent SDK and its 430 MB CLI, while an API-key provider from PR #8 would
-  not, once `service.ask()` stops importing the SDK unconditionally.
+  the Agent SDK and its 430 MB CLI, while an API-key provider from PR #8 does
+  not. The owner's image is built with the Claude provider.
 
 Neither target contains anything Google-specific. The image the VM runs is
 built from `deploy/gcp/Dockerfile`: the generic `bot` image plus one startup
@@ -201,7 +201,7 @@ persist. The unit:
    (that path survives reboots) and `Restart=always`.
 
 Container output goes to Cloud Logging through the OS logging agent; confirm
-the metadata key that enables it during Phase 2.
+the metadata key that enables it during Phase 5.
 
 ### Identity
 
@@ -217,10 +217,35 @@ Service account `pf-helper-bot`, with only:
 
 One agent `/ask` peaked at 350 MiB, and each further concurrent ask adds a CLI
 process of about 250 MiB, on a machine that also runs the OS and Docker. The
-bot therefore wraps `ask()` in an `asyncio.Semaphore`
-(`PF_HELPER_ASK_CONCURRENCY`, default 1). A queued user sees Discord's
-"thinking" state; the follow-up window is 15 minutes. If 1 GiB proves too
-tight, the fallback is an e2-small (2 GiB), which has no free tier.
+bot therefore wraps `ask()` in an `asyncio.Semaphore`. A queued user sees
+Discord's "thinking" state; the follow-up window is 15 minutes.
+
+The cap comes from `PF_HELPER_ASK_CONCURRENCY`, which takes a number or `auto`
+(the default). A number is used as given. `auto` sizes the cap once, when the
+bot starts *(proposed)*:
+
+1. Read the memory available to the process: the container's limit
+   (`memory.max` in cgroup v2) when one is set, otherwise `MemAvailable` from
+   `/proc/meminfo`.
+2. Subtract a reserve for the bot process itself, then divide by the cost of
+   one ask. Starting figures are a 150 MiB reserve and 300 MiB per ask with
+   the Claude provider; an API-key provider starts no CLI process and costs
+   far less per ask.
+3. Clamp the result to between 1 and 8. The upper bound exists because the
+   provider's rate limit, not memory, is the constraint on a large host.
+
+Where available memory cannot be read (Windows, macOS), `auto` falls back to 2.
+The bot logs the cap and how it was reached at start.
+
+On the e2-micro this gives 1 or 2 depending on what the OS and Docker leave
+free; Phase 5 measures which, and the reserve and per-ask figures are tuned
+then. A host with more memory gets a higher cap with no configuration. The cap
+is not re-measured per request: an admission check before every ask would
+react to other processes' memory use, but adds a failure mode for little gain
+on a host that runs only the bot.
+
+If 1 GiB proves too tight even at a cap of 1, the fallback is an e2-small
+(2 GiB), which has no free tier.
 
 ### Operating rules
 
@@ -261,7 +286,7 @@ tool calls, so it needs no server-to-client channel.
 The SDK rejects requests whose `Host` header is not allow-listed when it is
 bound to localhost. On Cloud Run the app binds `0.0.0.0`; an optional
 `PF_HELPER_MCP_ALLOWED_HOSTS` sets the allow-list explicitly. Confirm the
-behaviour against the real `run.app` hostname in Phase 3.
+behaviour against the real `run.app` hostname in Phase 4.
 
 ### Cloud Run settings
 
@@ -364,10 +389,10 @@ Known gap: an expired or revoked token currently surfaces as the generic
 `CLINotFoundError` maps to the sign-in hint. Logging the SDK error and telling
 the two apart is a small follow-up.
 
-PR #8 lands before the bot is deployed. Whichever provider is chosen then, its
-credential is one secret mapped to one environment variable in
-`PF_HELPER_GCP_SECRETS`. The options are compared in `docs/ask-providers.md`,
-added in PR #8.
+PR #8 has merged, and the owner has confirmed the cloud bot stays on the
+Claude provider with the subscription token. Any other provider's credential
+is one secret mapped to one environment variable in `PF_HELPER_GCP_SECRETS`.
+The options are compared in `docs/ask-providers.md`.
 
 ---
 
@@ -410,7 +435,7 @@ Project ID, region and identity names are GitHub **variables**, not secrets.
 |---|---|
 | `pf_helper/server.py`, `pf_helper/cli.py` | `serve --transport/--host/--port/--no-auth`; HTTP app with bearer middleware |
 | `pf_helper/config.py`, `pf_helper/answer/config.py`, `pf_helper/answer/service.py` | `PF_HELPER_STATE_DIR` for the cache and query log |
-| `pf_helper/bot/main.py` | Drop the Discord token from the environment after reading it; `/ask` concurrency cap |
+| `pf_helper/bot/main.py`, `pf_helper/bot/config.py` | Drop the Discord token from the environment after reading it; `/ask` concurrency cap, sized from memory when set to `auto` |
 
 **Generic container:**
 
@@ -431,7 +456,8 @@ Project ID, region and identity names are GitHub **variables**, not secrets.
 
 Each change ships with unit tests: the bearer middleware (missing, wrong and
 correct token; refusal to start without one), the state-directory default, the
-concurrency cap, and the entrypoint's secret fetch against a faked metadata
+concurrency cap (an explicit number, `auto` under a container limit, `auto`
+from `MemAvailable`, and the fallback when neither can be read), and the entrypoint's secret fetch against a faked metadata
 server and API. One test asserts that no module under `pf_helper/` mentions a
 Google endpoint, so the layering cannot erode unnoticed.
 
@@ -459,7 +485,7 @@ List prices for `us-central1`, read on 2026-12-05. One month is 730 hours.
 | Phase | Work | Done when |
 |---|---|---|
 | 0 | Merge PR #49 | Done 2026-12-06: `/ask` cannot read host files on `main` |
-| 1 | PR #8: pluggable `/ask` provider, run live against one non-Claude model | Merged; the bot's provider is a configuration choice |
+| 1 | PR #8: pluggable `/ask` provider, run live against one non-Claude model | Done 2026-12-07: merged, live run against Gemini; the bot's provider is a configuration choice |
 | 2 | Core hosting features: HTTP mode with bearer token, state directory, concurrency cap, Discord token dropped from the environment | Each works on a PC with no cloud involved |
 | 3 | Generic image | The `mcp` and `bot` containers run locally with secrets passed as plain environment variables |
 | 4 | MCP server on Cloud Run | `tools/list` and a `search` call succeed from Claude Code and from a Claude Desktop connector; a request without the token gets `401` |
@@ -475,10 +501,10 @@ Phases 1 to 3.
 ## Risks and open questions
 
 - **Memory on the e2-micro.** The 350 MiB peak excludes the OS and Docker. Phase
-  2 measures it for real. Fallback: e2-small at $12.23/month plus the IP.
+  5 measures it for real. Fallback: e2-small at $12.23/month plus the IP.
 - **Connector details are untested.** The docs do not say which transport
   custom connectors use, and the form labels come from documentation, not the
-  live UI. Phase 3 proves it.
+  live UI. Phase 4 proves it.
 - **Cold start.** The first MCP call after idle starts a container. The delay
   is unmeasured and could surface as a slow first tool call.
 - **The CLI needs a writable config directory.** Its behaviour on a read-only
@@ -492,7 +518,7 @@ Phases 1 to 3.
   settings, building from a pinned commit of this one. Decide when Phase 6
   starts.
 - **The bot's figures assume the Claude provider.** Image size, memory and the
-  concurrency cap were measured with it. Re-measure if PR #8 changes the
+  concurrency cap were measured with it. Re-measure if the owner changes the
   provider the cloud bot uses.
 - **ORC attribution** for hosted rules text is tracked on the roadmap and
   matters more once the MCP server is public-facing.
