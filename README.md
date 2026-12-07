@@ -87,7 +87,11 @@ pf-helper serve --transport http --host 0.0.0.0 --port 8000
 ```
 
 The MCP endpoint is `http://<host>:<port>/mcp` (streamable HTTP, stateless,
-JSON responses). Bare `pf-helper` and `pf-helper serve` still serve stdio.
+JSON responses). Clients talk to it with `POST` only: the server has nothing to
+push, so it offers no event stream and answers `GET` on the endpoint with
+`405 Method Not Allowed` (`Allow: POST`), as the MCP specification permits. That
+keeps a client from holding a request open on a host that bills for open
+requests. Bare `pf-helper` and `pf-helper serve` still serve stdio.
 
 | Setting | Meaning |
 |---|---|

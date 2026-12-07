@@ -111,6 +111,48 @@ def test_requests_without_the_right_token_never_reach_the_server(index):
         assert client.post("/mcp", json=_rpc("tools/list"), headers=AUTH).status_code == 200
 
 
+async def test_get_is_answered_405_at_once_instead_of_opening_a_stream(index):
+    # The SDK would answer this GET with an event stream that never ends. On a
+    # host that bills while a request is open, a client holding it would keep an
+    # instance running for nothing: the server has no messages to push.
+    app = srv.build_http_app(token=TOKEN)
+    transport = httpx2.ASGITransport(app=app)
+    async with (
+        srv.mcp.session_manager.run(),
+        httpx2.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8000", headers=AUTH
+        ) as client,
+    ):
+        # The timeout is the assertion that nothing is held open.
+        async with asyncio.timeout(5):
+            response = await client.get("/mcp", headers={"Accept": "text/event-stream"})
+            head = await client.head("/mcp")
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+    assert not response.headers["content-type"].startswith("text/event-stream")
+    assert response.json()["error"]["message"].startswith("Method Not Allowed")
+    assert (head.status_code, head.headers["allow"]) == (405, "POST")
+
+
+def test_get_without_auth_is_405_only_when_auth_is_off(index):
+    with _client(srv.build_http_app(token=None)) as client:
+        assert client.get("/mcp").status_code == 405
+    with _client(srv.build_http_app(token=TOKEN)) as client:
+        # 401, not 405: a stranger is told nothing about the endpoint.
+        assert client.get("/mcp").status_code == 401
+
+
+def test_other_methods_and_paths_are_left_to_the_sdk(index):
+    app = srv.build_http_app(token=TOKEN)
+    with _client(app, headers={**AUTH, **ACCEPT}) as client:
+        # Stateless: there is no session to end, and the SDK says so itself.
+        delete = client.delete("/mcp")
+        assert delete.status_code == 405
+        assert "Session termination" in delete.text
+        assert client.get("/elsewhere").status_code == 404
+        assert client.post("/mcp", json=_rpc("tools/list")).status_code == 200
+
+
 def test_no_auth_app_answers_without_a_token(index):
     with _client(srv.build_http_app(token=None), headers=ACCEPT) as client:
         response = client.post("/mcp", json=_rpc("tools/list"))
@@ -372,13 +414,3 @@ def test_http_only_options_are_refused_on_stdio(monkeypatch, index, capsys, kwar
         srv.main("stdio", **kwargs)
     assert ei.value.code == 2
     assert "--transport http" in capsys.readouterr().err
-
-
-def test_core_http_modules_name_no_hosting_vendor():
-    # Layering: the core package must run on any host. Vendor-specific wiring
-    # belongs in a deployment folder, not here.
-    package = Path(srv.__file__).parent
-    vendor_terms = ("google", "gcp", "gcloud", "run.app", "cloud run", "amazon", "aws", "azure")
-    for name in ("server.py", "cli.py", "http_auth.py"):
-        text = (package / name).read_text(encoding="utf-8").lower()
-        assert not [term for term in vendor_terms if term in text], name

@@ -9,6 +9,7 @@ HTTP behind a bearer token, for clients elsewhere (`main`, `build_http_app`).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -22,7 +23,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from pf_helper.attribution import SERVER_INSTRUCTIONS
 from pf_helper.config import Config
-from pf_helper.http_auth import ASGIApp, BearerTokenMiddleware, normalize_token
+from pf_helper.http_auth import (
+    ASGIApp,
+    BearerTokenMiddleware,
+    Receive,
+    Scope,
+    Send,
+    normalize_token,
+)
 from pf_helper.models import Category, EntryDetail, SearchHit
 from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
@@ -191,6 +199,63 @@ def _resolve_allowed_hosts(environ: Mapping[str, str]) -> list[str]:
     return hosts
 
 
+class _NoEventStream:
+    """Answer ``GET`` on the MCP endpoint with ``405`` instead of an event stream.
+
+    The SDK answers that ``GET`` with an SSE stream it never closes, even in
+    stateless mode. This server has nothing to push down it, and on a host that
+    bills while a request is open a client holding the stream would keep an
+    instance running for no benefit. The MCP specification (Streamable HTTP,
+    "Listening for Messages from the Server") allows this: the server "MUST
+    either return `Content-Type: text/event-stream` in response to this HTTP
+    GET, or else return HTTP 405 Method Not Allowed, indicating that the server
+    does not offer an SSE stream at this endpoint."
+
+    ``POST`` is untouched. ``DELETE`` is left to the SDK, which already answers
+    ``405`` because a stateless server has no session to end. Other paths are
+    left to the SDK too.
+    """
+
+    _PASSED_ON = frozenset({"POST", "DELETE"})
+    _BODY = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {
+                "code": -32600,
+                "message": "Method Not Allowed: this server offers no event stream; use POST",
+            },
+        }
+    ).encode("utf-8")
+
+    def __init__(self, app: ASGIApp, path: str) -> None:
+        self._app = app
+        self._path = path
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("path") != self._path
+            or scope.get("method") in self._PASSED_ON
+        ):
+            await self._app(scope, receive, send)
+            return
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 405,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(self._BODY)).encode("ascii")),
+                    (b"allow", b"POST"),
+                ],
+            }
+        )
+        # A HEAD response carries the headers of the body it leaves out.
+        body = b"" if scope.get("method") == "HEAD" else self._BODY
+        await send({"type": "http.response.body", "body": body})
+
+
 def build_http_app(
     *,
     token: str | None,
@@ -199,9 +264,12 @@ def build_http_app(
 ) -> ASGIApp:
     """Build the ASGI app that serves the tools over streamable HTTP at ``/mcp``.
 
-    The app is stateless and answers each request with one JSON body: the tools
+    The app is stateless and answers each ``POST`` with one JSON body: the tools
     only answer calls, so no session or server-to-client stream is needed, and
-    any instance can serve any request.
+    any instance can serve any request. Accordingly it offers no event stream:
+    a ``GET`` on the endpoint is answered ``405`` with ``Allow: POST`` (after
+    the token check, so without the token it is ``401``). ``DELETE`` is also
+    ``405``, from the SDK, because there is no session to end.
 
     Args:
         token: Shared secret every request must present as a bearer token, or
@@ -235,6 +303,7 @@ def build_http_app(
         transport_security=security,
         host=host,
     )
+    app = _NoEventStream(app, HTTP_PATH)
     if token is None:
         return app
     # Outermost, so nothing behind it (Host checks, body parsing, the session
