@@ -82,7 +82,7 @@ Open **PowerShell** in the project folder (`C:\Users\jayde\Documents\PF_Helper`)
 
 3. **Sign in to Claude** (needed only for `/ask` — it uses your Claude
    subscription, no API key). You're likely already signed in via Claude Code;
-   if `/ask` later says it needs sign-in, run:
+   if `/ask` later says the bot's owner needs to sign it in, run:
    ```powershell
    claude setup-token
    ```
@@ -138,13 +138,66 @@ If all of those behave as described, the bot is verified. 🎉
   refresh Discord (Ctrl+R).
 - **Bot shows offline:** the `pf-helper bot` window must stay open; check it for
   an error. Re-check the bot token (re-run `pf-helper setup` if needed).
-- **`/ask` says it needs sign-in:** run `claude setup-token` and set
-  `CLAUDE_CODE_OAUTH_TOKEN` (Part 4, step 3). `/lookup` and `/search` work
-  regardless.
-- **"Rules index not found":** run `pf-helper ingest`.
+- **`/ask` says the bot's owner needs to sign it in:** run `claude setup-token`
+  and set `CLAUDE_CODE_OAUTH_TOKEN` (Part 4, step 3). `/lookup` and `/search`
+  work regardless.
+- **`/ask` says it is not set up correctly, or a command says "Something went
+  wrong":** the reason is in the `pf-helper bot` window (the log), not in
+  Discord. People in the channel only ever see a short neutral message; what to
+  fix (a missing API key, a model name, an extra to install) is logged for you.
+- **The bot stops at start with `pf-helper bot: ...`:** a setting has a value
+  the bot cannot use, and the line names it. A guild/server ID must be digits
+  only (Part 3) — a common slip is pasting a channel ID or a stray character.
+- **A command says the rules index is not available:** the bot could not open the index when it started; the reason is in its log. Run `pf-helper ingest`, then restart the bot.
 - **The bot token leaked** (committed, shared, etc.): go back to the Developer
   Portal → Bot → **Reset Token** to invalidate the old one, then re-run
   `pf-helper setup` to store the new token.
+
+## Limits on `/ask`
+
+`/ask` spends the bot owner's LLM quota (and, on the Claude provider, starts a
+program per question), so the bot limits it. `/lookup` and `/search` are local
+and are never limited.
+
+| Setting (environment variable) | In `config.toml` | Default | What it does |
+|---|---|---|---|
+| `PF_HELPER_ASK_PER_MINUTE` | `[discord] ask_per_minute` | `3` | `/ask` uses each Discord user may make per minute. `0` = no limit. |
+| `PF_HELPER_ASK_PER_HOUR` | `[discord] ask_per_hour` | `20` | `/ask` uses each Discord user may make per hour. `0` = no limit. |
+| `PF_HELPER_ASK_CONCURRENCY` | `[ask] concurrency` | `auto` | How many questions the bot answers at the same time. A positive whole number, or `auto`. |
+
+The environment variable wins over the file. A value that is not a number (or
+`auto` for the last one) stops the bot at start with a message naming the
+setting.
+
+- **Per-user limits.** They count every `/ask`, including ones answered from
+  the cache, and they follow the Discord user across servers and DMs. Someone
+  over a limit gets a private message saying how long to wait. The counts are
+  kept in memory, so restarting the bot resets them.
+- **`fresh:True`** skips the answer cache, so every use costs a real LLM call.
+  Only members with the **Manage Server** permission may use it; anyone else
+  gets a private message asking them to retry without it. It is refused in DMs.
+- **Concurrency.** The cap is on questions that are with the LLM. When more
+  arrive than the cap allows, the extra ones wait their turn; the person asking
+  just sees Discord's "thinking…" for longer. A question answered from the
+  cache never waits. With `auto`, the bot sizes the cap once at start:
+
+  1. Take the memory it can count on (Linux only): the smaller of the
+     container's memory limit and the machine's available memory, or whichever
+     one of the two can be read.
+  2. Subtract 150 MiB for the bot itself.
+  3. Divide by the cost of one question: 300 MiB on the Claude provider (each
+     question starts a Claude program of about 250 MiB), 25 MiB on any other
+     provider (no program is started; the cost is one HTTPS connection and the
+     conversation).
+  4. Keep the result between 1 and 8.
+
+  On Windows and macOS, where that memory cannot be read, `auto` means 2. The
+  bot logs the cap and how it got there at start, for example:
+  `/ask answers at most 1 question(s) at once (auto: available memory 700 MiB,
+  less 150 MiB for the bot, at 300 MiB per question, kept within 1..8)`.
+  When both readings exist, the line names the one that was used and shows the
+  other.
+  A number you set yourself is used as given, with no upper bound.
 
 ## Running it long-term
 

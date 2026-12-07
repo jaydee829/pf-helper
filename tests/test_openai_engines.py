@@ -306,3 +306,36 @@ def test_configured_address_and_key_variable_win():
         provider="ollama", model="m", base_url="http://nas:11434/v1", api_key_env="K"
     )
     assert _endpoint(cfg) == Endpoint("http://nas:11434/v1", "K")
+
+
+class ThreadRecordingRetriever(FakeRetriever):
+    def __init__(self):
+        super().__init__()
+        self.threads = []
+
+    def search(self, query, category, limit):
+        self.threads.append(threading.get_ident())
+        return super().search(query, category, limit)
+
+    def get(self, name, category):
+        self.threads.append(threading.get_ident())
+        return super().get(name, category)
+
+
+@pytest.mark.asyncio
+async def test_rag_queries_the_index_off_the_event_loop(provider):
+    provider.replies.append(_reply("Heal restores HP."))
+    r = ThreadRecordingRetriever()
+    await OpenAiRagAnswerer(r, _cfg(provider)).answer("what does heal do?")
+    assert len(r.threads) == 2  # one search, one get
+    assert threading.get_ident() not in r.threads
+
+
+@pytest.mark.asyncio
+async def test_agent_tools_query_the_index_off_the_event_loop(provider):
+    call = _tool_call("c1", "search", '{"query": "heal"}')
+    provider.replies += [_reply(tool_calls=[call]), _reply("Heal restores HP.")]
+    r = ThreadRecordingRetriever()
+    await OpenAiAgentAnswerer(r, _cfg(provider)).answer("what does heal do?")
+    assert len(r.threads) == 1
+    assert threading.get_ident() not in r.threads

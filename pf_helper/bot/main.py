@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import logging
+import math
+from dataclasses import dataclass
 
 import discord
 from discord import app_commands
@@ -11,16 +14,46 @@ from discord.ext import commands
 
 from pf_helper.answer import AnswerError, ask
 from pf_helper.answer.config import AnswerConfig
+from pf_helper.answer.service import AnswerResources, open_resources
+from pf_helper.bot.concurrency import FALLBACK_CAP, ask_concurrency
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.embeds import answer_embed, lookup_embed, lookup_miss_embed, search_embeds
 from pf_helper.ingest.build import ensure_index
 from pf_helper.models import Category
+from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
+from pf_helper.store.db import IndexUnavailableError
 
 _log = logging.getLogger(__name__)
-_NO_INDEX = "Rules index not found — run `pf-helper-ingest` first."
+# How to rebuild it is for whoever runs the bot; that is logged when the bot starts.
+_NO_INDEX = (
+    "The rules index is not available right now. "
+    "The bot's owner can find the reason in the bot's log."
+)
 _VALID_CATEGORIES = frozenset(c.value for c in Category)
 _SUGGEST_CUTOFF = 0.6  # difflib ratio for a "did you mean" suggestion (very close only)
+# What a Discord user is told when /ask fails. The reason itself (which token to set,
+# which extra to install) is for whoever runs the bot, and goes to the log instead.
+_ASK_FAILED = {
+    "auth": (
+        "`/ask` is not available right now: the bot's owner needs to sign it in again. "
+        "`/lookup` and `/search` still work."
+    ),
+    "quota": (
+        "`/ask` is unavailable right now (it may be rate-limited). "
+        "Try `/lookup` or `/search`, which work without it."
+    ),
+}
+_ASK_MISCONFIGURED = (
+    "`/ask` is not set up correctly; the bot's owner can find the reason in the bot's log. "
+    "`/lookup` and `/search` still work."
+)
+_COMMAND_FAILED = "Something went wrong running that command. Please try again in a moment."
+_NOT_ALLOWED = "You are not allowed to use that command here."
+_FRESH_REFUSED = (
+    "`fresh:True` skips the answer cache, so it is limited to members with the "
+    "Manage Server permission. Ask again without it."
+)
 
 
 def _close_names(
@@ -37,14 +70,210 @@ def _category_filter(category: str | None) -> str | None:
     return category if category in _VALID_CATEGORIES else None
 
 
-def build_bot(bot_cfg: BotConfig, answer_cfg: AnswerConfig) -> commands.Bot:
+@dataclass
+class BotResources:
+    """The index, cache and engines every command shares, opened once per bot run.
+
+    Opening them per command leaked a SQLite connection each time; `main()` now opens
+    one set and closes it at shutdown.
+    """
+
+    retriever: Retriever | None  # None: there is no usable rules index
+    answering: AnswerResources | None = None  # None: /ask cannot run (ask_error says why)
+    ask_error: AnswerError | None = None
+
+    @classmethod
+    def open(cls, answer_cfg: AnswerConfig) -> BotResources:
+        """Open what the commands need. A broken /ask setup still leaves /lookup and /search."""
+        # The one place the bot opens the index: a failure to open it is handled here.
+        try:
+            retriever = build_retriever(answer_cfg.core)
+        except IndexUnavailableError as exc:
+            _log.error("%s", exc)
+            return cls(retriever=None)
+        try:
+            answering = open_resources(answer_cfg, retriever)
+        except AnswerError as exc:
+            _log.error("/ask is unavailable: %s", exc)
+            return cls(retriever=retriever, ask_error=exc)
+        except BaseException:
+            retriever.close()
+            raise
+        return cls(retriever=retriever, answering=answering)
+
+    def close(self) -> None:
+        """Close the shared connections. Safe to call twice."""
+        if self.answering is not None:
+            self.answering.close()  # closes the retriever too: it took it over
+        elif self.retriever is not None:
+            self.retriever.close()
+
+
+async def run_lookup(
+    interaction: discord.Interaction,
+    resources: BotResources,
+    name: str,
+    category: str | None = None,
+) -> None:
+    """Answer /lookup: the entry with this exact name, or the closest matches."""
+    r = resources.retriever
+    if r is None:
+        await interaction.response.send_message(_NO_INDEX, ephemeral=True)
+        return
+    # Index queries are blocking; on the event loop they would hold up every other command.
+    detail = await asyncio.to_thread(r.get, name, category=_category_filter(category))
+    if detail is None:
+        hits = await asyncio.to_thread(r.search, name, category=_category_filter(category), limit=6)
+        suggestions = _close_names(name, [h.name for h in hits])
+        await interaction.response.send_message(
+            embed=lookup_miss_embed(name, suggestions, hits), ephemeral=True
+        )
+        return
+    await interaction.response.send_message(embed=lookup_embed(detail))
+
+
+async def run_search(
+    interaction: discord.Interaction,
+    resources: BotResources,
+    query: str,
+    category: str | None = None,
+) -> None:
+    """Answer /search with the best-matching entries."""
+    r = resources.retriever
+    if r is None:
+        await interaction.response.send_message(_NO_INDEX, ephemeral=True)
+        return
+    hits = await asyncio.to_thread(r.search, query, category=_category_filter(category), limit=6)
+    await interaction.response.send_message(embed=search_embeds(hits))
+
+
+async def run_ask(
+    interaction: discord.Interaction,
+    answer_cfg: AnswerConfig,
+    resources: BotResources,
+    limiter: asyncio.Semaphore,
+    question: str,
+    fuzzy: bool = True,
+    fresh: bool = False,
+) -> None:
+    """Answer /ask with the configured LLM, grounded in the rules index.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        answer_cfg: /ask provider, engine and cache settings.
+        resources: The shared index, cache and engines.
+        limiter: Caps how many questions are with the LLM at once, bot-wide. A question
+            answered from the cache does not wait for it.
+        question: The user's question.
+        fuzzy: Reuse a cached answer to a similar question.
+        fresh: Skip the cache read. Only for members who can manage the server.
+    """
+    if resources.retriever is None:
+        await interaction.response.send_message(_NO_INDEX, ephemeral=True)
+        return
+    # A cached answer costs nothing; fresh always spends the operator's quota. In a DM
+    # there are no server permissions, so fresh is refused there too.
+    if fresh and not interaction.permissions.manage_guild:
+        await interaction.response.send_message(_FRESH_REFUSED, ephemeral=True)
+        return
+    await interaction.response.defer(thinking=True)
+    try:
+        answering = resources.answering
+        if answering is None:
+            raise resources.ask_error or AnswerError("error", "/ask is unavailable.")
+        # Deferred first: someone waiting for a slot sees "thinking", not a timeout.
+        answer = await ask(
+            question,
+            answer_cfg,
+            retriever=answering.retriever,
+            cache=answering.cache,
+            engine_a=answering.engine_a,
+            engine_b=answering.engine_b,
+            fuzzy=fuzzy,
+            fresh=fresh,
+            engine_limit=limiter,
+        )
+    except AnswerError as e:
+        _log.error("/ask failed (%s): %s", e.reason, e)
+        await interaction.followup.send(_ASK_FAILED.get(e.reason, _ASK_MISCONFIGURED))
+        return
+    except Exception:  # noqa: BLE001 - never let one command crash the bot
+        _log.exception("ask failed")
+        await interaction.followup.send("Something went wrong answering that.")
+        return
+    await interaction.followup.send(embed=answer_embed(answer))
+
+
+def _wait(seconds: float) -> str:
+    """A wait rounded up to whole seconds, or to whole minutes once it is a long one."""
+    if seconds < 90:
+        whole = max(1, math.ceil(seconds))
+        return f"{whole} second{'' if whole == 1 else 's'}"
+    return f"{math.ceil(seconds / 60)} minutes"
+
+
+async def _reply_privately(interaction: discord.Interaction, text: str) -> None:
+    """Tell only the person who ran the command, whether or not it has been answered yet."""
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
+    except discord.HTTPException as exc:
+        # Usually an interaction that has already expired. Nothing more can be sent to it.
+        _log.warning("could not tell the user about a failed command: %s", exc)
+
+
+async def on_tree_error(
+    interaction: discord.Interaction, error: app_commands.AppCommandError
+) -> None:
+    """Reply to a command that failed before or while it ran, and log what happened.
+
+    Without this, discord.py only logs the error and the user sees Discord's own
+    "The application did not respond".
+    """
+    if isinstance(error, app_commands.CommandOnCooldown):
+        await _reply_privately(
+            interaction,
+            f"You have used `/ask` a lot just now. Try again in {_wait(error.retry_after)}. "
+            "`/lookup` and `/search` have no limit.",
+        )
+        return
+    if isinstance(error, app_commands.CheckFailure):
+        await _reply_privately(interaction, _NOT_ALLOWED)
+        return
+    name = interaction.command.name if interaction.command else "?"
+    cause = error.original if isinstance(error, app_commands.CommandInvokeError) else error
+    _log.error("command %r failed", name, exc_info=cause)
+    await _reply_privately(interaction, _COMMAND_FAILED)
+
+
+def build_bot(
+    bot_cfg: BotConfig,
+    answer_cfg: AnswerConfig,
+    resources: BotResources,
+    ask_concurrency: int = FALLBACK_CAP,
+) -> commands.Bot:
+    """Build the bot and its three slash commands over one shared set of resources.
+
+    Args:
+        bot_cfg: Discord token and guild, and the per-user /ask limits.
+        answer_cfg: /ask provider, engine and cache settings.
+        resources: The index, cache and engines. The caller opens and closes them.
+        ask_concurrency: How many /ask questions are with the LLM at once; the rest wait.
+    """
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
+    bot.tree.error(on_tree_error)
+    ask_limiter = asyncio.Semaphore(ask_concurrency)
 
-    def retriever_or_none():
-        if not answer_cfg.core.db_path.exists():
-            return None
-        return build_retriever(answer_cfg.core)
+    def limit_ask[T](command: T) -> T:
+        # Per Discord user, across every server and DM the bot is in. Every use counts,
+        # cached or not: the check runs before the bot knows which it will be.
+        for uses, per_seconds in ((bot_cfg.ask_per_minute, 60), (bot_cfg.ask_per_hour, 3600)):
+            if uses > 0:
+                command = app_commands.checks.cooldown(uses, per_seconds)(command)
+        return command
 
     @bot.event
     async def setup_hook():
@@ -58,64 +287,48 @@ def build_bot(bot_cfg: BotConfig, answer_cfg: AnswerConfig) -> commands.Bot:
     @bot.tree.command(name="lookup", description="Look up a PF2e rules entry by exact name.")
     @app_commands.describe(name="Exact entry name", category="Optional category filter")
     async def lookup(interaction: discord.Interaction, name: str, category: str | None = None):
-        r = retriever_or_none()
-        if r is None:
-            await interaction.response.send_message(_NO_INDEX, ephemeral=True)
-            return
-        detail = r.get(name, category=_category_filter(category))
-        if detail is None:
-            hits = r.search(name, category=_category_filter(category), limit=6)
-            suggestions = _close_names(name, [h.name for h in hits])
-            await interaction.response.send_message(
-                embed=lookup_miss_embed(name, suggestions, hits), ephemeral=True
-            )
-            return
-        await interaction.response.send_message(embed=lookup_embed(detail))
+        await run_lookup(interaction, resources, name, category)
 
     @bot.tree.command(name="search", description="Search PF2e rules.")
     @app_commands.describe(query="Search text", category="Optional category filter")
     async def search(interaction: discord.Interaction, query: str, category: str | None = None):
-        r = retriever_or_none()
-        if r is None:
-            await interaction.response.send_message(_NO_INDEX, ephemeral=True)
-            return
-        hits = r.search(query, category=_category_filter(category), limit=6)
-        await interaction.response.send_message(embed=search_embeds(hits))
+        await run_search(interaction, resources, query, category)
 
     @bot.tree.command(name="ask", description="Ask a PF2e rules question (uses Claude).")
     @app_commands.describe(
         question="Your rules question",
         fuzzy="Reuse a cached answer to a similar question (default: on)",
-        fresh="Ignore the cache and ask Claude fresh (default: off)",
+        fresh="Ignore the cache and ask Claude fresh (Manage Server only; default: off)",
     )
+    @limit_ask
     async def ask_cmd(
         interaction: discord.Interaction,
         question: str,
         fuzzy: bool = True,
         fresh: bool = False,
     ):
-        await interaction.response.defer(thinking=True)
-        try:
-            answer = await ask(question, answer_cfg, fuzzy=fuzzy, fresh=fresh)
-        except AnswerError as e:
-            await interaction.followup.send(str(e))
-            return
-        except Exception:  # noqa: BLE001 - never let one command crash the bot
-            _log.exception("ask failed")
-            await interaction.followup.send("Something went wrong answering that.")
-            return
-        await interaction.followup.send(embed=answer_embed(answer))
+        await run_ask(interaction, answer_cfg, resources, ask_limiter, question, fuzzy, fresh)
 
     return bot
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    bot_cfg = BotConfig.from_env()
-    answer_cfg = AnswerConfig.from_env()
+    try:
+        bot_cfg = BotConfig.from_env()
+        answer_cfg = AnswerConfig.from_env()
+        cap, how = ask_concurrency(answer_cfg.concurrency, answer_cfg.provider)
+    except ValueError as exc:
+        # A bad setting: one line saying which, not a traceback, and a non-zero exit.
+        raise SystemExit(f"pf-helper bot: {exc}") from exc
     ensure_index(answer_cfg.core)
-    bot = build_bot(bot_cfg, answer_cfg)
-    bot.run(bot_cfg.token)
+    _log.info("/ask answers at most %d question(s) at once (%s)", cap, how)
+    resources = BotResources.open(answer_cfg)
+    try:
+        bot = build_bot(bot_cfg, answer_cfg, resources, cap)
+        bot.run(bot_cfg.token)
+    finally:
+        resources.close()
 
 
 if __name__ == "__main__":

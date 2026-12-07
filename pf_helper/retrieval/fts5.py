@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from pf_helper.models import EntryDetail, SearchHit
@@ -18,15 +19,35 @@ def _excerpt(text: str) -> str:
 
 
 class Fts5Retriever(Retriever):
-    def __init__(self, db_path: str | Path):
-        self._conn = db.connect(db_path)
+    """Retriever over the index's FTS5 table: one connection, safe to call from any thread.
+
+    The bot shares one retriever between commands and runs each query on a worker thread,
+    so queries can overlap. The connection is opened with check_same_thread=False (see
+    `db.open_index`) and a lock lets one query at a time use it; each takes milliseconds.
+    """
+
+    def __init__(self, db_path: str | Path) -> None:
+        """Open the index at ``db_path`` read-only.
+
+        Raises:
+            pf_helper.store.db.IndexUnavailableError: The index is missing or
+                cannot be served; the message says how to rebuild it.
+        """
+        self._lock = threading.Lock()
+        self._closed = False
+        self._conn = db.open_index(db_path)
 
     def close(self) -> None:
-        self._conn.close()
+        """Close the connection, waiting for a query in progress. Safe to call twice."""
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._conn.close()
 
     def search(self, query: str, category: str | None, limit: int) -> list[SearchHit]:
         limit = max(1, min(limit, MAX_LIMIT))
-        rows = db.fts_search(self._conn, query, category, limit)
+        with self._lock:
+            rows = db.fts_search(self._conn, query, category, limit)
         return [
             SearchHit(
                 id=row["id"],
@@ -40,7 +61,8 @@ class Fts5Retriever(Retriever):
         ]
 
     def get(self, name: str, category: str | None) -> EntryDetail | None:
-        row = db.get_by_name(self._conn, name, category)
+        with self._lock:
+            row = db.get_by_name(self._conn, name, category)
         if row is None:
             return None
         traits = [t for t in (row["traits"] or "").split(",") if t]

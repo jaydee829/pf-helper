@@ -262,6 +262,6 @@ engine, as intended.
 - **† Not read directly:** pages on openai.com, developers.openai.com,
   help.openai.com, antigravity.google, ai.google.dev and aistudio.google.com.
 - **Not tested:** options 2 and 3 were never run. Option 4 is covered by tests
-  that drive the real `openai` package against a local stand-in server; the
-  opt-in live test (`tests/test_openai_live.py`, enabled by
-  `PF_HELPER_TEST_ASK_MODEL`) has not yet been run against a real provider.
+  that drive the real `openai` package against a local stand-in server, and by
+  the live run above. That run used Gemini only: the `openai`, `openrouter`
+  and `ollama` presets have not been run against the real service.

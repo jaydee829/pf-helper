@@ -1,5 +1,7 @@
+import asyncio
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from pf_helper.answer.base import Answer
 from pf_helper.answer.cache import AnswerCache, _content_tokens, _jaccard, _stem, normalize_question
@@ -165,3 +167,44 @@ def test_fuzzy_tie_break_prefers_newest(tmp_path):
     hit = cache.get("flanking rules")  # tokens {flank}; ties against both rows
     assert hit is not None
     assert hit.text == "newer"  # most recent equal-scoring row wins
+
+
+async def test_cache_works_from_a_worker_thread(tmp_path):
+    # The bot builds the cache on the event-loop thread and calls it via asyncio.to_thread.
+    cache, _ = _cache(tmp_path)
+    try:
+        ans = Answer("Flank text", [("Flanking", "https://x")], "agent")
+        await asyncio.to_thread(cache.put, "How does flanking work?", ans)
+        hit = await asyncio.to_thread(cache.get, "how does flanking work")
+    finally:
+        cache.close()
+    assert hit is not None and hit.text == "Flank text"
+
+
+def test_cache_survives_concurrent_threads(tmp_path):
+    index = tmp_path / "pf2e.db"
+    index.write_text("v1")
+    cache = AnswerCache(tmp_path / "ask_cache.db", index, max_rows=20)
+
+    def hammer(worker: int) -> None:
+        for i in range(25):
+            q = f"question {worker} number {i} about flanking"
+            cache.put(q, Answer(f"a{worker}-{i}", [("n", "u")], "agent"))
+            assert cache.get(q, fuzzy=True) is not None
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for future in [pool.submit(hammer, w) for w in range(8)]:
+                future.result()  # re-raises anything a worker hit
+        rows = cache._conn.execute("SELECT COUNT(*) FROM answers").fetchone()[0]
+    finally:
+        cache.close()
+    assert rows == 20  # the size cap held under contention
+
+
+def test_close_releases_the_file(tmp_path):
+    cache, _ = _cache(tmp_path)
+    cache.put("q", Answer("ans", [("n", "u")]))
+    cache.close()
+    (tmp_path / "ask_cache.db").unlink()  # Windows refuses while a connection is open
+    cache.close()  # closing twice is harmless

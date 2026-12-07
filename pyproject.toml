@@ -10,10 +10,11 @@ license-files = ["LICENSE"]
 authors = [
     { name = "Justin Merrick", email = "jaydee829@gmail.com" }
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dependencies = [
     "mcp[cli]>=2",
-    "beautifulsoup4",
+    "beautifulsoup4>=4.12",
+    "pydantic>=2",
     "platformdirs>=4.10.0",
 ]
 
@@ -24,7 +25,7 @@ pf-helper-bot = "pf_helper.bot.main:main"
 
 [project.optional-dependencies]
 bot = [
-    "claude-agent-sdk>=0.2.87",
+    "claude-agent-sdk>=0.2.140",
     "discord-py>=2.7.1",
 ]
 openai = ["openai>=3"]
@@ -38,10 +39,10 @@ packages = ["pf_helper"]
 
 [dependency-groups]
 dev = [
-    "ruff",
-    "pytest",
+    "ruff>=0.17",
+    "pytest>=9",
     "discord-py>=2.7.1",
-    "claude-agent-sdk>=0.2.87",
+    "claude-agent-sdk>=0.2.140",
     "openai>=3",
     "pytest-asyncio>=1.4.0",
 ]
@@ -50,7 +51,7 @@ dev = [
 line-length = 100
 # Python only: leave code blocks in the Markdown docs as written.
 extend-exclude = ["*.md"]
-target-version = "py314"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

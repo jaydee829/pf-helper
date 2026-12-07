@@ -9,6 +9,7 @@ are read from environment variables and never stored.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from pf_helper.answer.base import (
     EngineUnavailable,
 )
 from pf_helper.answer.config import ENDPOINTS, PROVIDERS, AnswerConfig, Endpoint
-from pf_helper.answer.tools import get_entry_payload, search_payload
+from pf_helper.answer.tools import get_entry_payload, retrieve_details, search_payload
 from pf_helper.retrieval.base import Retriever
 
 _log = logging.getLogger(__name__)
@@ -174,9 +175,9 @@ class OpenAiRagAnswerer(Answerer):
         # the query log then say which engine answered, and a silent fallback is visible.
         engine = f"rag:{self._cfg.provider}"
         async with _Chat(self._cfg) as chat:
-            hits = self._retriever.search(question, category=None, limit=self._limit)
-            details = [self._retriever.get(h.name, h.category) for h in hits]
-            details = [d for d in details if d is not None]
+            details = await asyncio.to_thread(
+                retrieve_details, self._retriever, question, self._limit
+            )
             if not details:
                 return Answer(text="No matching rules entry found.", sources=[], engine=engine)
             context = "\n\n".join(
@@ -238,7 +239,9 @@ class OpenAiAgentAnswerer(Answerer):
                         args = {}
                     if not isinstance(args, dict):
                         args = {}
-                    payload = self._run_tool(tc.function.name, args, sources)
+                    payload = await asyncio.to_thread(
+                        self._run_tool, tc.function.name, args, sources
+                    )
                     messages.append(
                         {
                             "role": "tool",
