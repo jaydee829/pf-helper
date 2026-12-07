@@ -1,12 +1,11 @@
 # PF_Helper on Google Cloud: owner runbook
 
-> **Partly proven.** `bootstrap.sh` (stages `base`, `mcp` and `deploy`) was run
-> against a real project on 2026-12-07 and then re-run, which created nothing new.
-> `deploy-mcp.sh` has not yet been run for real: it was written from the
-> documentation listed under [Sources](#sources) and tested against fake `gcloud`,
-> `docker` and `curl` commands (`tests/test_deploy_gcp.py`). Lines that could not be
-> confirmed are marked `# UNVERIFIED:` in the scripts and listed under
-> [Not yet verified](#not-yet-verified). Use `--dry-run` first.
+> **Run for real on 2026-12-07.** Both scripts were run against a real project:
+> `bootstrap.sh` (stages `base`, `mcp` and `deploy`, then re-run, which created
+> nothing new) and `deploy-mcp.sh`, after which Claude Code connected to the
+> deployed server and called its tools. Two faults found on the way are fixed and
+> described under [Not yet verified](#not-yet-verified), which also lists what is
+> still untested. Use `--dry-run` first.
 
 ## What you need to supply
 
@@ -276,12 +275,21 @@ check them; the provider condition from step 2 is the backstop if one is wrong.
 
 Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first real run:
 
-- **`deploy-mcp.sh` as a whole.** Never run against a real project. `bootstrap.sh`
-  has been: its first real run stopped once, when a workload identity pool created
-  seconds earlier answered NOT_FOUND for its providers. The script no longer asks a
-  new pool for its providers and retries the provider create while the pool settles.
-  That run also showed the budget's project-ID filter, the audit-log edit, the
-  listing field names and the no-organization path all work as written.
+- **Found and fixed on the first real run.** `bootstrap.sh` stopped once, when a
+  workload identity pool created seconds earlier answered NOT_FOUND for its
+  providers; it no longer asks a new pool for its providers and retries the
+  provider create while the pool settles. `deploy-mcp.sh` deployed correctly but
+  its smoke test reported status 000: a POST with no body has no Content-Length
+  and Google's front end drops the connection, so the POST now carries a body.
+- **Proven by that run:** the budget's project-ID filter, the audit-log edit, the
+  listing field names, the no-organization path, the image starting in 512 MiB
+  and picking up Cloud Run's `PORT`, both hostnames appearing in the service
+  description, the Host allow-list, and Claude Code connecting with
+  `claude mcp add --transport http` (so the 405 on an authenticated `GET` does
+  not trouble that client).
+- **Still untested:** a custom connector in Claude Desktop / claude.ai, a re-deploy
+  over the existing service, token rotation, and anything the deploy identity
+  does (Phase 6).
 - **Missing `environment` claim** (`bootstrap.sh`). A job with no environment carries
   no such claim. The condition cannot accept such a token, but whether Google reports
   that as "condition false" or as an evaluation error was not confirmed.
