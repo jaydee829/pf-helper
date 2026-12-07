@@ -270,6 +270,18 @@ which Cloud Run sets). HTTP mode serves the SDK's streamable HTTP app at `/mcp`
 with `stateless_http=True` and `json_response=True`; the server only answers
 tool calls, so it needs no server-to-client channel.
 
+### Unusable index
+
+Decided 2026-12-07. Today, when the index is missing or cannot be served,
+`search` returns an empty list and `get_entry` returns nothing, and the reason
+goes to the server log (PR #54). A remote user cannot read that log, and an
+empty `get_entry` looks the same as "no such entry". When HTTP mode is built,
+both tools instead fail with a tool error that carries the
+`IndexUnavailableError` message, so the model can tell the user what is wrong.
+The same change applies to stdio, so the two transports keep one contract.
+On Cloud Run the index is baked into the image, so this should only ever fire
+on a broken build; it matters more for people hosting it themselves.
+
 ### Access control
 
 - Every request must carry `Authorization: Bearer <token>`. An ASGI middleware
@@ -483,7 +495,7 @@ an approval, is the only writer.
 
 | File | Change |
 |---|---|
-| `pf_helper/server.py`, `pf_helper/cli.py` | `serve --transport/--host/--port/--no-auth`; HTTP app with bearer middleware |
+| `pf_helper/server.py`, `pf_helper/cli.py` | `serve --transport/--host/--port/--no-auth`; HTTP app with bearer middleware; tool error instead of an empty result when the index is unusable |
 | `pf_helper/config.py`, `pf_helper/answer/config.py`, `pf_helper/answer/service.py` | `PF_HELPER_STATE_DIR` for the cache and query log |
 | `pf_helper/bot/main.py`, `pf_helper/bot/config.py` | Drop the Discord token from the environment after reading it; `/ask` concurrency cap, sized from memory when set to `auto` |
 
@@ -505,7 +517,8 @@ an approval, is the only writer.
 | `.github/workflows/deploy.yml` (new) | Build, push, deploy, weekly refresh, with the GitHub-side protections |
 
 Each change ships with unit tests: the bearer middleware (missing, wrong and
-correct token; refusal to start without one), the state-directory default, the
+correct token; refusal to start without one), the tool error for an unusable
+index, the state-directory default, the
 concurrency cap (an explicit number, `auto` under a container limit, `auto`
 from `MemAvailable`, and the fallback when neither can be read), and the entrypoint's secret fetch against a faked metadata
 server and API. One test asserts that no module under `pf_helper/` mentions a
