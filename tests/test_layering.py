@@ -6,6 +6,7 @@ is on text, not imports, so a URL in a string or a comment counts too.
 """
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -102,3 +103,22 @@ def test_the_scan_leaves_llm_endpoints_and_ordinary_code_alone(tmp_path, line):
     pkg.mkdir()
     (pkg / "mod.py").write_text(f"{line}\n", encoding="utf-8")
     assert hosting_mentions(pkg) == []
+
+
+# The generic image is the middle layer: it may know Docker, and nothing about a host.
+_GENERIC_CONTAINER_FILES = ("Dockerfile", ".dockerignore", "docs/docker.md")
+
+
+def test_the_generic_container_files_name_no_cloud_hosting_service(tmp_path):
+    repo = PACKAGE.parent
+    staged = tmp_path / "container"
+    staged.mkdir()
+    for name in _GENERIC_CONTAINER_FILES:
+        source = repo / name
+        assert source.is_file(), f"{name} is missing; update _GENERIC_CONTAINER_FILES"
+        shutil.copyfile(source, staged / source.name)
+    found = hosting_mentions(staged)
+    assert not found, (
+        "The generic image and its documentation must work on any host; host-specific "
+        "files build on top of it from deploy/<host>/. Found:\n  " + "\n  ".join(found)
+    )

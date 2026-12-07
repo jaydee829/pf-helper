@@ -268,6 +268,20 @@ rate-limited).
   own environment, so the programs it starts (the Claude program behind
   `/ask`, `git` for an index build) are not handed the token.
 
+## Run in a container (optional)
+
+The `Dockerfile` builds two images with the rules index baked in: `mcp` (the
+MCP server over HTTP, behind a bearer token) and `bot` (the Discord bot).
+
+```bash
+docker build --target mcp -t pf-helper-mcp .
+docker build --target bot -t pf-helper-bot .
+```
+
+They take their settings and secrets as plain environment variables and run on
+any host that runs containers. [docs/docker.md](docs/docker.md) covers running
+them, the bot's state volume, and how to refresh the index.
+
 ## Content, licences and attribution
 
 **The code is MIT; the game content is not.** PF_Helper's source code is
