@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import unicodedata
 from collections.abc import Iterable
 from importlib import resources
 from pathlib import Path
@@ -11,7 +13,7 @@ from urllib.parse import quote
 
 from pydantic import ValidationError
 
-from pf_helper.models import Entry, RemasteredIn
+from pf_helper.models import Category, Entry, RemasteredIn
 
 # Columns the read path selects by name. An index built before one of these was
 # added opens cleanly and then fails on the first query, so it is checked up front.
@@ -271,9 +273,111 @@ def row_remastered_in(row: sqlite3.Row) -> RemasteredIn | None:
 def fts_search(
     conn: sqlite3.Connection, query: str, category: str | None = None, limit: int = 20
 ) -> list[sqlite3.Row]:
-    match = _to_match_query(query)
+    """Search the index, putting the entries the query names before those that mention it.
+
+    Results come in four groups, in this order:
+
+    1. Entries whose name, or a former name, is the query. Entries currently
+       called that come before entries that used to be; after that they follow
+       the order categories are declared in `Category` (what players look up by
+       name first: spells, feats, creatures ... then traits, rules), then
+       entries a remaster has not superseded before ones it has, then text
+       relevance.
+    2. Entries whose name, or a former name, starts with the query: fewest
+       extra words first, then text relevance.
+    3. Entries whose name and former names hold every word of the query, by
+       text relevance.
+    4. Every other entry holding any word of the query, by text relevance.
+
+    Names are compared the way the index tokenizes them, so case, punctuation
+    and accents make no difference. Text relevance is bm25 with a word in a
+    name counting for more than the same word in the text. The ordering is
+    the same on every call: ties end on the order entries were indexed in.
+
+    Args:
+        conn: An open index connection.
+        query: Free text; it is never parsed as FTS5 syntax.
+        category: Restrict the search to one category.
+        limit: The most rows to return.
+
+    Returns:
+        Entry rows, best first, with every column except ``raw_json``.
+    """
+    if limit <= 0:
+        return []
+    entry_columns = _columns(conn, "entries")
+    # An index built before former names were searchable has no such FTS column,
+    # and naming a column the table lacks is an error rather than no match.
+    name_columns = ["name"]
+    if "former_names" in _columns(conn, "entries_fts"):
+        name_columns.append("former_names")
+
+    ranked: list[int] = []
+    tokens = _tokens(query)
+    if tokens:
+        ranked = _named_by_query(conn, tokens, category, entry_columns, name_columns)
+        if len(ranked) < limit:
+            every_word = " AND ".join(f'"{t}"' for t in tokens)
+            match = f"{{{' '.join(name_columns)}}} : ({every_word})"
+            _extend(ranked, _by_relevance(conn, match, category, limit + len(ranked)))
+    if len(ranked) < limit:
+        _extend(ranked, _by_relevance(conn, _to_match_query(query), category, limit + len(ranked)))
+    return _fetch_in_order(conn, ranked[:limit], entry_columns)
+
+
+# bm25 weights in the order the FTS columns are declared: name, category (not
+# indexed), traits, text, former_names. Unweighted, bm25 treats a row as one bag
+# of words, so a long entry whose name is the query scores below short entries
+# that repeat the word. An index with fewer FTS columns ignores the extra weights.
+_BM25 = "bm25(entries_fts, 10.0, 0.0, 3.0, 1.0, 10.0)"
+
+_CATEGORY_ORDER = {str(c): i for i, c in enumerate(Category)}
+
+_TOKEN_RE = re.compile(r"[^\W_]+")
+
+
+def _tokens(text: str) -> tuple[str, ...]:
+    """Split text the way the index's unicode61 tokenizer does.
+
+    Lower-cased runs of letters and digits with accents removed, so that a name
+    read back from the index compares equal to a query the index matched it to.
+    """
+    decomposed = unicodedata.normalize("NFD", text)
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return tuple(_TOKEN_RE.findall(plain.lower()))
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
+
+
+def _extend(ranked: list[int], rowids: Iterable[int]) -> None:
+    seen = set(ranked)
+    ranked.extend(r for r in rowids if r not in seen)
+
+
+def _named_by_query(
+    conn: sqlite3.Connection,
+    tokens: tuple[str, ...],
+    category: str | None,
+    entry_columns: list[str],
+    name_columns: list[str],
+) -> list[int]:
+    """Rowids of entries whose name or a former name is, or starts with, the query.
+
+    FTS5 can anchor a phrase to the start of a column but not to its end, and
+    former names share one column, so it only narrows the candidates; which of
+    them the query names outright is decided here from the names themselves.
+    """
+    phrase = '"' + " ".join(tokens) + '"'
+    match = f"name : ^ {phrase}"
+    if "former_names" in name_columns:
+        match += f" OR former_names : {phrase}"
+    former = "e.former_names" if "former_names" in entry_columns else "''"
+    superseded = "e.remastered_in IS NOT NULL" if "remastered_in" in entry_columns else "0"
     sql = (
-        "SELECT e.*, bm25(entries_fts) AS score "
+        f"SELECT e.rowid AS rowid, e.name AS name, e.category AS category, "
+        f"{former} AS former_names, {superseded} AS superseded, {_BM25} AS score "
         "FROM entries_fts JOIN entries e ON e.rowid = entries_fts.rowid "
         "WHERE entries_fts MATCH ?"
     )
@@ -281,9 +385,56 @@ def fts_search(
     if category:
         sql += " AND e.category = ?"
         params.append(category)
-    sql += " ORDER BY score LIMIT ?"
+
+    keyed: list[tuple[tuple[float, ...], int]] = []
+    for row in conn.execute(sql, params):
+        own = _tokens(row["name"])
+        formers = [_tokens(n) for n in row["former_names"].split(_FORMER_NAME_SEP) if n]
+        tail = (row["score"], row["rowid"])
+        if own == tokens or tokens in formers:
+            order = _CATEGORY_ORDER.get(row["category"], len(_CATEGORY_ORDER))
+            keyed.append(((0, own != tokens, order, row["superseded"], *tail), row["rowid"]))
+            continue
+        starting = [n for n in (own, *formers) if n[: len(tokens)] == tokens]
+        if starting:
+            extra = min(len(n) for n in starting) - len(tokens)
+            keyed.append(((1, extra, *tail), row["rowid"]))
+    return [rowid for _, rowid in sorted(keyed)]
+
+
+def _by_relevance(
+    conn: sqlite3.Connection, match: str, category: str | None, limit: int
+) -> list[int]:
+    """Rowids matching an FTS5 expression, most relevant first."""
+    sql = f"SELECT entries_fts.rowid AS rowid, {_BM25} AS score FROM entries_fts "
+    params: list[object] = [match]
+    if category:
+        # The FTS table does not index category; the content table does.
+        sql += (
+            "JOIN entries e ON e.rowid = entries_fts.rowid "
+            "WHERE entries_fts MATCH ? AND e.category = ? "
+        )
+        params.append(category)
+    else:
+        sql += "WHERE entries_fts MATCH ? "
+    sql += "ORDER BY score, entries_fts.rowid LIMIT ?"
     params.append(limit)
-    return conn.execute(sql, params).fetchall()
+    return [row["rowid"] for row in conn.execute(sql, params)]
+
+
+def _fetch_in_order(
+    conn: sqlite3.Connection, rowids: list[int], entry_columns: list[str]
+) -> list[sqlite3.Row]:
+    if not rowids:
+        return []
+    # raw_json is several KB a row and no caller of a search shows it.
+    columns = ", ".join(c for c in entry_columns if c != "raw_json")
+    marks = ", ".join("?" * len(rowids))
+    rows = conn.execute(
+        f"SELECT rowid, {columns} FROM entries WHERE rowid IN ({marks})", rowids
+    ).fetchall()
+    by_rowid = {row["rowid"]: row for row in rows}
+    return [by_rowid[r] for r in rowids if r in by_rowid]
 
 
 def _to_match_query(query: str) -> str:
