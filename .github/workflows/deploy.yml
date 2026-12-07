@@ -1,0 +1,120 @@
+# Deploys the MCP server to Cloud Run, and refreshes its rules index once a week.
+#
+# Two jobs, one per way in, each bound to its own GitHub environment:
+#
+#   deploy   push to main, or started by hand   environment `production`
+#            Waits for the owner's approval (a required reviewer on the environment).
+#   refresh  the weekly schedule                environment `production-refresh`
+#            Unattended. Rebuilds the code already on main with a fresh rules index.
+#
+# The environment names are not labels. Google exchanges this workflow's token for
+# cloud access only when the token says: this repository (by numeric ID), the main
+# branch, and either `production`, or `production-refresh` on a run started by the
+# schedule (the provider condition in deploy/gcp/bootstrap.sh). So `refresh` cannot be
+# reached from workflow_dispatch or a push even if the `if:` below were removed, and
+# no job without one of the two environments gets anything at all.
+#
+# Nothing secret is stored in GitHub: there are no service-account keys, and the MCP
+# access token never passes through here. The five settings are repository
+# *variables*; this repository is public, so they and these logs are too.
+#
+# Owner setup, reading a failed run, and rolling back: deploy/gcp/README.md, step 9.
+# tests/test_deploy_workflow.py pins the security-relevant shape of this file.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    # Only what ends up in the image or decides how it is deployed. A change to
+    # documentation or tests does not ask the owner to approve a deploy.
+    paths:
+      - "pf_helper/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "deploy/gcp/deploy-mcp.sh"
+      - "deploy/gcp/index_gate.py"
+      - ".github/workflows/deploy.yml"
+      - ".github/actions/deploy-mcp/**"
+  schedule:
+    # Mondays 09:17 UTC. Off the hour, when GitHub's scheduler is least loaded.
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      index_gate:
+        description: >-
+          Index sanity gate. "warn" deploys even if the new index lost more than 5% of
+          its entries or a whole category; use it once, for a drop you expect.
+        type: choice
+        options: [enforce, warn]
+        default: enforce
+
+# No job gets any permission it does not ask for by name.
+permissions: {}
+
+# One run of this workflow at a time, and a running one is never cancelled part-way.
+# A newer waiting run replaces an older waiting one. A run that is waiting for
+# approval counts as running: approve or reject it, or it holds back the weekly
+# refresh (deploy/gcp/README.md, step 9).
+concurrency:
+  group: pf-helper-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy MCP server (needs approval)
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+      && github.repository_id == '1254069261'
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/deploy-mcp
+        with:
+          project-id: ${{ vars.GCP_PROJECT_ID }}
+          project-number: ${{ vars.GCP_PROJECT_NUMBER }}
+          region: ${{ vars.GCP_REGION }}
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service-account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          # Empty on a push, which has no inputs.
+          index-gate: ${{ inputs.index_gate || 'enforce' }}
+
+  refresh:
+    name: Weekly index refresh (unattended)
+    if: >-
+      github.event_name == 'schedule'
+      && github.ref == 'refs/heads/main'
+      && github.repository_id == '1254069261'
+    environment: production-refresh
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/deploy-mcp
+        with:
+          project-id: ${{ vars.GCP_PROJECT_ID }}
+          project-number: ${{ vars.GCP_PROJECT_NUMBER }}
+          region: ${{ vars.GCP_REGION }}
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service-account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          # Nobody is watching this run, so the gate is never relaxed here.
+          index-gate: enforce
+
+  # --- Bot deploy (rollout Phase 5/6): add the job here. --------------------------
+  # It needs the same `if:`, `environment: production` and the same two permissions
+  # as `deploy`, and a matching entry in tests/test_deploy_workflow.py. The weekly
+  # refresh restarts the bot too, so `refresh` gains the same steps.
