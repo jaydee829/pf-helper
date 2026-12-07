@@ -184,6 +184,10 @@ class OpenAiRagAnswerer(Answerer):
             ]
             msg = await chat.complete(messages)
         text = (msg.content or "").strip()
+        if not text:
+            # Nothing to post. As the last engine in the chain, failing here gets the
+            # caller the "try /lookup or /search" reply instead of an empty message.
+            raise EngineUnavailable("The /ask provider returned an empty answer.")
         return Answer(text=text, sources=[(d.name, d.source_url) for d in details], engine=engine)
 
 

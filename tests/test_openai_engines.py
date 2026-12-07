@@ -136,6 +136,15 @@ async def test_rag_without_matches_skips_the_provider(provider):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("content", [None, "", "   \n  "])
+async def test_rag_empty_answer_is_a_failure_not_a_blank_reply(provider, content):
+    # Posting "" would be an empty Discord embed; failing gets the /lookup suggestion.
+    provider.replies.append(_reply(content))
+    with pytest.raises(EngineUnavailable):
+        await OpenAiRagAnswerer(FakeRetriever(), _cfg(provider)).answer("x")
+
+
+@pytest.mark.asyncio
 async def test_agent_runs_tool_loop(provider):
     # Gemini attaches extra fields to a tool call and rejects the next request without them.
     signed = _tool_call("c1", "search", '{"query": "heal"}', extra_content={"google": {"k": "v"}})
