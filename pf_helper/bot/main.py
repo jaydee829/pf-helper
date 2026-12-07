@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import logging
 import math
+import os
 from dataclasses import dataclass
 
 import discord
@@ -312,7 +313,23 @@ def build_bot(
     return bot
 
 
+def _drop_token_from_environment() -> None:
+    """Remove the Discord token from this process's environment, if it is there.
+
+    A child process inherits the whole environment, and the bot starts some: the Claude
+    CLI for each /ask (the Agent SDK passes on everything in `os.environ`), and `git`
+    when the index has to be built. None of them needs the bot's token, and the CLI is
+    answering text typed by Discord users.
+
+    This is done by `main()` and not by `BotConfig.from_env()`: reading a setting should
+    not change it for whoever reads next (setup, tests, a second call), while `main()`
+    owns the process and knows the token has been read for the last time.
+    """
+    os.environ.pop("DISCORD_BOT_TOKEN", None)
+
+
 def main() -> None:
+    """Run the Discord bot until it is stopped."""
     logging.basicConfig(level=logging.INFO)
     try:
         bot_cfg = BotConfig.from_env()
@@ -321,6 +338,8 @@ def main() -> None:
     except ValueError as exc:
         # A bad setting: one line saying which, not a traceback, and a non-zero exit.
         raise SystemExit(f"pf-helper bot: {exc}") from exc
+    # Before anything below can start a child process; bot_cfg keeps the token.
+    _drop_token_from_environment()
     ensure_index(answer_cfg.core)
     _log.info("/ask answers at most %d question(s) at once (%s)", cap, how)
     resources = BotResources.open(answer_cfg)

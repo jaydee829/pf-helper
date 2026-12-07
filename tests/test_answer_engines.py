@@ -232,3 +232,15 @@ async def test_agent_tools_query_the_index_off_the_event_loop():
     await get_fn({"name": "Heal"})
     assert len(r.threads) == 2
     assert threading.get_ident() not in r.threads
+
+
+def test_the_env_given_to_the_cli_does_not_carry_the_bot_token(monkeypatch):
+    # The SDK starts the CLI with os.environ plus this mapping, and the mapping cannot
+    # remove a variable, so the bot drops the token from os.environ at start (bot.main).
+    # Copying os.environ in here would put it straight back.
+    from pf_helper.answer.engines import _locked_down_options
+
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "secret-tok")
+    env = _locked_down_options(system_prompt="s").env
+    assert "DISCORD_BOT_TOKEN" not in env
+    assert "secret-tok" not in env.values()
