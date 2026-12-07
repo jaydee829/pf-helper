@@ -1,0 +1,25 @@
+{
+  "_id": "haunt123",
+  "name": "Test Haunt",
+  "type": "hazard",
+  "items": [
+    {
+      "_id": "item123",
+      "name": "Quietus",
+      "type": "action",
+      "system": {
+        "description": { "value": "<p>The haunt lashes out.</p>" },
+        "publication": { "license": "ORC", "remaster": true, "title": "" }
+      }
+    }
+  ],
+  "system": {
+    "attributes": { "ac": { "value": 20 }, "hp": { "value": 30 }, "stealth": { "value": 12 } },
+    "details": {
+      "description": "<p>A restless spirit guards the hall.</p>",
+      "level": { "value": 5 },
+      "publication": { "license": "OGL", "remaster": false, "title": "Pathfinder Bestiary" }
+    },
+    "traits": { "value": ["haunt"] }
+  }
+}

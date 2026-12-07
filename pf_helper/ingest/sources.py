@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 from pf_helper.ingest.aon_clean import clean_aon
 from pf_helper.ingest.clean import clean_text
 from pf_helper.ingest.extract import extract_stats
-from pf_helper.models import Entry
+from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
 CATEGORY_MAP: dict[str, str] = {
@@ -75,9 +75,43 @@ AON_CATEGORIES: tuple[str, ...] = (
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
+# An AON document id, e.g. "class-feature-12". AON also writes "0" into
+# `remaster_id` on some entries that have no replacement; that is not an id.
+_AON_ID_RE = re.compile(r"[a-z][a-z-]*-\d+")
+
 
 def _slug(name: str) -> str:
     return _SLUG_RE.sub("-", name.lower()).strip("-")
+
+
+def _aon_ids(value: object) -> tuple[str, ...]:
+    values = value if isinstance(value, list) else [value]
+    return tuple(v for v in values if isinstance(v, str) and _AON_ID_RE.fullmatch(v))
+
+
+def remaster_targets(doc: dict) -> tuple[str, ...]:
+    """Ids of the remastered AON entries that replace a legacy AON document.
+
+    Args:
+        doc: An AON Elasticsearch `_source` object.
+
+    Returns:
+        The ids in its `remaster_id`. Empty when the document is not superseded,
+        including when `remaster_id` holds only AON's "0" placeholder.
+    """
+    return _aon_ids(doc.get("remaster_id"))
+
+
+def _aon_license(doc: dict) -> str | None:
+    # AON has no licence field. The only per-entry evidence is the link between
+    # the two editions of an entry: the legacy side was published under the OGL
+    # and its remastered replacement under the ORC License. An entry with
+    # neither link could be either, so it stays unknown.
+    if remaster_targets(doc):
+        return LICENSE_OGL
+    if _aon_ids(doc.get("legacy_id")):
+        return LICENSE_ORC
+    return None
 
 
 class Source(ABC):
@@ -132,6 +166,7 @@ class FoundrySource(Source):
             traits=tuple((system.get("traits") or {}).get("value") or []),
             level=_extract_level(system),
             source_book=_extract_source(system),
+            license=_extract_license(system),
             text=clean_text(html),
             raw_json=json.dumps(doc, separators=(",", ":")),
             stats=extract_stats(category, system),
@@ -190,6 +225,7 @@ class AonSource(Source):
             text=clean_aon(doc.get("markdown") or ""),
             raw_json=json.dumps(doc, separators=(",", ":")),
             source_url=f"https://2e.aonprd.com/{url.lstrip('/')}" if url else "",
+            license=_aon_license(doc),
             # AON gap categories are narrative; no structured statblock (stats=()).
         )
 
@@ -201,9 +237,26 @@ def _extract_level(system: dict) -> int | None:
     return level if isinstance(level, int) else None
 
 
+def _publication(system: dict) -> dict:
+    # Items (spells, feats, equipment, ...) keep it at `system.publication`;
+    # actors (creatures and hazards) keep it at `system.details.publication`.
+    for holder in (system, system.get("details")):
+        pub = holder.get("publication") if isinstance(holder, dict) else None
+        if isinstance(pub, dict):
+            return pub
+    return {}
+
+
 def _extract_source(system: dict) -> str | None:
-    pub = system.get("publication") or {}
+    pub = _publication(system)
     if pub.get("title"):
         return pub["title"]
     src = system.get("source") or {}
     return src.get("value") or None
+
+
+def _extract_license(system: dict) -> str | None:
+    value = _publication(system).get("license")
+    # Only the two values Foundry defines; anything else is reported as unknown
+    # rather than passed through as if it were a licence.
+    return value if value in (LICENSE_ORC, LICENSE_OGL) else None

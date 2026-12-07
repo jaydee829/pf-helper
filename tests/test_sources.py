@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from pf_helper.ingest.sources import AonSource, FoundrySource
@@ -118,3 +119,65 @@ def test_foundry_falls_back_to_search_link_when_index_misses():
     src = FoundrySource(FIXTURE_ROOT, link_index=idx)
     cond = next(e for e in src.iter_entries() if e.name == "Frightened")
     assert cond.source_url == "https://2e.aonprd.com/Search.aspx?q=Frightened"
+
+
+def test_foundry_item_license_comes_from_system_publication():
+    feat = next(e for e in FoundrySource(FIXTURE_ROOT).iter_entries() if e.name == "Test Feat")
+    assert feat.license == "ORC"
+
+
+def test_foundry_actor_license_and_source_come_from_details_publication():
+    # Creatures and hazards are actors: Foundry keeps their publication block
+    # under `system.details`, not beside it as items do.
+    by_name = {e.name: e for e in FoundrySource(FIXTURE_ROOT).iter_entries()}
+    assert by_name["Test Beast"].license == "ORC"
+    assert by_name["Test Beast"].source_book == "Monster Core"
+    # The hazard's embedded action is ORC; the hazard itself is what is indexed.
+    assert by_name["Test Haunt"].license == "OGL"
+    assert by_name["Test Haunt"].source_book == "Pathfinder Bestiary"
+
+
+def test_foundry_entry_without_a_license_is_unknown():
+    cond = next(e for e in FoundrySource(FIXTURE_ROOT).iter_entries() if e.name == "Frightened")
+    assert cond.license is None
+
+
+def test_foundry_unrecognised_license_value_is_unknown(tmp_path):
+    pack = tmp_path / "pf2e" / "feats"
+    pack.mkdir(parents=True)
+    for i, value in enumerate(["CC-BY", "", None, 3, "orc"]):
+        doc = {
+            "_id": f"id{i}",
+            "name": f"Feat {i}",
+            "type": "feat",
+            "system": {"publication": {"license": value, "title": "X"}},
+        }
+        (pack / f"feat-{i}.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert [e.license for e in FoundrySource(tmp_path).iter_entries()] == [None] * 5
+
+
+def _aon_dir(tmp_path, category, docs):
+    for doc in docs:
+        doc.setdefault("category", category)
+        doc.setdefault("markdown", f"Text of {doc['name']}.")
+    (tmp_path / f"{category}.json").write_text(json.dumps(docs), encoding="utf-8")
+    return tmp_path
+
+
+def test_aon_license_follows_the_edition_link(tmp_path):
+    _aon_dir(
+        tmp_path,
+        "language",
+        [
+            # Legacy and superseded by an entry this cache does not hold.
+            {"id": "language-1", "name": "Oldspeak", "remaster_id": ["language-900"]},
+            # A remastered entry that replaced a legacy one.
+            {"id": "language-2", "name": "Fey", "legacy_id": ["language-901"]},
+            # Neither link: nothing in the data says which licence it is under.
+            {"id": "language-3", "name": "Tanuki"},
+            # AON's "0" placeholder is not a link to anything.
+            {"id": "language-4", "name": "Wayang", "remaster_id": ["0"]},
+        ],
+    )
+    licenses = {e.name: e.license for e in AonSource(tmp_path).iter_entries()}
+    assert licenses == {"Oldspeak": "OGL", "Fey": "ORC", "Tanuki": None, "Wayang": None}
