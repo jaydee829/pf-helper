@@ -176,12 +176,14 @@ setting.
 - **`fresh:True`** skips the answer cache, so every use costs a real LLM call.
   Only members with the **Manage Server** permission may use it; anyone else
   gets a private message asking them to retry without it. It is refused in DMs.
-- **Concurrency.** When more questions arrive than the cap allows, the extra
-  ones wait their turn; the person asking just sees Discord's "thinking…" for
-  longer. With `auto`, the bot sizes the cap once at start:
+- **Concurrency.** The cap is on questions that are with the LLM. When more
+  arrive than the cap allows, the extra ones wait their turn; the person asking
+  just sees Discord's "thinking…" for longer. A question answered from the
+  cache never waits. With `auto`, the bot sizes the cap once at start:
 
-  1. Take the memory it may use: the container's memory limit if there is one,
-     otherwise the machine's available memory (Linux only).
+  1. Take the memory it can count on (Linux only): the smaller of the
+     container's memory limit and the machine's available memory, or whichever
+     one of the two can be read.
   2. Subtract 150 MiB for the bot itself.
   3. Divide by the cost of one question: 300 MiB on the Claude provider (each
      question starts a Claude program of about 250 MiB), 25 MiB on any other
@@ -193,6 +195,8 @@ setting.
   bot logs the cap and how it got there at start, for example:
   `/ask answers at most 1 question(s) at once (auto: available memory 700 MiB,
   less 150 MiB for the bot, at 300 MiB per question, kept within 1..8)`.
+  When both readings exist, the line names the one that was used and shows the
+  other.
   A number you set yourself is used as given, with no upper bound.
 
 ## Running it long-term

@@ -50,6 +50,7 @@ def size_ask_concurrency(
         per_ask_mib: Estimated memory one in-flight /ask costs, in MiB.
         cgroup_limit_bytes: The container's memory limit, or None when there is none.
         mem_available_bytes: Memory available on the machine, or None when unknown.
+            When both are given, the smaller is used.
 
     Returns:
         The cap, and a sentence saying how it was reached (for the start-up log).
@@ -67,16 +68,27 @@ def size_ask_concurrency(
             )
         return int(text), f"set by {SETTING}"
 
-    if cgroup_limit_bytes is not None:
-        memory_mib, source = cgroup_limit_bytes // _MIB, "container memory limit"
-    elif mem_available_bytes is not None:
-        memory_mib, source = mem_available_bytes // _MIB, "available memory"
-    else:
+    # A limit says what the process may use, not what the machine has free, so when
+    # both are known the smaller one is what the bot can count on. A tie goes to the limit.
+    readings = [
+        (bytes_ // _MIB, name)
+        for bytes_, name in (
+            (cgroup_limit_bytes, "container memory limit"),
+            (mem_available_bytes, "available memory"),
+        )
+        if bytes_ is not None
+    ]
+    if not readings:
         return FALLBACK_CAP, f"auto: memory could not be read, so the default {FALLBACK_CAP}"
+    (memory_mib, source), *others = sorted(readings, key=lambda reading: reading[0])
+    basis = f"{source} {memory_mib} MiB"
+    for other_mib, other in others:
+        relation = "equal to" if other_mib == memory_mib else "smaller than"
+        basis += f" ({relation} the {other} of {other_mib} MiB)"
 
     cap = max(MIN_CAP, min(MAX_CAP, (memory_mib - RESERVE_MIB) // per_ask_mib))
     return cap, (
-        f"auto: {source} {memory_mib} MiB, less {RESERVE_MIB} MiB for the bot, "
+        f"auto: {basis}, less {RESERVE_MIB} MiB for the bot, "
         f"at {per_ask_mib} MiB per question, kept within {MIN_CAP}..{MAX_CAP}"
     )
 

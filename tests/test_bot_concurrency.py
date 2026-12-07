@@ -32,16 +32,30 @@ def test_an_explicit_number_is_not_clamped():
 
 
 @pytest.mark.parametrize("setting", ["auto", "AUTO", "", None])
-def test_auto_under_a_container_limit_ignores_host_memory(setting):
+def test_auto_under_a_container_limit_tighter_than_the_host(setting):
     # 1 GiB container on a big host: (1024 - 150) // 300 = 2
     cap, how = _size(setting, cgroup=1024 * MIB, available=64 * 1024 * MIB)
-    assert cap == 2 and "container" in how
+    assert cap == 2
+    assert "container memory limit 1024 MiB" in how and "smaller than" in how
+
+
+def test_auto_uses_available_memory_when_the_limit_is_looser_than_what_is_free():
+    # A limit says what the process may use, not what the host has free.
+    cap, how = _size("auto", cgroup=8 * 1024 * MIB, available=700 * MIB)
+    assert cap == 1  # (700 - 150) // 300, not (8192 - 150) // 300 clamped to 8
+    assert "available memory 700 MiB" in how and "smaller than" in how
+    assert "container memory limit of 8192 MiB" in how  # the reading that lost is shown too
+
+
+def test_auto_with_only_a_container_limit_readable():
+    cap, how = _size("auto", cgroup=1024 * MIB)
+    assert cap == 2 and "container memory limit 1024 MiB" in how and "smaller" not in how
 
 
 def test_auto_from_available_memory_when_there_is_no_container_limit():
     # A 1 GiB VM with ~700 MiB free: (700 - 150) // 300 = 1
     cap, how = _size("auto", available=700 * MIB)
-    assert cap == 1 and "available" in how
+    assert cap == 1 and "available memory 700 MiB" in how and "smaller" not in how
 
 
 def test_auto_falls_back_when_memory_cannot_be_read():

@@ -170,7 +170,7 @@ set the `DISCORD_BOT_TOKEN` environment variable directly.
 | `PF_HELPER_ASK_CACHE` | no | `1`/`0` — enable the /ask answer cache (default on) |
 | `PF_HELPER_ASK_PER_MINUTE` | no | `/ask` uses each Discord user may make per minute (default `3`; `0` = no limit). File: `[discord] ask_per_minute` |
 | `PF_HELPER_ASK_PER_HOUR` | no | `/ask` uses each Discord user may make per hour (default `20`; `0` = no limit). File: `[discord] ask_per_hour` |
-| `PF_HELPER_ASK_CONCURRENCY` | no | how many `/ask` questions are answered at once: a positive whole number, or `auto` (default) to size it from memory. File: `[ask] concurrency` |
+| `PF_HELPER_ASK_CONCURRENCY` | no | how many `/ask` questions are with the LLM at once (cached answers never wait): a positive whole number, or `auto` (default) to size it from memory — the smaller of the container limit and the available memory. File: `[ask] concurrency` |
 
 `/ask` spends your LLM quota, so the bot limits it; `/lookup` and `/search` are
 never limited. See "Limits on `/ask`" in
