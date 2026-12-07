@@ -82,7 +82,7 @@ Open **PowerShell** in the project folder (`C:\Users\jayde\Documents\PF_Helper`)
 
 3. **Sign in to Claude** (needed only for `/ask` — it uses your Claude
    subscription, no API key). You're likely already signed in via Claude Code;
-   if `/ask` later says it needs sign-in, run:
+   if `/ask` later says the bot's owner needs to sign it in, run:
    ```powershell
    claude setup-token
    ```
@@ -138,9 +138,16 @@ If all of those behave as described, the bot is verified. 🎉
   refresh Discord (Ctrl+R).
 - **Bot shows offline:** the `pf-helper bot` window must stay open; check it for
   an error. Re-check the bot token (re-run `pf-helper setup` if needed).
-- **`/ask` says it needs sign-in:** run `claude setup-token` and set
-  `CLAUDE_CODE_OAUTH_TOKEN` (Part 4, step 3). `/lookup` and `/search` work
-  regardless.
+- **`/ask` says the bot's owner needs to sign it in:** run `claude setup-token`
+  and set `CLAUDE_CODE_OAUTH_TOKEN` (Part 4, step 3). `/lookup` and `/search`
+  work regardless.
+- **`/ask` says it is not set up correctly, or a command says "Something went
+  wrong":** the reason is in the `pf-helper bot` window (the log), not in
+  Discord. People in the channel only ever see a short neutral message; what to
+  fix (a missing API key, a model name, an extra to install) is logged for you.
+- **The bot stops at start with `pf-helper bot: ...`:** a setting has a value
+  the bot cannot use, and the line names it. A guild/server ID must be digits
+  only (Part 3) — a common slip is pasting a channel ID or a stray character.
 - **"Rules index not found":** run `pf-helper ingest`.
 - **The bot token leaked** (committed, shared, etc.): go back to the Developer
   Portal → Bot → **Reset Token** to invalidate the old one, then re-run

@@ -188,5 +188,9 @@ rate-limited).
 
 ### Notes
 - Runs the same on your PC or an always-on host — only the environment differs.
-- `/ask` needs Claude signed in; without it, `/ask` replies with a setup hint
-  while `/lookup`·`/search` keep working.
+- `/ask` needs Claude signed in; without it, `/ask` tells the user it is
+  unavailable and the bot's log says what to do (run `claude setup-token`, set
+  `CLAUDE_CODE_OAUTH_TOKEN`), while `/lookup`·`/search` keep working. Setup
+  instructions are never posted in the channel.
+- A setting the bot cannot use (a non-numeric `PF_HELPER_DISCORD_GUILD_ID`, for
+  example) stops it at start with one line naming the setting.

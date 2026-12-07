@@ -27,6 +27,24 @@ _log = logging.getLogger(__name__)
 _NO_INDEX = "Rules index not found — run `pf-helper-ingest` first."
 _VALID_CATEGORIES = frozenset(c.value for c in Category)
 _SUGGEST_CUTOFF = 0.6  # difflib ratio for a "did you mean" suggestion (very close only)
+# What a Discord user is told when /ask fails. The reason itself (which token to set,
+# which extra to install) is for whoever runs the bot, and goes to the log instead.
+_ASK_FAILED = {
+    "auth": (
+        "`/ask` is not available right now: the bot's owner needs to sign it in again. "
+        "`/lookup` and `/search` still work."
+    ),
+    "quota": (
+        "`/ask` is unavailable right now (it may be rate-limited). "
+        "Try `/lookup` or `/search`, which work without it."
+    ),
+}
+_ASK_MISCONFIGURED = (
+    "`/ask` is not set up correctly; the bot's owner can find the reason in the bot's log. "
+    "`/lookup` and `/search` still work."
+)
+_COMMAND_FAILED = "Something went wrong running that command. Please try again in a moment."
+_NOT_ALLOWED = "You are not allowed to use that command here."
 _FRESH_REFUSED = (
     "`fresh:True` skips the answer cache, so it is limited to members with the "
     "Manage Server permission. Ask again without it."
@@ -168,7 +186,8 @@ async def run_ask(
                 fresh=fresh,
             )
     except AnswerError as e:
-        await interaction.followup.send(str(e))
+        _log.error("/ask failed (%s): %s", e.reason, e)
+        await interaction.followup.send(_ASK_FAILED.get(e.reason, _ASK_MISCONFIGURED))
         return
     except Exception:  # noqa: BLE001 - never let one command crash the bot
         _log.exception("ask failed")
@@ -185,19 +204,40 @@ def _wait(seconds: float) -> str:
     return f"{math.ceil(seconds / 60)} minutes"
 
 
+async def _reply_privately(interaction: discord.Interaction, text: str) -> None:
+    """Tell only the person who ran the command, whether or not it has been answered yet."""
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
+    except discord.HTTPException as exc:
+        # Usually an interaction that has already expired. Nothing more can be sent to it.
+        _log.warning("could not tell the user about a failed command: %s", exc)
+
+
 async def on_tree_error(
     interaction: discord.Interaction, error: app_commands.AppCommandError
 ) -> None:
-    """Reply to a command that failed before or while it ran."""
+    """Reply to a command that failed before or while it ran, and log what happened.
+
+    Without this, discord.py only logs the error and the user sees Discord's own
+    "The application did not respond".
+    """
     if isinstance(error, app_commands.CommandOnCooldown):
-        await interaction.response.send_message(
+        await _reply_privately(
+            interaction,
             f"You have used `/ask` a lot just now. Try again in {_wait(error.retry_after)}. "
             "`/lookup` and `/search` have no limit.",
-            ephemeral=True,
         )
         return
+    if isinstance(error, app_commands.CheckFailure):
+        await _reply_privately(interaction, _NOT_ALLOWED)
+        return
     name = interaction.command.name if interaction.command else "?"
-    _log.error("command %r failed", name, exc_info=error)
+    cause = error.original if isinstance(error, app_commands.CommandInvokeError) else error
+    _log.error("command %r failed", name, exc_info=cause)
+    await _reply_privately(interaction, _COMMAND_FAILED)
 
 
 def build_bot(
@@ -266,10 +306,14 @@ def build_bot(
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    bot_cfg = BotConfig.from_env()
-    answer_cfg = AnswerConfig.from_env()
+    try:
+        bot_cfg = BotConfig.from_env()
+        answer_cfg = AnswerConfig.from_env()
+        cap, how = ask_concurrency(answer_cfg.concurrency, answer_cfg.provider)
+    except ValueError as exc:
+        # A bad setting: one line saying which, not a traceback, and a non-zero exit.
+        raise SystemExit(f"pf-helper bot: {exc}") from exc
     ensure_index(answer_cfg.core)
-    cap, how = ask_concurrency(answer_cfg.concurrency, answer_cfg.provider)
     _log.info("/ask answers at most %d question(s) at once (%s)", cap, how)
     resources = BotResources.open(answer_cfg)
     try:

@@ -56,3 +56,31 @@ def test_bad_ask_rate_limit_names_the_setting(monkeypatch, value):
     monkeypatch.setenv("PF_HELPER_ASK_PER_HOUR", value)
     with pytest.raises(ValueError, match="PF_HELPER_ASK_PER_HOUR"):
         BotConfig.from_env()
+
+
+def test_guild_id_tolerates_stray_whitespace(monkeypatch):
+    _file(monkeypatch, {"token": "t"})
+    monkeypatch.setenv("PF_HELPER_DISCORD_GUILD_ID", " 123456789012345678\n")
+    assert BotConfig.from_env().guild_id == 123456789012345678
+
+
+@pytest.mark.parametrize("value", ["abc", "123 456", "12.5", "-5"])
+def test_bad_guild_id_names_the_setting(monkeypatch, value):
+    _file(monkeypatch, {"token": "t"})
+    monkeypatch.setenv("PF_HELPER_DISCORD_GUILD_ID", value)
+    with pytest.raises(ValueError, match="PF_HELPER_DISCORD_GUILD_ID") as exc:
+        BotConfig.from_env()
+    assert "Server ID" in str(exc.value)  # says what to paste instead
+
+
+@pytest.mark.parametrize("value", ["abc", True, 12.5])
+def test_bad_guild_id_in_the_file_names_the_setting(monkeypatch, value):
+    _file(monkeypatch, {"token": "t", "guild_id": value})
+    with pytest.raises(ValueError, match=r"\[discord\] guild_id"):
+        BotConfig.from_env()
+
+
+@pytest.mark.parametrize("value", ["", "   ", 0])
+def test_blank_guild_id_means_global_commands(monkeypatch, value):
+    _file(monkeypatch, {"token": "t", "guild_id": value})
+    assert BotConfig.from_env().guild_id is None

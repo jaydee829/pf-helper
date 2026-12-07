@@ -29,6 +29,21 @@ def _count(env_name: str, table: dict, key: str, default: int) -> int:
     return int(text)
 
 
+def _guild_id(table: dict) -> int | None:
+    """The guild to register commands to, or None. Says which setting is wrong if it is."""
+    raw = os.environ.get("PF_HELPER_DISCORD_GUILD_ID") or table.get("guild_id")
+    text = "" if raw is None else str(raw).strip()
+    if not text or text == "0":
+        return None
+    if isinstance(raw, bool) or not text.isdecimal():
+        raise ValueError(
+            f"PF_HELPER_DISCORD_GUILD_ID (or [discord] guild_id) must be a Discord Server ID, "
+            f"which is digits only, not {raw!r}. In Discord, right-click the server icon and "
+            "choose Copy Server ID."
+        )
+    return int(text)
+
+
 @dataclass(frozen=True)
 class BotConfig:
     """Settings for the Discord front-end.
@@ -51,11 +66,9 @@ class BotConfig:
         token = os.environ.get("DISCORD_BOT_TOKEN") or disc.get("token")
         if not token:
             raise ValueError("DISCORD_BOT_TOKEN is required to run the bot (env or config.toml)")
-        gid_env = os.environ.get("PF_HELPER_DISCORD_GUILD_ID")
-        gid = gid_env if gid_env else disc.get("guild_id")
         return cls(
             token=str(token),
-            guild_id=int(gid) if gid else None,
+            guild_id=_guild_id(disc),
             ask_per_minute=_count(
                 "PF_HELPER_ASK_PER_MINUTE", disc, "ask_per_minute", DEFAULT_ASK_PER_MINUTE
             ),

@@ -5,10 +5,12 @@ send is recorded by `FakeInteraction`.
 """
 
 import asyncio
+import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import discord
 import pytest
 from discord import app_commands
 
@@ -396,3 +398,139 @@ def test_main_sizes_the_cap_once_and_logs_how(tmp_path, monkeypatch, caplog):
 
     assert built["cap"] == 5
     assert "at most 5" in caplog.text and "PF_HELPER_ASK_CONCURRENCY" in caplog.text
+
+
+# --- error handling (#31) ---
+
+# Words that only mean something to whoever runs the bot.
+_OPERATOR_ONLY = ("setup-token", "CLAUDE_CODE", "PF_HELPER", "uv sync", "API key", "[ask]", "_KEY")
+
+_OPERATOR_ERRORS = [
+    AnswerError(
+        "auth",
+        "`/ask` needs Claude sign-in: run `claude setup-token` and set "
+        "`CLAUDE_CODE_OAUTH_TOKEN` (or `claude login`).",
+    ),
+    AnswerError("auth", "`/ask` needs an API key: set `GEMINI_API_KEY`."),
+    AnswerError("error", "Set PF_HELPER_ASK_MODEL (or [ask] model)."),
+    AnswerError("error", "provider=gemini needs the extra: `uv sync --extra bot --extra openai`."),
+    AnswerError("quota", "The `/ask` LLM is unavailable right now (possibly rate-limited)."),
+]
+
+
+@pytest.mark.parametrize("error", _OPERATOR_ERRORS, ids=lambda e: f"{e.reason}:{str(e)[:24]}")
+async def test_ask_failure_keeps_operator_guidance_out_of_the_channel(
+    tmp_path, monkeypatch, caplog, error
+):
+    async def failing_ask(question, cfg, **kwargs):
+        raise error
+
+    monkeypatch.setattr(botmain, "ask", failing_ask)
+    interaction = FakeInteraction()
+    with caplog.at_level("WARNING", logger=botmain.__name__):
+        await run_ask(interaction, _answer_cfg(tmp_path), _resources(), asyncio.Semaphore(1), "q")
+
+    kind, args, _ = interaction.last
+    assert kind == "followup" and "/lookup" in args[0]  # says what still works
+    assert not any(word in args[0] for word in _OPERATOR_ONLY)
+    assert str(error) in caplog.text  # the operator still gets the detail
+
+
+async def test_ask_that_could_not_be_set_up_at_start_is_reported_neutrally(tmp_path, caplog):
+    error = AnswerError("error", "provider=claude-sdk needs the extra: `uv sync --extra bot`.")
+    resources = BotResources(retriever=FakeRetriever(), ask_error=error)
+    interaction = FakeInteraction()
+    with caplog.at_level("WARNING", logger=botmain.__name__):
+        await run_ask(interaction, _answer_cfg(tmp_path), resources, asyncio.Semaphore(1), "q")
+    assert not any(word in interaction.last[1][0] for word in _OPERATOR_ONLY)
+    assert "uv sync --extra bot" in caplog.text
+
+
+async def test_unexpected_ask_failure_is_logged_and_reported_neutrally(
+    tmp_path, monkeypatch, caplog
+):
+    async def failing_ask(question, cfg, **kwargs):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(botmain, "ask", failing_ask)
+    interaction = FakeInteraction()
+    with caplog.at_level("ERROR", logger=botmain.__name__):
+        await run_ask(interaction, _answer_cfg(tmp_path), _resources(), asyncio.Semaphore(1), "q")
+    assert "secret detail" not in interaction.last[1][0]
+    assert "secret detail" in caplog.text
+
+
+@pytest.mark.parametrize("handler", [run_lookup, run_search])
+async def test_a_broken_index_gets_a_private_apology_not_silence(handler, caplog):
+    # A corrupt index raises out of the command; discord.py hands that to the tree handler.
+    resources = _resources(FakeRetriever(exc=sqlite3.DatabaseError("file is not a database")))
+    interaction = FakeInteraction()
+    with pytest.raises(sqlite3.DatabaseError) as raised:
+        await handler(interaction, resources, "heal")
+    error = app_commands.CommandInvokeError(SimpleNamespace(name="lookup"), raised.value)
+
+    with caplog.at_level("ERROR", logger=botmain.__name__):
+        await botmain.on_tree_error(interaction, error)
+
+    kind, args, kwargs = interaction.last
+    assert kind == "response" and kwargs["ephemeral"] is True
+    assert "went wrong" in args[0] and "database" not in args[0]
+    assert "file is not a database" in caplog.text
+
+
+async def test_error_after_the_first_reply_uses_a_followup():
+    # Discord allows one response per interaction; a second must be a follow-up.
+    interaction = FakeInteraction()
+    await interaction.response.defer()
+    error = app_commands.CommandInvokeError(SimpleNamespace(name="ask"), RuntimeError("boom"))
+    await botmain.on_tree_error(interaction, error)
+    kind, _, kwargs = interaction.last
+    assert kind == "followup" and kwargs["ephemeral"] is True
+
+
+async def test_other_check_failures_are_explained_privately():
+    interaction = FakeInteraction()
+    await botmain.on_tree_error(interaction, app_commands.CheckFailure("nope"))
+    _, args, kwargs = interaction.last
+    assert kwargs["ephemeral"] is True and "not allowed" in args[0]
+
+
+async def test_error_handler_survives_being_unable_to_reply(caplog):
+    # An expired interaction (the 3-second or 15-minute deadline) cannot be answered at all.
+    interaction = FakeInteraction()
+
+    async def gone(*args, **kwargs):
+        raise discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "Unknown interaction"
+        )
+
+    interaction.response.send_message = gone
+    error = app_commands.CommandInvokeError(SimpleNamespace(name="search"), RuntimeError("boom"))
+    with caplog.at_level("WARNING", logger=botmain.__name__):
+        await botmain.on_tree_error(interaction, error)  # must not raise
+    assert "could not tell" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("env", "setting"),
+    [
+        ({"PF_HELPER_DISCORD_GUILD_ID": "not-a-number"}, "PF_HELPER_DISCORD_GUILD_ID"),
+        ({"PF_HELPER_ASK_CONCURRENCY": "lots"}, "PF_HELPER_ASK_CONCURRENCY"),
+        ({"PF_HELPER_ASK_PER_MINUTE": "few"}, "PF_HELPER_ASK_PER_MINUTE"),
+        ({"DISCORD_BOT_TOKEN": ""}, "DISCORD_BOT_TOKEN"),
+    ],
+)
+def test_main_stops_with_one_line_naming_a_bad_setting(tmp_path, monkeypatch, env, setting):
+    opened = []
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "tok")
+    monkeypatch.setenv("PF_HELPER_DATA_DIR", str(tmp_path))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(botmain, "ensure_index", lambda core: opened.append("index"))
+    monkeypatch.setattr(BotResources, "open", classmethod(lambda cls, cfg: opened.append("res")))
+
+    with pytest.raises(SystemExit) as stopped:
+        botmain.main()
+
+    assert setting in str(stopped.value.code)  # a message, so a non-zero exit, not a traceback
+    assert opened == []  # stopped before building or opening anything
