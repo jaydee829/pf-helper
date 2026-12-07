@@ -5,9 +5,10 @@
 # and with --ci by the GitHub workflow (.github/workflows/deploy.yml).
 #
 # First run by hand against a real project on 2026-12-07; Claude Code then connected
-# to the deployed server. Still untested for real: a re-deploy over an existing
-# service, the index sanity gate against a registry, and everything --ci does. See
-# README.md here.
+# to the deployed server. The same day the workflow ran it once with --ci, started by
+# hand and approved: the index sanity gate against the registry, the deploy by the
+# pipeline identity and the smoke test all passed. Still untested for real: --ci on
+# the weekly schedule, a failing gate and --index-gate warn. See README.md here.
 #
 # The access token is never read, printed or put on a command line: Cloud Run reads
 # it from Secret Manager, and this script only names the secret and a version number.
@@ -292,9 +293,10 @@ service_url() {
 
 # The image the service is set to run, as IMAGE@sha256:... (this script only ever
 # deploys by digest). Empty output with status 0 means the service reported none.
-# UNVERIFIED: the field path, which is the one Cloud Run's v1 Service resource
-# documents. If it is wrong the answer is empty, and the gate stops the deploy and
-# says so; it cannot make a bad index pass.
+# The field path is the one Cloud Run's v1 Service resource documents, and it returned
+# the served image on the first pipeline run. Were it ever wrong the answer would be
+# empty, and the gate would stop the deploy and say so; it cannot make a bad index
+# pass.
 deployed_image() {
   local ref
   ref="$(gcloud run services describe "$SERVICE" --project="$PROJECT_ID" \
