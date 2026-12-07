@@ -1,19 +1,36 @@
-"""MCP stdio server (MCPServer, mcp 2.x) exposing PF2e retrieval tools.
+"""MCP server (MCPServer, mcp 2.x) exposing PF2e retrieval tools.
 
 Two tools: `search` (lean hits, category enum) and `get_entry` (full detail).
 The server performs no LLM calls — Claude reasons over what these return.
+
+It serves over stdio by default, for a client on the same machine, or over
+HTTP behind a bearer token, for clients elsewhere (`main`, `build_http_app`).
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import sys
 import threading
+from collections.abc import Mapping, Sequence
+from typing import NoReturn
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 
 from pf_helper.attribution import SERVER_INSTRUCTIONS
 from pf_helper.config import Config
+from pf_helper.http_auth import (
+    ASGIApp,
+    BearerTokenMiddleware,
+    Receive,
+    Scope,
+    Send,
+    normalize_token,
+)
 from pf_helper.models import Category, EntryDetail, SearchHit
 from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
@@ -21,14 +38,27 @@ from pf_helper.store.db import IndexUnavailableError, validate_index
 
 _log = logging.getLogger(__name__)
 
+TOKEN_ENV = "PF_HELPER_MCP_TOKEN"
+ALLOWED_HOSTS_ENV = "PF_HELPER_MCP_ALLOWED_HOSTS"
+# Not PF_HELPER-prefixed: container hosts commonly tell a service its port this way.
+PORT_ENV = "PORT"
+HTTP_PATH = "/mcp"
+# Loopback unless told otherwise, so running HTTP mode on a PC does not expose
+# the server to the network by accident. A container passes --host 0.0.0.0.
+DEFAULT_HTTP_HOST = "127.0.0.1"
+DEFAULT_HTTP_PORT = 8000
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_SCHEMES = ("https", "http")
+_SHORT_TOKEN = 16
+
 mcp = MCPServer("PF_Helper", instructions=SERVER_INSTRUCTIONS)
 
 _cfg: Config = Config.from_env()
 _retriever: Retriever | None = None
-# Guards _cfg and _retriever together. Today's stdio transport runs sync tools on
-# the event-loop thread (no concurrency), but a non-stdio transport could dispatch
-# from a thread pool; the lock keeps the lazy init a correct singleton either way,
-# and stops a first use that overlaps configure() from caching the old config.
+# Guards _cfg and _retriever together. The SDK runs each sync tool call on a
+# worker thread, on either transport, so calls can overlap; the lock keeps the
+# lazy init a correct singleton, and stops a first use that overlaps configure()
+# from caching the old config.
 _lock = threading.Lock()
 
 
@@ -47,7 +77,15 @@ def configure(cfg: Config) -> None:
             previous.close()
 
 
-def _get_retriever() -> Retriever | None:
+def _get_retriever() -> Retriever:
+    """Return the shared retriever, opening the index on first use.
+
+    Raises:
+        ToolError: The index is missing or cannot be served. Raised as a tool
+            error so the reason reaches the model, and through it the user; a
+            remote user cannot read this server's log, and an empty result
+            would look like "nothing matched".
+    """
     global _retriever
     retriever = _retriever
     if retriever is not None:
@@ -60,7 +98,7 @@ def _get_retriever() -> Retriever | None:
                 # Not cached: the next call looks again, so an index built while
                 # the server is running is picked up without a restart.
                 _log.warning("%s", exc)
-                return None
+                raise ToolError(str(exc)) from exc
         return _retriever
 
 
@@ -68,13 +106,11 @@ def _get_retriever() -> Retriever | None:
 def search(query: str, category: Category | None = None, limit: int = 10) -> list[SearchHit]:
     """Search Pathfinder 2e rules. Returns lean ranked hits (name, category,
     level, excerpt, id). Use `category` to scope; call `get_entry` for full text.
-    Returns an empty list if the index has not been built yet (run the
-    `pf-helper-ingest` command to populate it).
+    Fails with an error saying what is wrong if the rules index is missing or
+    unusable; pass that message on to the user.
     Each hit includes a `source_url` (its Archives of Nethys / AON page) — cite
     it when you answer."""
     r = _get_retriever()
-    if r is None:
-        return []
     cat = str(category) if category is not None else None
     return r.search(query, category=cat, limit=limit)
 
@@ -82,12 +118,12 @@ def search(query: str, category: Category | None = None, limit: int = 10) -> lis
 @mcp.tool()
 def get_entry(name: str, category: Category | None = None) -> EntryDetail | None:
     """Fetch the full cleaned text of one PF2e entry by exact name (optionally
-    scoped by category). Returns None if not found.
+    scoped by category). Returns None if not found. Fails with an error saying
+    what is wrong if the rules index is missing or unusable; pass that message
+    on to the user.
     The result includes a `source_url` (its Archives of Nethys / AON page); cite
     it when you answer."""
     r = _get_retriever()
-    if r is None:
-        return None
     cat = str(category) if category is not None else None
     return r.get(name, category=cat)
 
@@ -100,7 +136,230 @@ def _require_index(cfg: Config) -> None:
         raise SystemExit(1) from None
 
 
-def main() -> None:
+def _refuse(message: str) -> NoReturn:
+    """Stop before serving, for a setting that is wrong rather than a crash."""
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _resolve_port(port: int | None, environ: Mapping[str, str]) -> int:
+    if port is None:
+        raw = environ.get(PORT_ENV, "").strip()
+        if not raw:
+            return DEFAULT_HTTP_PORT
+        try:
+            port = int(raw)
+        except ValueError:
+            _refuse(f"${PORT_ENV} is not a port number: {raw!r}")
+    if not 0 < port < 65536:
+        _refuse(f"Port {port} is out of range (1-65535).")
+    return port
+
+
+def _resolve_token(no_auth: bool, environ: Mapping[str, str]) -> str | None:
+    """Return the token HTTP mode must require, or None for an open server.
+
+    Fails closed: with no usable token the server does not start unless the
+    operator asked for that explicitly, so a forgotten or misnamed variable can
+    never turn into an open server.
+    """
+    try:
+        token = normalize_token(environ.get(TOKEN_ENV))
+    except ValueError as exc:
+        _refuse(f"{TOKEN_ENV} cannot be used: {exc}.")
+    if no_auth:
+        if token is not None:
+            _refuse(
+                f"--no-auth was given but {TOKEN_ENV} is set. Unset the variable to serve "
+                "without access control, or drop --no-auth to require the token."
+            )
+        return None
+    if token is None:
+        _refuse(
+            f"HTTP mode needs an access token: set {TOKEN_ENV} to a long random value "
+            "(for example the output of `openssl rand -hex 32`). "
+            "To serve without access control, pass --no-auth."
+        )
+    if len(token) < _SHORT_TOKEN:
+        _log.warning(
+            "%s is only %d characters long; use a long random value.", TOKEN_ENV, len(token)
+        )
+    return token
+
+
+def _resolve_allowed_hosts(environ: Mapping[str, str]) -> list[str]:
+    hosts = [h.strip() for h in environ.get(ALLOWED_HOSTS_ENV, "").split(",") if h.strip()]
+    for host in hosts:
+        # A URL here would never equal a Host header, and so would lock everyone out.
+        if "/" in host or " " in host:
+            _refuse(
+                f"{ALLOWED_HOSTS_ENV} takes host names as sent in the Host header "
+                f"(`rules.example.com` or `rules.example.com:*`), not {host!r}."
+            )
+    return hosts
+
+
+class _NoEventStream:
+    """Answer ``GET`` on the MCP endpoint with ``405`` instead of an event stream.
+
+    The SDK answers that ``GET`` with an SSE stream it never closes, even in
+    stateless mode. This server has nothing to push down it, and on a host that
+    bills while a request is open a client holding the stream would keep an
+    instance running for no benefit. The MCP specification (Streamable HTTP,
+    "Listening for Messages from the Server") allows this: the server "MUST
+    either return `Content-Type: text/event-stream` in response to this HTTP
+    GET, or else return HTTP 405 Method Not Allowed, indicating that the server
+    does not offer an SSE stream at this endpoint."
+
+    ``POST`` is untouched. ``DELETE`` is left to the SDK, which already answers
+    ``405`` because a stateless server has no session to end. Other paths are
+    left to the SDK too.
+    """
+
+    _PASSED_ON = frozenset({"POST", "DELETE"})
+    _BODY = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {
+                "code": -32600,
+                "message": "Method Not Allowed: this server offers no event stream; use POST",
+            },
+        }
+    ).encode("utf-8")
+
+    def __init__(self, app: ASGIApp, path: str) -> None:
+        self._app = app
+        self._path = path
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("path") != self._path
+            or scope.get("method") in self._PASSED_ON
+        ):
+            await self._app(scope, receive, send)
+            return
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 405,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(self._BODY)).encode("ascii")),
+                    (b"allow", b"POST"),
+                ],
+            }
+        )
+        # A HEAD response carries the headers of the body it leaves out.
+        body = b"" if scope.get("method") == "HEAD" else self._BODY
+        await send({"type": "http.response.body", "body": body})
+
+
+def build_http_app(
+    *,
+    token: str | None,
+    host: str = DEFAULT_HTTP_HOST,
+    allowed_hosts: Sequence[str] = (),
+) -> ASGIApp:
+    """Build the ASGI app that serves the tools over streamable HTTP at ``/mcp``.
+
+    The app is stateless and answers each ``POST`` with one JSON body: the tools
+    only answer calls, so no session or server-to-client stream is needed, and
+    any instance can serve any request. Accordingly it offers no event stream:
+    a ``GET`` on the endpoint is answered ``405`` with ``Allow: POST`` (after
+    the token check, so without the token it is ``401``). ``DELETE`` is also
+    ``405``, from the SDK, because there is no session to end.
+
+    Args:
+        token: Shared secret every request must present as a bearer token, or
+            None to serve without access control.
+        host: The address the app will be bound to. With ``allowed_hosts``
+            empty, the SDK checks ``Host`` and ``Origin`` headers only when this
+            is a loopback address (it then accepts loopback names only).
+        allowed_hosts: ``Host`` header values to accept, as the SDK matches
+            them: an exact value, or ``name:*`` for any port. When given, every
+            other ``Host`` is rejected with ``421``, and a request carrying an
+            ``Origin`` is accepted only from the same hosts.
+
+    Returns:
+        The ASGI application. Its lifespan must be run (any ASGI server does),
+        because that is what starts the SDK's session manager.
+
+    Raises:
+        ValueError: ``token`` is blank or cannot be sent in a header.
+    """
+    security: TransportSecuritySettings | None = None
+    if allowed_hosts:
+        security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=list(allowed_hosts),
+            allowed_origins=[f"{scheme}://{h}" for h in allowed_hosts for scheme in _SCHEMES],
+        )
+    app: ASGIApp = mcp.streamable_http_app(
+        streamable_http_path=HTTP_PATH,
+        stateless_http=True,
+        json_response=True,
+        transport_security=security,
+        host=host,
+    )
+    app = _NoEventStream(app, HTTP_PATH)
+    if token is None:
+        return app
+    # Outermost, so nothing behind it (Host checks, body parsing, the session
+    # manager) runs for a caller who has not presented the token.
+    return BearerTokenMiddleware(app, token)
+
+
+def _serve_http(host: str | None, port: int | None, no_auth: bool) -> None:
+    environ = os.environ
+    token = _resolve_token(no_auth, environ)
+    port = _resolve_port(port, environ)
+    allowed_hosts = _resolve_allowed_hosts(environ)
+    host = host or DEFAULT_HTTP_HOST
+    cfg = Config.from_env()
+    _require_index(cfg)
+    configure(cfg)
+    if token is None and host not in _LOOPBACK_HOSTS:
+        _log.warning(
+            "Serving on %s with no access control (--no-auth): anyone who can reach "
+            "this address can use the tools.",
+            host,
+        )
+    app = build_http_app(token=token, host=host, allowed_hosts=allowed_hosts)
+
+    import uvicorn
+
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+def main(
+    transport: str = "stdio",
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    no_auth: bool = False,
+) -> None:
+    """Run the server until it is stopped.
+
+    Args:
+        transport: ``"stdio"`` (the default, for a client that starts the server
+            itself) or ``"http"``.
+        host: HTTP only. Address to bind; loopback when omitted.
+        port: HTTP only. Port to bind; ``$PORT`` when omitted, else 8000.
+        no_auth: HTTP only. Serve without requiring the access token.
+
+    Raises:
+        SystemExit: The index cannot be served (status 1), or a setting is wrong
+            or missing, such as HTTP mode with no access token (status 2).
+    """
+    if transport == "http":
+        _serve_http(host, port, no_auth)
+        return
+    if transport != "stdio":
+        _refuse(f"Unknown transport: {transport!r}")
+    if host is not None or port is not None or no_auth:
+        _refuse("--host, --port and --no-auth only apply with --transport http.")
     cfg = Config.from_env()
     _require_index(cfg)
     configure(cfg)
