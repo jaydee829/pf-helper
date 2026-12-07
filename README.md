@@ -144,7 +144,12 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 ## Troubleshooting
 - **"No rules index" / "cannot be used" tool errors:** run `pf-helper setup` (or `pf-helper ingest`).
 - **HTTP mode answers `401`:** the request lacks `Authorization: Bearer <token>`
-  or the token differs from the server's `PF_HELPER_MCP_TOKEN`. **`421`:** the
+  or the token differs from the server's `PF_HELPER_MCP_TOKEN`. If you copied the
+  token off a terminal, suspect the copy first: a value printed with no line
+  break can be partly overwritten by the next prompt. Pipe it to the clipboard
+  instead (`| clip` on Windows, `| pbcopy` on macOS). Paths under
+  `/.well-known/` answer `404` with or without the token, because the server
+  has no OAuth sign-in to discover. **`421`:** the
   `Host` header is not allowed; see "Host checking" above.
 - **`Failed to spawn: pf-helper: program not found` in the MCP log:** the server
   was launched via `uv run` without the project as its working directory. Use
