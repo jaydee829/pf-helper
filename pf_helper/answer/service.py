@@ -41,7 +41,8 @@ def _build_cache(cfg: AnswerConfig) -> AnswerCache | None:
     if not cfg.cache_enabled:
         return None
     return AnswerCache(
-        cfg.core.data_dir / "ask_cache.db",
+        cfg.core.ask_cache_path,
+        # The index itself, not the cache's folder: answers go stale when the index changes.
         cfg.core.db_path,
         cfg.cache_ttl_days,
         cfg.cache_max,
@@ -161,7 +162,7 @@ async def ask(
             cache = own_cache = _build_cache(cfg)
 
         if query_logger is None and cfg.query_log_enabled:
-            log_path = cfg.core.data_dir / "ask_queries.jsonl"
+            log_path = cfg.core.ask_query_log_path
             query_logger = lambda rec: log_query(log_path, rec)  # noqa: E731
 
         return await _answer(

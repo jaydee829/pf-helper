@@ -669,3 +669,98 @@ async def test_fresh_skips_the_cache_and_still_takes_a_slot():
         "q", cache=cache, engine_a=a, engine_b=FakeEngine(), fresh=True, engine_limit=limit
     )
     assert out.text == "fresh-ans" and held == [True]
+
+
+# --- separate state directory ---
+
+
+def _split_core(tmp_path):
+    from pf_helper.config import Config
+
+    # The state dir is two levels deep and absent: it must be created on first write.
+    return Config(data_dir=tmp_path / "data", state_dir=tmp_path / "vol" / "state")
+
+
+def _files(directory):
+    return sorted(p.relative_to(directory).as_posix() for p in directory.rglob("*"))
+
+
+@pytest.mark.asyncio
+async def test_cache_and_query_log_go_to_the_state_dir_and_the_index_stays_put(tmp_path):
+    import json
+
+    from pf_helper.answer.cache import index_version
+    from pf_helper.answer.service import open_resources
+
+    core = _split_core(tmp_path)
+    _make_index(core)
+    data_before = _files(core.data_dir)
+    cfg = AnswerConfig(core=core)  # query log on: the default, whatever the environment says
+    answer = Answer("A-ans", [("n", "u")], "agent")
+
+    resources = open_resources(cfg)
+    try:
+        # The cache stamps rows with the version of the index in the DATA dir. Pointed at
+        # the state dir it would read "missing" for ever and never notice a re-ingest.
+        assert resources.cache.index_db_path == core.db_path
+        await ask(
+            "how does heal work",
+            cfg,
+            retriever=resources.retriever,
+            cache=resources.cache,
+            engine_a=FakeEngine(answer),
+            engine_b=FakeEngine(),
+        )
+        assert resources.cache.get("how does heal work").text == "A-ans"
+    finally:
+        resources.close()
+
+    assert _files(core.state_dir) == ["ask_cache.db", "ask_queries.jsonl"]
+    assert _files(core.data_dir) == data_before
+    record = json.loads((core.state_dir / "ask_queries.jsonl").read_text(encoding="utf-8"))
+    assert record["index_version"] == index_version(core.db_path) != "missing"
+
+
+@pytest.mark.asyncio
+async def test_ask_works_over_a_read_only_data_dir_when_state_is_elsewhere(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    from pf_helper.answer import service
+
+    core = _split_core(tmp_path)
+    _make_index(core)
+    data_before = _files(core.data_dir)
+    engine = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    monkeypatch.setattr(service, "_build_engines", lambda cfg, r: (engine, FakeEngine()))
+
+    # The index file can be made read-only everywhere. A directory can only be made so on
+    # POSIX (Windows ignores the bit, and so does root), so the listing check below is what
+    # holds on every platform: nothing may appear next to the index.
+    core.db_path.chmod(stat.S_IREAD)
+    if os.name == "posix":
+        core.data_dir.chmod(stat.S_IREAD | stat.S_IEXEC)
+    try:
+        # ask() opens the index, the cache and the query log itself here, as a caller
+        # without shared resources does.
+        first = await ask("how does heal work", AnswerConfig(core=core))
+        second = await ask("how does heal work", AnswerConfig(core=core))
+    finally:
+        core.data_dir.chmod(stat.S_IRWXU)
+        core.db_path.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+    assert first.text == second.text == "A-ans"
+    assert engine.calls == 1  # the second came from the cache in the state dir
+    assert _files(core.data_dir) == data_before
+    log = (core.state_dir / "ask_queries.jsonl").read_text(encoding="utf-8")
+    assert len(log.splitlines()) == 2
+
+
+def test_without_a_state_dir_the_cache_is_where_it_always_was(tmp_path):
+    from pf_helper.answer.service import open_resources
+
+    core = _core(tmp_path)
+    _make_index(core)
+    resources = open_resources(AnswerConfig(core=core))
+    resources.close()
+    assert (tmp_path / "ask_cache.db").is_file()

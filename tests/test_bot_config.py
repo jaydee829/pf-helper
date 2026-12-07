@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 import pf_helper.bot.config as botcfg
@@ -84,3 +86,13 @@ def test_bad_guild_id_in_the_file_names_the_setting(monkeypatch, value):
 def test_blank_guild_id_means_global_commands(monkeypatch, value):
     _file(monkeypatch, {"token": "t", "guild_id": value})
     assert BotConfig.from_env().guild_id is None
+
+
+def test_from_env_only_reads_the_token_so_it_can_be_called_again(monkeypatch):
+    # Removing the token from the environment is the bot's start-up's job (bot.main), not
+    # this reader's: setup, tests and a second call must find it still there.
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "envtok")
+    monkeypatch.setattr(botcfg.userconfig, "load_file_config", dict)
+    assert BotConfig.from_env().token == "envtok"
+    assert BotConfig.from_env().token == "envtok"
+    assert os.environ["DISCORD_BOT_TOKEN"] == "envtok"

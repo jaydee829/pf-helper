@@ -5,7 +5,10 @@ send is recorded by `FakeInteraction`.
 """
 
 import asyncio
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -532,3 +535,74 @@ def test_main_stops_with_one_line_naming_a_bad_setting(tmp_path, monkeypatch, en
 
     assert setting in str(stopped.value.code)  # a message, so a non-zero exit, not a traceback
     assert opened == []  # stopped before building or opening anything
+
+
+# --- the Discord token does not stay in the environment ---
+
+
+def _stub_main(monkeypatch, tmp_path, seen):
+    """Run main() up to a bot that records what it was given instead of connecting."""
+
+    class RecordingBot:
+        def run(self, token):
+            seen["run_token"] = token
+            seen["env_at_run"] = os.environ.get("DISCORD_BOT_TOKEN")
+
+    def fake_ensure_index(core):
+        # The first thing main() does that can start a child process (git, for a build).
+        seen["env_at_index"] = os.environ.get("DISCORD_BOT_TOKEN")
+
+    def fake_build(bot_cfg, answer_cfg, resources, ask_concurrency):
+        seen["cfg_token"] = bot_cfg.token
+        return RecordingBot()
+
+    monkeypatch.setenv("PF_HELPER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(botmain, "ensure_index", fake_ensure_index)
+    monkeypatch.setattr(BotResources, "open", classmethod(lambda cls, cfg: _resources()))
+    monkeypatch.setattr(botmain, "build_bot", fake_build)
+
+
+def test_main_drops_the_token_from_the_environment_but_keeps_it_for_discord(tmp_path, monkeypatch):
+    seen = {}
+    _stub_main(monkeypatch, tmp_path, seen)
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "secret-tok")
+
+    botmain.main()
+
+    assert seen["cfg_token"] == seen["run_token"] == "secret-tok"
+    assert seen["env_at_index"] is None and seen["env_at_run"] is None
+    assert "DISCORD_BOT_TOKEN" not in os.environ
+    # What a child process started now would inherit, not just Python's view of it.
+    child = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.environ.get('DISCORD_BOT_TOKEN'))"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert child.stdout.strip() == "None"
+
+
+def test_main_with_the_token_in_the_config_file_has_nothing_to_drop(tmp_path, monkeypatch):
+    seen = {}
+    _stub_main(monkeypatch, tmp_path, seen)
+    config = tmp_path / "config.toml"
+    config.write_text("[discord]\ntoken = 'file-tok'\n", encoding="utf-8")
+    monkeypatch.setenv("PF_HELPER_CONFIG", str(config))
+
+    botmain.main()
+
+    assert seen["run_token"] == "file-tok"
+    assert "DISCORD_BOT_TOKEN" not in os.environ
+
+
+def test_main_leaves_the_token_alone_when_the_settings_are_rejected(tmp_path, monkeypatch):
+    # main() exits before anything could inherit it, and whoever called main() (a test, a
+    # wrapper that retries) still finds the environment as they set it.
+    _stub_main(monkeypatch, tmp_path, {})
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "secret-tok")
+    monkeypatch.setenv("PF_HELPER_ASK_CONCURRENCY", "lots")
+
+    with pytest.raises(SystemExit):
+        botmain.main()
+
+    assert os.environ["DISCORD_BOT_TOKEN"] == "secret-tok"

@@ -226,6 +226,7 @@ set the `DISCORD_BOT_TOKEN` environment variable directly.
 | `DISCORD_BOT_TOKEN` | yes (or use `pf-helper setup`) | Discord bot auth |
 | `PF_HELPER_DISCORD_GUILD_ID` | no | register slash commands to one guild instantly (else global, ~1h to appear) |
 | `PF_HELPER_DATA_DIR` | no | index location (default: repo `data/`) |
+| `PF_HELPER_STATE_DIR` | no | where the bot writes while it runs: the `/ask` answer cache (`ask_cache.db`) and query log (`ask_queries.jsonl`). Default: the data directory. Created if missing. File: `state_dir` (top level, like `data_dir`) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | host only | subscription auth without interactive login |
 | `PF_HELPER_ASK_ENGINE` | no | `auto` (default; agentic, falls back to single-shot) / `a` / `b` |
 | `PF_HELPER_ASK_CACHE` | no | `1`/`0` — enable the /ask answer cache (default on) |
@@ -255,6 +256,13 @@ rate-limited).
   instructions are never posted in the channel.
 - A setting the bot cannot use (a non-numeric `PF_HELPER_DISCORD_GUILD_ID`, for
   example) stops it at start with one line naming the setting.
+- With `PF_HELPER_STATE_DIR` set, the running bot only reads the data
+  directory, so the index can sit on a read-only disk or inside a container
+  image while the cache and query log go to a writable volume. `pf-helper
+  ingest` still writes to the data directory.
+- Once the bot has read `DISCORD_BOT_TOKEN` it removes the variable from its
+  own environment, so the programs it starts (the Claude program behind
+  `/ask`, `git` for an index build) are not handed the token.
 
 ## Content, licences and attribution
 
