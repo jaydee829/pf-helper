@@ -3,11 +3,14 @@
 A step-by-step guide to get the bot running and verify it, assuming you've
 **never set up a Discord bot before**. Should take ~15 minutes.
 
-The bot has three slash commands:
+The bot has four slash commands:
 - `/lookup <name>` — look up one rules entry (instant, local, no AI).
 - `/search <query>` — search the rules (instant, local, no AI).
 - `/ask <question>` — natural-language rules answer (uses Claude on your
   subscription).
+- `/about` — what the bot is, Paizo's Community Use Policy notice, a contact
+  link and a link to the licences and credits. Shown only to the person who
+  runs it; works without the rules index and is never rate-limited.
 
 ---
 
@@ -25,6 +28,25 @@ The bot has three slash commands:
 5. Scroll down to **Privileged Gateway Intents**. You do **not** need any of
    these (Message Content, etc.) — slash commands work without them. Leave them
    off.
+6. *(Suggested)* Left sidebar → **General Information** → **Description**.
+   This text appears in the bot's profile when someone clicks it in Discord.
+   Paste Paizo's Community Use Policy notice there, so the profile carries it
+   as well as `/about`:
+
+   > PF_Helper uses trademarks and/or copyrights owned by Paizo Inc., used
+   > under Paizo's Community Use Policy (paizo.com/licenses/communityuse). We
+   > are expressly prohibited from charging you to use or access this content.
+   > PF_Helper is not published, endorsed, or specifically approved by Paizo.
+   > For more information about Paizo Inc. and Paizo products, visit paizo.com.
+
+   Paste it whole and unedited: the policy gives this wording and no shorter
+   form. If you named your application something other than PF_Helper, put
+   that name in both places. Discord allows 400 characters in this field
+   ([Discord's developer docs](https://github.com/discord/discord-api-docs/blob/main/developers/discovery/best-practices.mdx),
+   "App General Information Description"; its OpenAPI spec gives the same
+   `maxLength`, checked 2026-12-07). The notice is 364 characters with the
+   name PF_Helper, so it fits, with no room left for a contact link; `/about`
+   shows that. A longer application name can push it past the limit.
 
 ## Part 2 — Invite the bot to your server
 
@@ -122,6 +144,9 @@ In any channel the bot can see, type each command and confirm the result:
       instantly and the footer now says *answered via cache* (no Claude usage).
 - [ ] **`/lookup Grabbing`** (an AON-only trait) → confirms the AON supplement
       content is reachable through the bot.
+- [ ] **`/about`** → a reply only you can see, with what the bot is, Paizo's
+      Community Use Policy notice in full, a contact link and a **Licences &
+      credits** link.
 - [ ] *(Optional)* If you ever hit your Claude rate limit, `/ask` should reply
       with a "try `/lookup` or `/search`" message rather than erroring — and
       `/lookup`/`/search` keep working (they never use Claude).
