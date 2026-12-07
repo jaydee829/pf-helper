@@ -9,7 +9,10 @@ learn the rules and plan characters, sessions, and campaigns.
 This roadmap sequences the findings from the 2026-07-02 codebase review
 (issues #9–#46) plus previously deferred work into releases. Each phase has a
 matching GitHub milestone, so `gh issue list --milestone "<name>"` shows the
-live status of any phase.
+live status of any phase. Hosting on Google Cloud runs alongside the phases as
+its own track (see "Hosting track").
+
+Last updated 2026-12-07.
 
 ## Guiding principles
 
@@ -30,8 +33,16 @@ Shipped across PRs #1–#7: FTS5 index over Foundry + AON content (~33k entries)
 MCP server (`search`, `get_entry`) registered with Claude Desktop/Code, Discord
 bot with fuzzy-cached LLM answers on the Claude Agent SDK, AON deep links
 (~68% exact), and a turnkey CLI (`setup`/`register`/`serve`/`bot`/`ingest`).
-PR #8 (pluggable `/ask` provider via LiteLLM) is open and should land before
-Phase 2 touches the answer service.
+
+Since the review:
+
+- **PR #8:** pluggable `/ask` provider. Claude on the Agent SDK stays the
+  default; any OpenAI-compatible endpoint can be configured instead (see
+  `docs/ask-providers.md`). Also fixed #28.
+- **PR #48:** MCP server migrated to `mcp` 2.x; CI and automated PR review added.
+- **PR #49:** `/ask` can no longer read files on the host.
+- **PR #50:** atomic index builds (#15).
+- **PR #51:** CI reviews the real PR diff and runs pytest on Windows.
 
 ---
 
@@ -41,7 +52,7 @@ Phase 2 touches the answer service.
 
 | Issue | Summary |
 |---|---|
-| #15 | Atomic index builds — failed ingest must not destroy the old DB or leave an empty one that passes every check |
+| #15 | ✅ Done (PR #50). Atomic index builds — failed ingest must not destroy the old DB or leave an empty one that passes every check |
 | #11 | config.toml: emit valid TOML for control chars; never silently wipe a corrupt config (can lose the bot token) |
 | #39 | `pf-helper setup`: catch ingest failures with one-line remediation; reject empty Discord tokens |
 | #38 | Bot install: document `uv tool install ".[bot]"`; friendly ImportError on `pf-helper bot` |
@@ -83,14 +94,14 @@ measurably faster.
 ## Phase 2 — Serving reliability (milestone `v0.3`)
 
 *Make the MCP server and bot robust under real, concurrent, adversarial use.*
-Land PR #8 first — several of these touch the answer service it refactors.
+PR #8 has landed, so the answer-service items are unblocked.
 
 | Issue | Summary |
 |---|---|
 | #9  | `get_entry` by id; disambiguate duplicate names instead of arbitrary row |
 | #10 | Validate index DB on open; fix `configure()` leak/lock |
 | #27 | Cap total embed size at Discord's 6,000-char limit |
-| #28 | Never cache/serve empty LLM answers |
+| #28 | ✅ Done (PR #8). Never cache/serve empty LLM answers |
 | #29 | Bot: shared retriever/cache/engines, close connections, `asyncio.to_thread` for SQLite |
 | #30 | Rate-limit `/ask`; restrict `fresh:True` (protects operator quota, principle 5) |
 | #31 | Bot error handling: tree-level handler, guild-id validation, operator-vs-user error wording |
@@ -136,20 +147,61 @@ recalling a single table from training data.
 
 ---
 
+## Hosting track — Google Cloud deployment
+
+*Run the bot always-on and make the MCP server reachable remotely, without
+changing how PF_Helper works locally.* Design spec:
+`docs/superpowers/specs/2026-12-06-gcp-deployment-design.md`. This track has no
+milestone; it runs alongside the phases above and depends on a few of their
+issues.
+
+| Step | Work | Status |
+|---|---|---|
+| H0 | `/ask` cannot read host files (PR #49) | ✅ Done |
+| H1 | Pluggable `/ask` provider (PR #8) | ✅ Done |
+| H2 | Core hosting features: `serve --transport http` with a bearer token, separate state directory, `/ask` concurrency cap sized from host memory, Discord token dropped from the environment | Not started |
+| H3 | Generic `Dockerfile` with `mcp` and `bot` targets, index baked in at build time | Not started |
+| H4 | MCP server on Cloud Run | Not started |
+| H5 | `deploy/gcp/`: bootstrap script, secret-fetching entrypoint, bot on an e2-micro VM | Not started |
+| H6 | Deploy workflow, weekly index refresh, runbook | Not started |
+
+H4 needs only the MCP parts of H2 and H3, so the MCP server can go live before
+the bot.
+
+Issues from the phases above that this track depends on:
+
+| Issue | Needed before | Why |
+|---|---|---|
+| #41 | H3 | pydantic is used but undeclared; a clean container install must not rely on it arriving transitively |
+| #10 | H4 | HTTP transport can dispatch tools concurrently; the `configure()` lock and connection leak matter once it does |
+| #43 | H4 | Attribution is a prerequisite for serving rules text from a public endpoint |
+| #29 | H5 | An always-on bot must not block the event loop or leak connections |
+| #30 | H5 | The concurrency cap protects memory; per-user rate limiting is still needed to protect the operator's quota |
+| #31 | H5 | Errors on an unattended host must not crash the bot or leak operator guidance |
+
+The index is built in CI and baked into the image, so nothing in Phase 1
+blocks this track; a content fix reaches the hosted bot on the next image build.
+
+**Exit criteria:** the bot answers `/lookup`, `/search` and `/ask` from the VM
+with the PC switched off; `search` and `get_entry` work from Claude Code and a
+Claude Desktop connector; a request without the token gets `401`; no secret is
+stored in the repo, an image or instance metadata.
+
+---
+
 ## Beyond v0.5 (unscheduled)
 
 Previously designed-for or deferred; promote to a milestone when reached:
 
-- **Distribution:** PyPI/pipx publish, Docker image, prebuilt-index download
-  (skip the Foundry clone entirely), OS-keyring token storage.
+- **Distribution:** PyPI/pipx publish, prebuilt-index download (skip the
+  Foundry clone entirely), OS-keyring token storage. The Docker image moved
+  to the hosting track.
 - **Retrieval:** vector/hybrid retrieval behind the existing `Retriever`
   interface; semantic (embedding) answer cache; cache-tuning harness consuming
   the query log (spec: `docs/superpowers/specs/2026-05-31-cache-tuning-harness-future.md`).
 - **Links:** equipment exact AON links; better join keys to raise
   creature/feat/hazard/action coverage past ~68%.
-- **Bot:** per-guild configuration, metered-API-key engine option, opt-in
-  usage metrics.
-- **Server:** HTTP transport when a concrete client needs it.
+- **Bot:** per-guild configuration, opt-in usage metrics.
 - **Campaign memory (exploratory):** persistent campaign/party context
   (party level, house rules, session notes) that `/ask` and the MCP prompts
   can draw on — the largest step toward true session/campaign planning.
@@ -158,8 +210,11 @@ Previously designed-for or deferred; promote to a milestone when reached:
 
 - Phases 0 and 1 are both "fix the foundation" and can interleave; everything
   in Phase 1 funnels into **one** index rebuild at the end.
-- PR #8 (LiteLLM provider) merges before Phase 2's answer-service work (#28,
-  #29, #35, #36) to avoid rebasing that refactor twice.
+- PR #8 (pluggable `/ask` provider) has merged, so Phase 2's answer-service
+  work (#29, #35, #36) can start.
+- The hosting track pulls #41, #10 and #43 ahead of their phases for the MCP
+  server, and #29, #30 and #31 for the bot. The rest of Phases 0 and 2 can
+  follow the move.
 - #14 (structured filters) blocks #45 (build planning) and informs #44's
   creature filtering; do Phase 3 before Phase 4.
 - #43 (attribution) is cheap and legally load-bearing — it ships in Phase 0
