@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -124,6 +125,7 @@ async def ask(
     fuzzy: bool = True,
     fresh: bool = False,
     query_logger: Callable[[dict], None] | None = None,
+    engine_limit: asyncio.Semaphore | None = None,
 ) -> Answer:
     """Answer a question. Tries cache, then engine A, then engine B.
 
@@ -136,6 +138,11 @@ async def ask(
     A long-running caller should pass the fields of one `open_resources()` result on
     every call. Whatever is not passed is built here and closed again before returning.
     The cache and the query log are blocking, so they run on worker threads.
+
+    engine_limit caps how many questions are with an engine at once across every call
+    sharing the semaphore (None: no cap). It is held only once the cache has missed or
+    been skipped, so a cached answer never waits behind a model call. One question holds
+    one slot for all of its engine attempts, the fallback from A to B included.
     """
     cfg = cfg or AnswerConfig.from_env()
     own_retriever: Retriever | None = None
@@ -166,6 +173,7 @@ async def ask(
             fuzzy=fuzzy,
             fresh=fresh,
             query_logger=query_logger,
+            engine_limit=engine_limit,
         )
     finally:
         if own_retriever is not None:
@@ -184,9 +192,9 @@ async def _answer(
     fuzzy: bool,
     fresh: bool,
     query_logger: Callable[[dict], None] | None,
+    engine_limit: asyncio.Semaphore | None,
 ) -> Answer:
     """Run one question through the cache and the engines. See `ask()`."""
-    cli_not_found, sdk_error = _claude_sdk_errors()
 
     def _write_log(served_by: str, ans: Answer | None) -> None:
         query_logger(
@@ -214,29 +222,47 @@ async def _answer(
             return hit
 
     order = {"a": [engine_a], "b": [engine_b]}.get(cfg.engine, [engine_a, engine_b])
+    failure: AnswerError | None = None
+    # The slot covers the engines and nothing else: the cache read above and the cache
+    # write and query log below cost no model call, so they must not hold up one.
+    async with engine_limit or contextlib.nullcontext():
+        try:
+            answer = await _first_answer(question, order)
+        except AnswerError as exc:
+            failure = exc
+    if failure is not None:
+        await _log_query(f"error:{failure.reason}")
+        raise failure
+    if cache is not None and answer.sources:
+        await asyncio.to_thread(cache.put, question, answer)
+    await _log_query(answer.engine, answer)
+    return answer
+
+
+async def _first_answer(question: str, order: list[Answerer]) -> Answer:
+    """Return the first engine's answer, moving to the next engine on a transient failure.
+
+    Raises:
+        AnswerError: 'auth' when Claude is not signed in, whatever an engine raised as
+            an AnswerError itself, or 'quota' when every engine failed.
+    """
+    cli_not_found, sdk_error = _claude_sdk_errors()
     last_error: Exception | None = None
     for engine in order:
         try:
-            answer = await engine.answer(question)
-            if cache is not None and answer.sources:
-                await asyncio.to_thread(cache.put, question, answer)
-            await _log_query(answer.engine, answer)
-            return answer
+            return await engine.answer(question)
         except cli_not_found as exc:
-            await _log_query("error:auth")
             raise AnswerError(
                 "auth",
                 "`/ask` needs Claude sign-in: run `claude setup-token` and set "
                 "`CLAUDE_CODE_OAUTH_TOKEN` (or `claude login`).",
             ) from exc
-        except AnswerError as exc:  # e.g. a missing API key or extra: surface as-is
-            await _log_query(f"error:{exc.reason}")
+        except AnswerError:  # e.g. a missing API key or extra: surface as-is
             raise
         except (sdk_error, EngineUnavailable) as exc:
             last_error = exc
             _log.warning("%s failed: %s", type(engine).__name__, exc)
             continue
-    await _log_query("error:quota")
     raise AnswerError(
         "quota",
         "The `/ask` LLM is unavailable right now (possibly rate-limited) — try "

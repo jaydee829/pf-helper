@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import threading
 
@@ -491,3 +492,180 @@ def test_concurrency_setting_env_wins_over_file(monkeypatch):
     assert cfgmod.AnswerConfig.from_env().concurrency == "4"
     monkeypatch.setenv("PF_HELPER_ASK_CONCURRENCY", "auto")
     assert cfgmod.AnswerConfig.from_env().concurrency == "auto"
+
+
+# --- the engine limit: how many model calls run at once ---
+
+
+class GatedEngine:
+    """An engine that waits to be released, and records how many ran at the same time."""
+
+    def __init__(self, result=None, exc=None):
+        self.result, self.exc = result, exc
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.running = self.peak = self.calls = 0
+
+    async def answer(self, question):
+        self.calls += 1
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        self.started.set()
+        try:
+            await self.release.wait()
+            if self.exc is not None:
+                raise self.exc
+            return self.result
+        finally:
+            self.running -= 1
+
+
+class QuestionCache(FakeCache):
+    """Hits only for the questions it was given."""
+
+    def __init__(self, hits):
+        super().__init__()
+        self.hits = hits
+
+    def get(self, q, *, fuzzy=True):
+        return self.hits.get(q)
+
+
+@pytest.mark.asyncio
+async def test_a_cached_answer_does_not_wait_for_a_busy_engine():
+    # With a cap of 1, a cache hit must not queue behind a 20-second model call.
+    limit = asyncio.Semaphore(1)
+    slow = GatedEngine(Answer("slow", [("n", "u")], "agent"))
+    cache = QuestionCache({"cached q": Answer("cached", [("n", "u")], "cache")})
+    in_flight = asyncio.create_task(
+        ask("new q", cache=cache, engine_a=slow, engine_b=FakeEngine(), engine_limit=limit)
+    )
+    await slow.started.wait()
+    assert limit.locked()
+
+    hit = await asyncio.wait_for(
+        ask("cached q", cache=cache, engine_a=slow, engine_b=FakeEngine(), engine_limit=limit), 5
+    )
+
+    assert hit.text == "cached" and not in_flight.done()
+    slow.release.set()
+    assert (await in_flight).text == "slow"
+    assert not limit.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [1, 2])
+async def test_uncached_questions_run_no_more_than_the_limit_at_once(cap):
+    limit = asyncio.Semaphore(cap)
+    engine = GatedEngine(Answer("ans", [("n", "u")], "agent"))
+    tasks = [
+        asyncio.create_task(
+            ask(
+                f"q{i}",
+                cache=FakeCache(),
+                engine_a=engine,
+                engine_b=FakeEngine(),
+                engine_limit=limit,
+            )
+        )
+        for i in range(5)
+    ]
+    await engine.started.wait()
+    for _ in range(20):  # let every task get as far as it can
+        await asyncio.sleep(0)
+    assert engine.running == cap
+
+    engine.release.set()
+    answers = await asyncio.gather(*tasks)
+
+    assert engine.peak == cap and engine.calls == 5
+    assert all(a.text == "ans" for a in answers)  # the queued ones are answered too
+
+
+@pytest.mark.asyncio
+async def test_falling_back_from_a_to_b_keeps_the_one_slot():
+    # One question is one slot: the fallback must not release it and queue again,
+    # nor take a second one (which would deadlock at a cap of 1).
+    limit = asyncio.Semaphore(1)
+    held = []
+
+    class Recording(FakeEngine):
+        async def answer(self, question):
+            held.append(limit.locked())
+            return await super().answer(question)
+
+    a = Recording(exc=ClaudeSDKError("rate limit"))
+    b = Recording(Answer("B-ans", [("n", "u")], "rag"))
+    out = await asyncio.wait_for(
+        ask("q", cache=FakeCache(), engine_a=a, engine_b=b, engine_limit=limit), 5
+    )
+    assert out.text == "B-ans" and held == [True, True]
+    assert not limit.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ClaudeSDKError("both engines fail"),  # -> AnswerError("quota")
+        CLINotFoundError("not installed"),  # -> AnswerError("auth")
+        AnswerError("error", "misconfigured"),
+        RuntimeError("unexpected"),
+    ],
+    ids=["quota", "auth", "answer-error", "unexpected"],
+)
+async def test_the_slot_is_released_when_an_engine_raises(exc):
+    limit = asyncio.Semaphore(1)
+    with pytest.raises((AnswerError, RuntimeError)):
+        await ask(
+            "q",
+            cache=FakeCache(),
+            engine_a=FakeEngine(exc=exc),
+            engine_b=FakeEngine(exc=exc),
+            engine_limit=limit,
+        )
+    assert not limit.locked()
+    ok = FakeEngine(Answer("ok", [("n", "u")], "agent"))  # and the next question gets it
+    out = await asyncio.wait_for(
+        ask("q", cache=FakeCache(), engine_a=ok, engine_b=FakeEngine(), engine_limit=limit), 5
+    )
+    assert out.text == "ok"
+
+
+@pytest.mark.asyncio
+async def test_cache_write_and_query_log_happen_after_the_slot_is_released():
+    limit = asyncio.Semaphore(1)
+    held = {}
+
+    class Cache(FakeCache):
+        def put(self, q, a):
+            held["put"] = limit.locked()
+
+    a = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    await ask(
+        "q",
+        cache=Cache(),
+        engine_a=a,
+        engine_b=FakeEngine(),
+        engine_limit=limit,
+        query_logger=lambda rec: held.setdefault("log", limit.locked()),
+    )
+    assert held == {"put": False, "log": False}
+
+
+@pytest.mark.asyncio
+async def test_fresh_skips_the_cache_and_still_takes_a_slot():
+    limit = asyncio.Semaphore(1)
+    held = []
+
+    class Recording(FakeEngine):
+        async def answer(self, question):
+            held.append(limit.locked())
+            return await super().answer(question)
+
+    cache = FakeCache(hit=Answer("cached", [("n", "u")], "cache"))
+    a = Recording(Answer("fresh-ans", [("n", "u")], "agent"))
+    out = await ask(
+        "q", cache=cache, engine_a=a, engine_b=FakeEngine(), fresh=True, engine_limit=limit
+    )
+    assert out.text == "fresh-ans" and held == [True]

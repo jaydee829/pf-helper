@@ -303,39 +303,22 @@ async def test_fresh_is_allowed_with_manage_server(tmp_path, monkeypatch):
     assert interaction.last[2]["embed"].description == "Flank text"
 
 
-@pytest.mark.parametrize("cap", [1, 2])
-async def test_no_more_than_the_cap_are_answered_at_once(tmp_path, monkeypatch, cap):
-    running = peak = 0
+async def test_ask_is_given_the_bot_wide_limit_rather_than_wrapped_in_it(tmp_path, monkeypatch):
+    # ask() holds the limit only around the model call, so a cached answer never queues.
+    calls = []
+    limiter = asyncio.Semaphore(1)
 
-    async def slow_ask(question, cfg, **kwargs):
-        nonlocal running, peak
-        running += 1
-        peak = max(peak, running)
-        await asyncio.sleep(0.01)
-        running -= 1
+    async def fake_ask(question, cfg, **kwargs):
+        calls.append((kwargs, limiter.locked()))
         return Answer("ans", [("n", "u")], "agent")
 
-    monkeypatch.setattr(botmain, "ask", slow_ask)
-    limiter = asyncio.Semaphore(cap)
-    cfg, resources = _answer_cfg(tmp_path), _resources()
-    interactions = [FakeInteraction(user_id=i) for i in range(5)]
-    await asyncio.gather(*(run_ask(i, cfg, resources, limiter, "q") for i in interactions))
+    monkeypatch.setattr(botmain, "ask", fake_ask)
+    interaction = FakeInteraction()
+    await run_ask(interaction, _answer_cfg(tmp_path), _resources(), limiter, "q")
 
-    assert peak == cap
-    # A queued user is deferred straight away and still gets the answer.
-    assert all(i.deferred and i.last[2]["embed"].description == "ans" for i in interactions)
-
-
-async def test_a_failed_ask_frees_its_slot(tmp_path, monkeypatch):
-    async def failing_ask(question, cfg, **kwargs):
-        raise AnswerError("quota", "unavailable")
-
-    monkeypatch.setattr(botmain, "ask", failing_ask)
-    limiter = asyncio.Semaphore(1)
-    for _ in range(2):  # the second would wait forever if the first kept the slot
-        await asyncio.wait_for(
-            run_ask(FakeInteraction(), _answer_cfg(tmp_path), _resources(), limiter, "q"), 5
-        )
+    kwargs, held_by_the_bot = calls[0]
+    assert kwargs["engine_limit"] is limiter and not held_by_the_bot
+    assert interaction.deferred and interaction.last[2]["embed"].description == "ans"
 
 
 def _ask_checks(tmp_path, **limits):

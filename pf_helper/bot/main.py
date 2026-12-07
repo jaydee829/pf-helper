@@ -162,7 +162,8 @@ async def run_ask(
         interaction: The Discord interaction to reply to.
         answer_cfg: /ask provider, engine and cache settings.
         resources: The shared index, cache and engines.
-        limiter: Caps how many questions are answered at once, bot-wide.
+        limiter: Caps how many questions are with the LLM at once, bot-wide. A question
+            answered from the cache does not wait for it.
         question: The user's question.
         fuzzy: Reuse a cached answer to a similar question.
         fresh: Skip the cache read. Only for members who can manage the server.
@@ -181,17 +182,17 @@ async def run_ask(
         if answering is None:
             raise resources.ask_error or AnswerError("error", "/ask is unavailable.")
         # Deferred first: someone waiting for a slot sees "thinking", not a timeout.
-        async with limiter:
-            answer = await ask(
-                question,
-                answer_cfg,
-                retriever=answering.retriever,
-                cache=answering.cache,
-                engine_a=answering.engine_a,
-                engine_b=answering.engine_b,
-                fuzzy=fuzzy,
-                fresh=fresh,
-            )
+        answer = await ask(
+            question,
+            answer_cfg,
+            retriever=answering.retriever,
+            cache=answering.cache,
+            engine_a=answering.engine_a,
+            engine_b=answering.engine_b,
+            fuzzy=fuzzy,
+            fresh=fresh,
+            engine_limit=limiter,
+        )
     except AnswerError as e:
         _log.error("/ask failed (%s): %s", e.reason, e)
         await interaction.followup.send(_ASK_FAILED.get(e.reason, _ASK_MISCONFIGURED))
@@ -259,7 +260,7 @@ def build_bot(
         bot_cfg: Discord token and guild, and the per-user /ask limits.
         answer_cfg: /ask provider, engine and cache settings.
         resources: The index, cache and engines. The caller opens and closes them.
-        ask_concurrency: How many /ask questions are answered at once; the rest wait.
+        ask_concurrency: How many /ask questions are with the LLM at once; the rest wait.
     """
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
