@@ -4,7 +4,7 @@ Two workflows run on every pull request:
 
 | Workflow | File | What it does |
 | --- | --- | --- |
-| CI | `.github/workflows/ci.yml` | `ruff check`, `ruff format --check`, `pytest` against `uv.lock`. Also runs on pushes to `main`. |
+| CI | `.github/workflows/ci.yml` | `ruff check`, `ruff format --check`, and `pytest` on Linux and Windows, against `uv.lock`. Also runs on pushes to `main`. |
 | Claude review | `.github/workflows/claude-review.yml` | Claude reviews the diff and posts inline comments plus a summary. |
 
 CI needs no setup. Claude review needs one secret.
@@ -33,6 +33,8 @@ and `pytest` are unaffected.
   Repeat steps 1–4 and overwrite the secret.
 - **No review on a PR:** drafts and PRs from forks are skipped on purpose. Mark
   the PR ready for review; fork PRs never get repository secrets.
+- **Fails at "Post review summary":** Claude ended without handing back a
+  summary, so there was nothing to post. Re-run the job.
 - **Usage limit reached:** reviews count against the Claude subscription that
   issued the token. Re-run the job once the limit resets.
 
@@ -59,5 +61,11 @@ uv run pytest
 
 - Review comments are posted as `github-actions[bot]`, using the workflow's own
   token, so the Claude GitHub App does not need to be installed.
+- The workflow saves the pull request's diff to `.review/pr.diff` and tells
+  Claude to report only on that. The checkout is shallow, so without it git
+  would show every file as new and the review would cover the whole repo.
+- Claude posts inline comments itself; the summary comment is posted by the
+  workflow's last step. A green check means a summary exists, and each run adds
+  one, marked with the commit it reviewed.
 - Pushing again to a PR cancels the review in progress and starts a new one.
 - To change what the review looks for, edit the `prompt` in `claude-review.yml`.

@@ -64,17 +64,22 @@ def _toml_scalar(v: object) -> str:
 
 def _dumps(cfg: dict) -> str:
     # TOML has no null; omit None values (a "None" literal would load back as a string).
-    lines = [
-        f"{k} = {_toml_scalar(v)}"
-        for k, v in cfg.items()
-        if not isinstance(v, dict) and v is not None
-    ]
-    for k, v in cfg.items():
-        if isinstance(v, dict):
-            section = [f"{kk} = {_toml_scalar(vv)}" for kk, vv in v.items() if vv is not None]
-            if section:
-                lines.append(f"\n[{k}]")
-                lines += section
+    lines: list[str] = []
+
+    def emit(table: dict, path: tuple[str, ...]) -> None:
+        scalars = [
+            f"{k} = {_toml_scalar(v)}"
+            for k, v in table.items()
+            if not isinstance(v, dict) and v is not None
+        ]
+        if path and scalars:
+            lines.append(f"\n[{'.'.join(path)}]")
+        lines.extend(scalars)
+        for k, v in table.items():
+            if isinstance(v, dict):  # nested tables, e.g. [outer.inner]
+                emit(v, (*path, k))
+
+    emit(cfg, ())
     return "\n".join(lines) + "\n"
 
 
