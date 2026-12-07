@@ -138,11 +138,19 @@ def build_link_index(link_dir: str | Path) -> AonLinkIndex:
     """Read cached AON name/url projections and build an AonLinkIndex."""
     docs = _read_docs(Path(link_dir))
     candidates: dict[tuple[str, str], set[str]] = {}
+    # Legacy entries AON marks as never replaced (`remaster_id` of "0"). Foundry
+    # still ships most of them, so they are linked, but only where no current
+    # entry has the name: the legacy Aasimar ancestry must not make the link to
+    # today's Aasimar heritage ambiguous.
+    unreplaced: dict[tuple[str, str], set[str]] = {}
     for category, doc in docs:
         if remaster_targets(doc):
             continue  # drop superseded legacy entries (prefer remaster)
         foundry_category = _AON_TO_FOUNDRY_CATEGORY.get(category, category)
         key = (foundry_category, _slug(doc["name"]))
-        candidates.setdefault(key, set()).add(f"{_AON_BASE}/{doc['url'].lstrip('/')}")
+        bucket = unreplaced if doc.get("remaster_id") else candidates
+        bucket.setdefault(key, set()).add(f"{_AON_BASE}/{doc['url'].lstrip('/')}")
+    for key, urls in unreplaced.items():
+        candidates.setdefault(key, urls)
     mapping = {key: next(iter(urls)) for key, urls in candidates.items() if len(urls) == 1}
     return AonLinkIndex(mapping, _renames(docs))

@@ -178,3 +178,16 @@ def test_rename_needs_a_live_replacement_in_the_cache(tmp_path):
         ],
     )
     assert build_link_index(tmp_path).renames() == {}
+
+
+def test_unreplaced_legacy_entry_does_not_make_a_current_entrys_link_ambiguous(tmp_path):
+    # The legacy Aasimar ancestry was never replaced as an ancestry; today's
+    # Aasimar is a heritage, and Foundry files both under 'ancestry'.
+    _write(
+        tmp_path,
+        "ancestry",
+        [{"name": "Aasimar", "url": "/Ancestries.aspx?ID=20", "remaster_id": ["0"]}],
+    )
+    _write(tmp_path, "heritage", [{"name": "Aasimar", "url": "/Heritages.aspx?ID=300"}])
+    idx = build_link_index(tmp_path)
+    assert idx.url_for("ancestry", "Aasimar") == "https://2e.aonprd.com/Heritages.aspx?ID=300"
