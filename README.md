@@ -199,6 +199,20 @@ rate-limited).
 - A setting the bot cannot use (a non-numeric `PF_HELPER_DISCORD_GUILD_ID`, for
   example) stops it at start with one line naming the setting.
 
+## Run in a container (optional)
+
+The `Dockerfile` builds two images with the rules index baked in: `mcp` (the
+MCP server over HTTP, behind a bearer token) and `bot` (the Discord bot).
+
+```bash
+docker build --target mcp -t pf-helper-mcp .
+docker build --target bot -t pf-helper-bot .
+```
+
+They take their settings and secrets as plain environment variables and run on
+any host that runs containers. [docs/docker.md](docs/docker.md) covers running
+them, the bot's state volume, and how to refresh the index.
+
 ## Content, licences and attribution
 
 **The code is MIT; the game content is not.** PF_Helper's source code is

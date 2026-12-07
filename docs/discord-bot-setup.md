@@ -208,3 +208,6 @@ build the index and store the token, set `DISCORD_BOT_TOKEN` and
 `CLAUDE_CODE_OAUTH_TOKEN` as persistent environment variables (or rely on the
 config file written by setup), and run `pf-helper bot` under a process manager.
 Same commands — only the host differs.
+
+Alternatively, run the bot as a container with the index already inside it:
+see [docker.md](docker.md). Either way, run only one bot per Discord token.
