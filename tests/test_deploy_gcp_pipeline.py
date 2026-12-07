@@ -133,7 +133,23 @@ def test_previous_stats_that_cannot_be_read_stop_the_deploy(sandbox: Sandbox, fa
     # Fail closed: "could not find out" must never be treated as "first deploy".
     result = sandbox.deploy(SERVICE="1", **fake)
     assert result.returncode != 0
+    # The script's own refusal, not a crash that happened to stop it.
+    assert "index sanity gate" in result.stderr
     assert not _shipped(result)
+
+
+def test_a_service_the_listing_missed_is_still_compared_against(sandbox: Sandbox):
+    # The listing's field name is unproven; if it ever comes back empty for a service
+    # that exists, the gate must not quietly become "first deploy".
+    result = sandbox.deploy(SERVICE="1", LIST_EMPTY="1", NEW_STATS=index_stats(spell=100))
+    assert result.returncode != 0
+    assert "total entries fell from 1000 to 100" in result.output
+    assert not _shipped(result)
+
+
+def test_the_docker_error_behind_an_unreadable_image_is_shown(sandbox: Sandbox):
+    result = sandbox.deploy(SERVICE="1", PREVIOUS_STATS="BROKEN")
+    assert "simulated failure" in result.stderr
 
 
 def test_gate_can_be_overridden_for_one_deploy_and_still_reports(sandbox: Sandbox):

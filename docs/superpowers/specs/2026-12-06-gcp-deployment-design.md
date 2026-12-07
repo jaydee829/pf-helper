@@ -505,6 +505,17 @@ Known remainders, beyond those under "Deployment protections":
   again. The runbook says to pause the workflow meanwhile.
 - After a rollback from a bad index, the gate's next comparison is against that bad
   index, because it reads the last image deployed, not the one serving.
+- The weekly refresh takes in more than rules data. The generic `Dockerfile` names
+  its base images by tag and installs `git` with `apt-get`, and the workflow installs
+  the current `gcloud`, so a refresh also ships whatever those resolve to that week,
+  unapproved. "Deployment protections" below says the only new input is rules data;
+  that holds for this repository's code and its locked Python dependencies, not for
+  the base image. Pinning the base images by digest would close it, at the cost of
+  the security patches a rebuild is meant to pick up (`docs/docker.md`, "Pinning").
+- The approval on `production` decides when code on `main` is deployed, not whether.
+  The refresh builds the head of `main` unattended, so a rejected deploy, or a merge
+  outside the push filter, ships the following Monday. Branch protection on `main`
+  is therefore the control that matters for what the unattended path builds.
 
 ### Deployment protections
 

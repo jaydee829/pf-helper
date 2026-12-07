@@ -471,7 +471,11 @@ gcloud artifacts repositories list-cleanup-policies pf-helper --project=<PROJECT
 When the listing shows the three rules, run the first command again with
 `--no-dry-run` added. Google applies cleanup about once a day. A rollback (9.5) can
 only reach a revision whose image still exists, so this limits rollbacks to the last
-three images.
+three images. **UNVERIFIED** how many "versions" one push counts as: Docker can push
+an image index plus an attestation manifest, in which case three versions are fewer
+than three deploys. While the policy is in dry run, count the rows one deploy adds in
+`gcloud artifacts docker images list <REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/mcp`
+and raise `keepCount` to match before adding `--no-dry-run`.
 
 **g. Switch the workflow on. Last, and only after (b).** Both jobs are skipped until
 this variable is exactly `true`:
@@ -510,11 +514,20 @@ refused for a permission, see 9.4.
 job. Nothing is deployed until you approve it. If you do not want that deploy,
 *reject* it rather than leaving it.
 
+**Rejecting only delays the code.** The weekly refresh builds whatever `main` holds,
+with no approval, so a commit whose deploy you rejected, or one that changed only
+files outside the paths in 9.1, goes out the next Monday anyway. The approval decides
+*when* reviewed code ships; what may ship at all is decided by what is on `main`. To
+keep code from being deployed, revert it on `main`, or pause the workflow. This is
+why (d) in 9.2 matters.
+
 **Do not leave a run waiting.** Only one run of this workflow proceeds at a time.
 Assume a run that is waiting for approval counts as running, so that the weekly
 refresh queues behind it until you approve or reject. (**UNVERIFIED**: GitHub's
 documentation of `concurrency` does not say which way this goes.) A newer queued run
-replaces an older queued one, so a queue never builds up.
+replaces an older queued one, so a queue never builds up. The same rule means a
+refresh that is queued behind a waiting run is dropped if another push arrives; it
+runs again the following Monday.
 
 **With the gate relaxed, once.** For a drop you expect:
 
@@ -537,7 +550,10 @@ switch from 9.2 (g) to anything but `true`.
 ### 9.4 Reading a failed run
 
 `gh run view <RUN_ID> --log-failed` prints the failing step's log. The service keeps
-running the previous image in every case below except the last.
+running the previous image in every case below except the last. More generally: once
+the log shows `Deploying Cloud Run service`, the new revision may be serving even if
+a later line fails (the Host allow-list update, the smoke test, moving the `live`
+tag), so treat any failure after that line as a reason to check the service.
 
 | Where it failed | What it means | What to do |
 |---|---|---|
@@ -597,8 +613,8 @@ working. Three things follow from it:
 
 1. **The service is now pinned to that revision.** Later deploys, including the
    weekly refresh, create revisions that receive no traffic, and their smoke test
-   passes against the old one. Pause the workflow while pinned: `gh workflow disable
-   deploy.yml`.
+   passes against the old one. The `live` tag would also move to an image that is
+   not serving. Pause the workflow while pinned: `gh workflow disable deploy.yml`.
 2. **To resume**, fix the cause on `main`, then send traffic to the newest revision
    again and switch the workflow back on:
 

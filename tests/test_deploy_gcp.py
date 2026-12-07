@@ -127,7 +127,8 @@ case "$all" in
       echo "$pool"
     fi ;;
   *" run services list "*)
-    if ((service_up)); then echo "pf-helper-mcp"; fi ;;
+    # FAKE_LIST_EMPTY: a listing that misses a service which does exist.
+    if ((service_up)) && [[ "${FAKE_LIST_EMPTY:-0}" != 1 ]]; then echo "pf-helper-mcp"; fi ;;
   *" run services describe "*)
     if ! ((service_up)); then
       echo "ERROR: (gcloud.run.services.describe) Cannot find service [pf-helper-mcp]" >&2

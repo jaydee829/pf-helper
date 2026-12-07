@@ -404,7 +404,7 @@ def test_no_other_workflow_can_reach_the_deploy_credentials():
             continue
         code = _code(path.read_text(encoding="utf-8"))
         assert "id-token" not in code, f"{path.name} asks for an identity token"
-        assert not re.search(r"environment:\s*production", code), (
+        assert not re.search(r"environment:\s*(name:\s*)?[\"']?production", code), (
             f"{path.name} names a deploy environment"
         )
         assert "google-github-actions" not in code, f"{path.name} authenticates to Google"

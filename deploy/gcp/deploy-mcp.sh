@@ -249,8 +249,9 @@ secret_version() {
   printf '%s' "$newest"
 }
 
-# UNVERIFIED for a service that exists: the `metadata.name` field. If it is wrong the service always looks
-# new, which costs one extra revision per run and nothing else.
+# UNVERIFIED for a service that exists: the `metadata.name` field. If it is wrong the
+# listing never shows the service, so main() also asks for the service by name before
+# it concludes there is none.
 service_exists() {
   local out
   out="$(gcloud run services list --project="$PROJECT_ID" --region="$REGION" \
@@ -315,6 +316,8 @@ image_stats() {
   if grep -q "No such file or directory" "$errors"; then
     return 3
   fi
+  # Nobody is watching an unattended run, so the cause has to be in its log.
+  cat "$errors" >&2
   return 1
 }
 
@@ -594,6 +597,13 @@ main() {
       exists=1
       previous_image="$(deployed_image)" ||
         die "could not read the image Cloud Run service '$SERVICE' is running"
+    else
+      # A listing that wrongly came back empty must not turn the gate into "first
+      # deploy, nothing to compare": a service that answers by name exists.
+      previous_image="$(deployed_image 2>/dev/null)" || previous_image=""
+      if [[ -n "$previous_image" ]]; then
+        exists=1
+      fi
     fi
   fi
   if ((exists)) && [[ -z "$previous_image" && "$INDEX_GATE" == "enforce" ]]; then
