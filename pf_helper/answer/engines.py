@@ -7,6 +7,7 @@ Both ground answers in the local index and return AON sources.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from claude_agent_sdk import (
@@ -19,7 +20,7 @@ from claude_agent_sdk import (
 )
 
 from pf_helper.answer.base import Answer, Answerer, EngineUnavailable
-from pf_helper.answer.tools import get_entry_payload, search_payload
+from pf_helper.answer.tools import get_entry_payload, retrieve_details, search_payload
 from pf_helper.retrieval.base import Retriever
 
 _ENTRY_TEXT_CAP = 1500  # keep each entry's text bounded in the RAG prompt
@@ -70,9 +71,7 @@ class ContextRagAnswerer(Answerer):
         self._limit = limit
 
     async def answer(self, question: str) -> Answer:
-        hits = self._retriever.search(question, category=None, limit=self._limit)
-        details = [self._retriever.get(h.name, h.category) for h in hits]
-        details = [d for d in details if d is not None]
+        details = await asyncio.to_thread(retrieve_details, self._retriever, question, self._limit)
         if not details:
             return Answer(text="No matching rules entry found.", sources=[], engine="rag")
         context = "\n\n".join(
@@ -108,11 +107,16 @@ class AgentMcpAnswerer(Answerer):
         sources: dict[str, str] = {}
 
         async def do_search(args):
-            payload = search_payload(retriever, sources, args["query"], args.get("category"))
+            # The SDK awaits these on the event loop; the index query itself is blocking.
+            payload = await asyncio.to_thread(
+                search_payload, retriever, sources, args["query"], args.get("category")
+            )
             return {"content": [{"type": "text", "text": json.dumps(payload)}]}
 
         async def do_get(args):
-            payload = get_entry_payload(retriever, sources, args["name"], args.get("category"))
+            payload = await asyncio.to_thread(
+                get_entry_payload, retriever, sources, args["name"], args.get("category")
+            )
             text = json.dumps(payload) if payload is not None else "null"
             return {"content": [{"type": "text", "text": text}]}
 

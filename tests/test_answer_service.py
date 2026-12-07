@@ -1,4 +1,5 @@
 import sys
+import threading
 
 import pytest
 from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
@@ -311,3 +312,161 @@ def test_answer_config_tolerates_scalar_where_table_expected(monkeypatch, no_ask
     monkeypatch.setattr(cfgmod.userconfig, "load_file_config", lambda: {"ask": "not-a-table"})
     cfg = AnswerConfig.from_env()
     assert cfg.provider == "claude-sdk" and cfg.model == ""
+
+
+class ThreadRecordingCache(FakeCache):
+    def __init__(self, hit=None):
+        super().__init__(hit)
+        self.threads = []
+
+    def get(self, q, *, fuzzy=True):
+        self.threads.append(threading.get_ident())
+        return super().get(q, fuzzy=fuzzy)
+
+    def put(self, q, a):
+        self.threads.append(threading.get_ident())
+        super().put(q, a)
+
+
+@pytest.mark.asyncio
+async def test_cache_and_query_log_run_off_the_event_loop():
+    # A fuzzy cache read scans up to 500 rows; on the loop it would stall every other command.
+    loop_thread = threading.get_ident()
+    cache = ThreadRecordingCache()
+    log_threads = []
+    a = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    await ask(
+        "q",
+        cache=cache,
+        engine_a=a,
+        engine_b=FakeEngine(),
+        query_logger=lambda rec: log_threads.append(threading.get_ident()),
+    )
+    assert len(cache.threads) == 2  # one read, one write
+    assert loop_thread not in cache.threads
+    assert log_threads and loop_thread not in log_threads
+
+
+class ClosableFake:
+    def __init__(self):
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+    def get(self, q, *, fuzzy=True):
+        return None
+
+    def put(self, q, a):
+        pass
+
+
+def _core(tmp_path):
+    from pf_helper.config import Config
+
+    return Config(data_dir=tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_ask_closes_what_it_builds_itself(tmp_path, monkeypatch):
+    from pf_helper.answer import service
+    from pf_helper.retrieval import factory
+
+    retriever, cache = ClosableFake(), ClosableFake()
+    monkeypatch.setattr(factory, "build_retriever", lambda core: retriever)
+    monkeypatch.setattr(service, "AnswerCache", lambda *args: cache)
+    engine = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    monkeypatch.setattr(service, "_build_engines", lambda cfg, r: (engine, FakeEngine()))
+
+    out = await ask("q", AnswerConfig(core=_core(tmp_path)))
+
+    assert out.text == "A-ans"
+    assert retriever.closed == 1 and cache.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_ask_closes_what_it_builds_even_when_answering_fails(tmp_path, monkeypatch):
+    from pf_helper.answer import service
+    from pf_helper.retrieval import factory
+
+    retriever, cache = ClosableFake(), ClosableFake()
+    monkeypatch.setattr(factory, "build_retriever", lambda core: retriever)
+    monkeypatch.setattr(service, "AnswerCache", lambda *args: cache)
+    failing = FakeEngine(exc=RuntimeError("boom"))
+    monkeypatch.setattr(service, "_build_engines", lambda cfg, r: (failing, FakeEngine()))
+
+    with pytest.raises(RuntimeError):
+        await ask("q", AnswerConfig(core=_core(tmp_path)))
+
+    assert retriever.closed == 1 and cache.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_ask_leaves_shared_resources_open():
+    # The bot passes the same retriever and cache to every call; ask() must not close them.
+    retriever, cache = ClosableFake(), ClosableFake()
+    a = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    await ask("q", retriever=retriever, cache=cache, engine_a=a, engine_b=FakeEngine())
+    assert retriever.closed == 0 and cache.closed == 0
+
+
+def test_open_resources_builds_once_and_close_releases_both_files(tmp_path):
+    from pf_helper.answer.service import open_resources
+    from pf_helper.store import db
+
+    core = _core(tmp_path)
+    conn = db.connect(core.db_path)
+    db.create_schema(conn)
+    conn.close()
+
+    resources = open_resources(AnswerConfig(core=core))
+    try:
+        assert resources.retriever.search("anything", category=None, limit=3) == []
+        assert resources.cache is not None
+        assert resources.engine_a is not None and resources.engine_b is not None
+    finally:
+        resources.close()
+    # Windows refuses to delete a file that still has a connection open.
+    core.db_path.unlink()
+    (tmp_path / "ask_cache.db").unlink()
+    resources.close()  # closing twice is harmless
+
+
+def test_open_resources_without_cache(tmp_path):
+    from pf_helper.answer.service import open_resources
+
+    resources = open_resources(AnswerConfig(cache_enabled=False, core=_core(tmp_path)))
+    try:
+        assert resources.cache is None
+    finally:
+        resources.close()
+
+
+def test_open_resources_closes_the_retriever_when_engines_cannot_be_built(tmp_path, monkeypatch):
+    from pf_helper.answer import service
+    from pf_helper.retrieval import factory
+
+    retriever = ClosableFake()
+    monkeypatch.setattr(factory, "build_retriever", lambda core: retriever)
+
+    def no_engines(cfg, r):
+        raise AnswerError("error", "missing extra")
+
+    monkeypatch.setattr(service, "_build_engines", no_engines)
+    with pytest.raises(AnswerError):
+        service.open_resources(AnswerConfig(core=_core(tmp_path)))
+    assert retriever.closed == 1
+
+
+def test_open_resources_leaves_a_passed_in_retriever_open_on_failure(tmp_path, monkeypatch):
+    # The bot keeps serving /lookup and /search from it when /ask cannot be set up.
+    from pf_helper.answer import service
+
+    def no_engines(cfg, r):
+        raise AnswerError("error", "missing extra")
+
+    monkeypatch.setattr(service, "_build_engines", no_engines)
+    retriever = ClosableFake()
+    with pytest.raises(AnswerError):
+        service.open_resources(AnswerConfig(core=_core(tmp_path)), retriever)
+    assert retriever.closed == 0
