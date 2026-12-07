@@ -135,3 +135,16 @@ def test_setup_reprompts_on_unknown_provider_and_empty_model(tmp_path, monkeypat
     # "litellm" is no longer a provider; the empty model answer is asked again too.
     ask = _run_provider_setup(tmp_path, monkeypatch, ["litellm", "ollama", "", "llama3.1"])
     assert (ask["provider"], ask["model"]) == ("ollama", "llama3.1")
+
+
+def test_setup_shows_the_state_dir_only_when_one_is_set(tmp_path, monkeypatch, capsys):
+    (tmp_path / "pf2e.db").write_bytes(b"x")  # an index exists: no build prompt
+    monkeypatch.setattr(sf.userconfig, "write_file_config", lambda updates: Path("x"))
+
+    for cfg in (Config(data_dir=tmp_path), Config(data_dir=tmp_path, state_dir=tmp_path / "st")):
+        monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls, cfg=cfg: cfg))
+        sf.run_setup(yes=True)
+
+    plain, split = capsys.readouterr().out.split("Data dir:")[1:]
+    assert "State dir:" not in plain
+    assert f"State dir:   {tmp_path / 'st'}" in split

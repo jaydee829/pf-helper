@@ -209,5 +209,26 @@ build the index and store the token, set `DISCORD_BOT_TOKEN` and
 config file written by setup), and run `pf-helper bot` under a process manager.
 Same commands — only the host differs.
 
+Two things matter more on a host than on your own PC:
+
+| Setting (environment variable) | In `config.toml` | Default | What it does |
+|---|---|---|---|
+| `PF_HELPER_DATA_DIR` | `data_dir` (top level) | the repo's `data/` folder, or your user data folder for an installed copy | Where the rules index is. The running bot only reads it. |
+| `PF_HELPER_STATE_DIR` | `state_dir` (top level) | the data directory | Where the running bot writes: the `/ask` answer cache (`ask_cache.db`) and the query log (`ask_queries.jsonl`). Created if it does not exist. |
+
+- **Read-only index, writable state.** Leave `PF_HELPER_STATE_DIR` unset and
+  everything stays in one folder, as before. Set it when the index is somewhere
+  the bot cannot write, such as inside a container image or on a read-only
+  disk, and point it at a folder that survives restarts (a mounted volume).
+  The cache still notices a rebuilt index, wherever it is kept. Building the
+  index (`pf-helper ingest`) always writes to the data directory. If the index
+  is missing when the bot starts, the bot builds it there.
+- **The token does not stay in the environment.** When the bot starts it reads
+  `DISCORD_BOT_TOKEN`, keeps it in memory for its connection to Discord, and
+  removes the variable from its own environment. The programs it starts later
+  (the Claude program that answers `/ask`, `git` for an index build) therefore
+  never receive it. This does not change the variable in your shell or service
+  definition, and a token stored in `config.toml` is unaffected.
+
 Alternatively, run the bot as a container with the index already inside it:
 see [docker.md](docker.md). Either way, run only one bot per Discord token.
