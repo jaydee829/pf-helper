@@ -1,0 +1,15 @@
+# Allowlist: nothing reaches the build context unless it is named here. That
+# keeps .env, config files, the local data/ directory (a 600 MB clone and the
+# index) and .git out of the context, and therefore out of every layer.
+*
+
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!NOTICE.md
+!licenses/
+!pf_helper/
+
+**/__pycache__/
+**/*.py[cod]

@@ -276,6 +276,11 @@ ensure_budget() {
 
   # A budget sends alerts; it does not stop spending. With no notification channel
   # given, the alerts go to the billing account's administrators and users.
+  # --filter-projects: a billing account can pay for other projects too, and
+  # without the filter this budget would count their spending as well.
+  # UNVERIFIED: the project-ID form of the filter. gcloud documents
+  # projects/{project_id}; the API is known to report projects/{number}. If the ID
+  # form is refused the create fails outright, it does not create an unscoped budget.
   say "Creating budget '$display_name' ($BUDGET_AMOUNT a month, alerts at 50%, 90% and 100%)"
   run gcloud billing budgets create \
     --billing-account="$account" \

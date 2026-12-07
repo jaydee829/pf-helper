@@ -18,7 +18,6 @@ readonly RUNTIME_SA="pf-helper-mcp"
 readonly SECRET="mcp-access-token"
 readonly TOKEN_ENV="PF_HELPER_MCP_TOKEN"
 readonly HOSTS_ENV="PF_HELPER_MCP_ALLOWED_HOSTS"
-readonly CONTAINER_PORT="8080"
 # A tool call is one index lookup; a minute is ample and stops a stuck request from
 # being billed for Cloud Run's five-minute default.
 readonly REQUEST_TIMEOUT="60"
@@ -30,7 +29,6 @@ REGION="${PF_HELPER_GCP_REGION:-us-central1}"
 SOURCE_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 IMAGE_TAG=""
 PUBLIC_ACCESS="allow-unauthenticated"
-KEEP_IMAGE_COMMAND=0
 ALLOW_DIRTY=0
 DRY_RUN=0
 SMOKE_ATTEMPTS="${PF_HELPER_GCP_SMOKE_ATTEMPTS:-6}"
@@ -53,8 +51,6 @@ Options:
   --image-tag TAG       image tag (default: the git commit SHA of --source)
   --allow-dirty         build even with uncommitted changes in --source
   --public-access MODE  allow-unauthenticated (default) or no-invoker-check
-  --keep-image-command  start the container with the image's own command instead
-                        of the explicit one this script passes
   --dry-run             print every command that would change something; run
                         nothing, not even read-only calls
   -h, --help            this text
@@ -109,7 +105,6 @@ parse_args() {
       --public-access) PUBLIC_ACCESS="${2:-}"; shift 2 || die "--public-access needs a value" ;;
       --public-access=*) PUBLIC_ACCESS="${1#*=}"; shift ;;
       --allow-dirty) ALLOW_DIRTY=1; shift ;;
-      --keep-image-command) KEEP_IMAGE_COMMAND=1; shift ;;
       --dry-run) DRY_RUN=1; shift ;;
       -h | --help) usage; exit 0 ;;
       *) die "unknown argument: $1 (see --help)" ;;
@@ -139,7 +134,7 @@ preflight() {
   [[ -n "$account" ]] || die "gcloud is not logged in: run 'gcloud auth login'"
 
   [[ -f "$SOURCE_DIR/Dockerfile" ]] ||
-    die "no Dockerfile in '$SOURCE_DIR': the generic container image has to be merged first (or pass --source)"
+    die "no Dockerfile in '$SOURCE_DIR': pass --source with the repository root"
 }
 
 project_number() {
@@ -232,10 +227,17 @@ build_and_push() {
   say "Letting Docker push to ${REGION}-docker.pkg.dev"
   run gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
-  # Cloud Run runs x86-64 Linux only; without this an ARM machine builds an image
-  # that cannot start there.
-  say "Building the mcp image"
-  run docker build --platform linux/amd64 --target mcp -t "${image}:${tag}" "$SOURCE_DIR"
+  # INDEX_CACHE_BUST: without a new value Docker reuses the cached index layer and
+  # the deploy would ship old rules without saying so.
+  local cache_bust="<TIMESTAMP>"
+  if ! ((DRY_RUN)); then
+    cache_bust="$(date +%s)"
+  fi
+  # --platform: Cloud Run runs x86-64 Linux only; without it an ARM machine builds
+  # an image that cannot start there.
+  say "Building the mcp image with a fresh rules index (several minutes; needs github.com and elasticsearch.aonprd.com)"
+  run docker build --platform linux/amd64 --target mcp \
+    --build-arg "INDEX_CACHE_BUST=${cache_bust}" -t "${image}:${tag}" "$SOURCE_DIR"
 
   say "Pushing ${image}:${tag}"
   run docker push "${image}:${tag}"
@@ -275,7 +277,6 @@ deploy() {
     --cpu=1
     --memory=512Mi
     --timeout="$REQUEST_TIMEOUT"
-    --port="$CONTAINER_PORT"
     --update-secrets="${TOKEN_ENV}=${SECRET}:${version}"
     # The value holds commas, which gcloud would read as separating variables;
     # ^@^ switches the separator to a character that cannot occur in a host name.
@@ -293,16 +294,8 @@ deploy() {
     args+=(--allow-unauthenticated)
   fi
 
-  if ! ((KEEP_IMAGE_COMMAND)); then
-    # Spelled out rather than left to the image: the server binds loopback unless
-    # told otherwise, and Cloud Run only routes to 0.0.0.0 on the container port.
-    # UNVERIFIED: that `pf-helper` is on PATH in the image (the Dockerfile is not
-    # merged yet). If it is not, pass --keep-image-command.
-    args+=(
-      --command=pf-helper
-      --args="serve,--transport,http,--host,0.0.0.0,--port,${CONTAINER_PORT}"
-    )
-  fi
+  # No command, arguments or port are passed: the image's own command binds
+  # 0.0.0.0 on $PORT, and Cloud Run sets PORT to the port it routes to.
 
   say "Deploying Cloud Run service '$SERVICE'"
   run "${args[@]}"

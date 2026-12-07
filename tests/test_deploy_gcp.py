@@ -473,7 +473,15 @@ def test_bootstrap_on_an_empty_project_creates_everything(sandbox: Sandbox):
     (budget,) = result.gcloud("billing", "budgets", "create")
     assert _flag(budget, "billing-account") == "000000-AAAAAA-111111"
     assert _flag(budget, "budget-amount") == "10USD"
+    # Scoped to this project: the billing account may pay for unrelated projects,
+    # and their spending must not count toward this budget.
     assert _flag(budget, "filter-projects") == f"projects/{PROJECT}"
+    assert PROJECT in _flag(budget, "display-name")
+    assert _flag(budget, "calendar-period") == "month"
+    # Default recipients (the billing account's admins and users) stay on, and no
+    # address or channel is needed.
+    assert "--disable-default-iam-recipients" not in budget
+    assert not any("notification" in arg for arg in budget)
     thresholds = [arg for arg in budget if arg.startswith("--threshold-rule=")]
     assert thresholds == [
         "--threshold-rule=percent=0.5",
@@ -767,6 +775,10 @@ def test_first_deploy_is_pinned_locked_down_and_host_checked(sandbox: Sandbox):
     (build,) = [args for args in result.tool("docker") if args[0] == "build"]
     assert build[build.index("--target") + 1] == "mcp"
     assert build[build.index("-t") + 1] == f"{image}:0123abc"
+    # A new value each time, or Docker ships the cached index from the last build.
+    cache_bust = build[build.index("--build-arg") + 1]
+    assert cache_bust.startswith("INDEX_CACHE_BUST=")
+    assert cache_bust.removeprefix("INDEX_CACHE_BUST=").isdigit()
     assert ["push", f"{image}:0123abc"] in result.tool("docker")
 
     (deploy,) = result.gcloud("run", "deploy")
@@ -783,9 +795,9 @@ def test_first_deploy_is_pinned_locked_down_and_host_checked(sandbox: Sandbox):
     assert "--allow-unauthenticated" in deploy
     assert _flag(deploy, "update-secrets") == "PF_HELPER_MCP_TOKEN=mcp-access-token:3"
     assert "latest" not in " ".join(deploy)
-    assert _flag(deploy, "command") == "pf-helper"
-    assert _flag(deploy, "args") == "serve,--transport,http,--host,0.0.0.0,--port,8080"
-    assert _flag(deploy, "port") == "8080"
+    # The image's own command binds 0.0.0.0 on $PORT; overriding it here would let
+    # the two drift apart.
+    assert not any(arg.startswith(("--command", "--args", "--port")) for arg in deploy)
 
     # Step one: the hostname that is known before the service exists.
     assert _flag(deploy, "update-env-vars") == (
@@ -850,9 +862,8 @@ def test_deploy_needs_a_dockerfile(sandbox: Sandbox):
 
 
 def test_deploy_can_use_the_recommended_public_access_form(sandbox: Sandbox):
-    result = sandbox.deploy("--public-access", "no-invoker-check", "--keep-image-command")
+    result = sandbox.deploy("--public-access", "no-invoker-check")
     assert result.returncode == 0, result.output
     (deploy,) = result.gcloud("run", "deploy")
     assert "--no-invoker-iam-check" in deploy
     assert "--allow-unauthenticated" not in deploy
-    assert not any(arg.startswith(("--command", "--args")) for arg in deploy)

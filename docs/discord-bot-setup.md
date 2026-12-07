@@ -229,3 +229,6 @@ Two things matter more on a host than on your own PC:
   (the Claude program that answers `/ask`, `git` for an index build) therefore
   never receive it. This does not change the variable in your shell or service
   definition, and a token stored in `config.toml` is unaffected.
+
+Alternatively, run the bot as a container with the index already inside it:
+see [docker.md](docker.md). Either way, run only one bot per Discord token.

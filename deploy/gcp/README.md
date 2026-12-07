@@ -33,8 +33,19 @@ and runs nothing at all, not even read-only calls. Both stop at the first error.
 | Budget amount | `--budget-amount` | `PF_HELPER_GCP_BUDGET_AMOUNT` | `10USD` |
 
 No notification email is needed: budget alerts go to the billing account's
-administrators and users by default. If your billing account is not in US dollars,
-pass `--budget-amount` in its currency (for example `10EUR`).
+administrators and users by default, and the script leaves that default on. If your
+billing account is not in US dollars, pass `--budget-amount` in its currency (for
+example `10EUR`).
+
+**The budget and a shared billing account.** A budget belongs to a billing account,
+not to a project. The script creates it on the billing account (the one linked to the
+project, or the one you name with `--billing-account`) with a filter that limits it to
+this one project, so spending by other projects on the same account does not count
+toward it. Its name, `pf-helper monthly (<PROJECT_ID>)`, carries the project ID, and a
+re-run looks for a budget with that exact name on the account before creating one.
+To create it you need the `billing.budgets.create` permission on the billing account:
+the Billing Account Administrator or Billing Account Costs Manager role. Project Owner
+alone is not enough.
 
 ## 1. Prerequisites
 
@@ -123,8 +134,9 @@ Never put the token in the repository, a GitHub variable, `config.toml` or a cha
 
 ## 4. First deploy
 
-The generic container image must be merged first: this script builds the `mcp` target
-of the repository's `Dockerfile` and does nothing Google-specific to it.
+This script builds the `mcp` target of the repository's generic `Dockerfile` (see
+`docs/docker.md`) and does nothing Google-specific to it. The build downloads the
+rules from github.com and elasticsearch.aonprd.com and takes several minutes.
 
 ```bash
 deploy/gcp/deploy-mcp.sh --project <PROJECT_ID> --dry-run
@@ -135,13 +147,16 @@ What it does, in order:
 
 1. Finds the newest enabled version of `mcp-access-token`. The service is pinned to
    that version **number**, never to `latest`.
-2. Builds the `mcp` image for `linux/amd64`, tags it with the git commit SHA (it
-   refuses a checkout with uncommitted changes unless you pass `--allow-dirty`) and
-   pushes it to `<REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/mcp`.
+2. Builds the `mcp` image for `linux/amd64` with a new `INDEX_CACHE_BUST` value, so
+   every deploy carries a freshly built rules index instead of a cached one. Tags it
+   with the git commit SHA (it refuses a checkout with uncommitted changes unless you
+   pass `--allow-dirty`) and pushes it to
+   `<REGION>-docker.pkg.dev/<PROJECT_ID>/pf-helper/mcp`.
 3. Deploys the Cloud Run service `pf-helper-mcp` **by image digest**, running as
    `pf-helper-mcp`, with request-based billing, 0 to 1 instances, 1 vCPU, 512 MiB, a
-   60-second request timeout, the token injected as `PF_HELPER_MCP_TOKEN`, and the
-   container started as `pf-helper serve --transport http --host 0.0.0.0 --port 8080`.
+   60-second request timeout and the token injected as `PF_HELPER_MCP_TOKEN`. The
+   container's command is left as the image defines it: it binds `0.0.0.0` on
+   `$PORT`, and Cloud Run sets `PORT`.
 4. Sets `PF_HELPER_MCP_ALLOWED_HOSTS` to the service's own hostnames (see below).
 5. Smoke test: a `POST` and a `GET` to `/mcp` without the token must both answer
    `401`. It then prints the URL and the `claude mcp add` command.
@@ -160,11 +175,6 @@ before the service exists, so the very first revision already checks the `Host`
 header against it. The second can only be read back afterwards, so after the deploy
 the script reads the service's hostnames and, if there are more, updates the variable
 (one extra revision, first deploy only). On later runs both are known up front.
-
-**If the container does not start.** The explicit start command assumes `pf-helper` is
-on `PATH` inside the image. If the image is built differently, deploy with
-`--keep-image-command`, which uses the image's own command; that command must then
-bind `0.0.0.0` on `$PORT` itself.
 
 Afterwards, run the `deploy` stage again as described in step 2.
 
@@ -292,8 +302,16 @@ Marked `# UNVERIFIED:` in the scripts, or otherwise untested until the first rea
   `421` and the deterministic one works.
 - **The `Host` header Cloud Run forwards.** Assumed to be the `run.app` hostname the
   client used, with no port. A `421` on an authenticated request means it is not.
-- **`pf-helper` on `PATH` in the image** (`deploy-mcp.sh`). The Dockerfile was not
-  merged when this was written. Fallback: `--keep-image-command`.
+- **The budget's project filter** (`bootstrap.sh`). gcloud documents
+  `--filter-projects` as `projects/{project_id}`, which is what the script passes;
+  the Budget API's own reference says only `projects/{project}`. If the ID form is
+  refused, the create fails (it does not fall back to an unscoped budget): create the
+  budget in the console, scoped to this project, and re-run with `--skip-budget`.
+  After the first run, check in *Billing > Budgets & alerts* that the budget's scope
+  shows this project only.
+- **The image on Cloud Run.** The image was built and run locally, not on Cloud Run:
+  that its command picks up Cloud Run's `PORT`, and that the index fits in 512 MiB
+  there, are untested.
 - **Listing field names.** Existence checks read `name`, `email`, `displayName` and
   `metadata.name` from `gcloud ... list --format=value(...)`. These follow the REST
   resources, but the exact output was not seen. A wrong field makes a resource look
