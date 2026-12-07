@@ -44,6 +44,9 @@ class AnswerConfig:
     cache_max: int = 500
     cache_similarity: float = 0.5  # Jaccard threshold; 0 disables the fuzzy pass
     query_log_enabled: bool = True
+    # How many questions a long-running caller answers at once: a positive whole number,
+    # or "auto" to size it from memory. Kept as written; the bot validates and sizes it.
+    concurrency: str = "auto"
     core: Config = field(default_factory=Config.from_env)
 
     @classmethod
@@ -67,5 +70,6 @@ class AnswerConfig:
             cache_max=int(os.environ.get("PF_HELPER_ASK_CACHE_MAX", "500")),
             cache_similarity=float(os.environ.get("PF_HELPER_ASK_CACHE_SIMILARITY", "0.5")),
             query_log_enabled=os.environ.get("PF_HELPER_ASK_QUERY_LOG", "1") != "0",
+            concurrency=setting("PF_HELPER_ASK_CONCURRENCY", "concurrency") or "auto",
             core=Config.from_env(),
         )

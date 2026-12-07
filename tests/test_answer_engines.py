@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 
 from pf_helper.answer.base import EngineUnavailable
@@ -189,3 +191,44 @@ async def test_agent_options_are_locked_down(monkeypatch):
 
     _assert_locked_down(captured["options"])
     assert list(captured["options"].mcp_servers) == ["pf2e"]  # only the rules tools
+
+
+class ThreadRecordingRetriever(FakeRetriever):
+    def __init__(self, hits, details):
+        super().__init__(hits, details)
+        self.threads = []
+
+    def search(self, query, category, limit):
+        self.threads.append(threading.get_ident())
+        return super().search(query, category, limit)
+
+    def get(self, name, category):
+        self.threads.append(threading.get_ident())
+        return super().get(name, category)
+
+
+def _heal():
+    hit = SearchHit(id="spell:heal", name="Heal", category="spell", excerpt="h", source_url="u")
+    detail = EntryDetail(id="spell:heal", name="Heal", category="spell", text="t", source_url="u")
+    return ThreadRecordingRetriever([hit], {"Heal": detail})
+
+
+@pytest.mark.asyncio
+async def test_rag_queries_the_index_off_the_event_loop(monkeypatch):
+    r = _heal()
+    _patch_query(monkeypatch, {})
+    await ContextRagAnswerer(r).answer("heal")
+    assert len(r.threads) == 2  # one search, one get
+    assert threading.get_ident() not in r.threads
+
+
+@pytest.mark.asyncio
+async def test_agent_tools_query_the_index_off_the_event_loop():
+    from pf_helper.answer.engines import AgentMcpAnswerer
+
+    r = _heal()
+    search_fn, get_fn, _ = AgentMcpAnswerer(r)._build_tools()
+    await search_fn({"query": "heal"})
+    await get_fn({"name": "Heal"})
+    assert len(r.threads) == 2
+    assert threading.get_ident() not in r.threads

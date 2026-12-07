@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -78,6 +79,13 @@ def index_version(index_db_path: Path) -> str:
 
 
 class AnswerCache:
+    """The /ask answer cache: one SQLite connection, safe to call from any thread.
+
+    The bot builds one cache at start and calls it through `asyncio.to_thread`, so calls
+    arrive on whichever worker thread is free. A lock makes each `get`/`put` (several
+    statements and a commit) run whole, instead of interleaving on the shared connection.
+    """
+
     def __init__(
         self,
         path: str | Path,
@@ -92,7 +100,10 @@ class AnswerCache:
         self.ttl_seconds = ttl_days * 86400
         self.max_rows = max_rows
         self.similarity = similarity
-        self._conn = sqlite3.connect(self.path)
+        self._lock = threading.Lock()
+        self._closed = False
+        # check_same_thread=False: built on one thread, used from worker threads (see above).
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(answers)").fetchall()}
         if cols and "tokens" not in cols:
@@ -105,7 +116,18 @@ class AnswerCache:
         )
         self._conn.commit()
 
+    def close(self) -> None:
+        """Close the connection, waiting for a call in progress. Safe to call twice."""
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._conn.close()
+
     def get(self, question: str, *, fuzzy: bool = True) -> Answer | None:
+        with self._lock:
+            return self._get(question, fuzzy=fuzzy)
+
+    def _get(self, question: str, *, fuzzy: bool) -> Answer | None:
         norm = normalize_question(question)
         row = self._conn.execute("SELECT * FROM answers WHERE norm = ?", (norm,)).fetchone()
         if row is not None:
@@ -151,6 +173,10 @@ class AnswerCache:
     def put(self, question: str, answer: Answer) -> None:
         norm = normalize_question(question)
         tokens = " ".join(sorted(_content_tokens(question)))
+        with self._lock:
+            self._put(norm, tokens, answer)
+
+    def _put(self, norm: str, tokens: str, answer: Answer) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO answers "
             "(norm, text, sources_json, index_version, created_at, tokens) "

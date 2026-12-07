@@ -7,6 +7,7 @@ engine json.dumps them for tool messages.
 
 from __future__ import annotations
 
+from pf_helper.models import EntryDetail
 from pf_helper.retrieval.base import Retriever
 
 _SEARCH_LIMIT = 8
@@ -32,3 +33,13 @@ def get_entry_payload(
         return None
     sources[d.name] = d.source_url
     return {"name": d.name, "category": d.category, "source_url": d.source_url, "text": d.text}
+
+
+def retrieve_details(retriever: Retriever, question: str, limit: int) -> list[EntryDetail]:
+    """Search for the question and load each hit's full entry (the single-shot engines' context).
+
+    One function so an async engine can run the whole blocking lookup in one worker thread.
+    """
+    hits = retriever.search(question, category=None, limit=limit)
+    details = [retriever.get(h.name, h.category) for h in hits]
+    return [d for d in details if d is not None]

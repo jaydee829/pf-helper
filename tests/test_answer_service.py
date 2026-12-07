@@ -1,4 +1,6 @@
+import asyncio
 import sys
+import threading
 
 import pytest
 from claude_agent_sdk import ClaudeSDKError, CLINotFoundError
@@ -311,3 +313,359 @@ def test_answer_config_tolerates_scalar_where_table_expected(monkeypatch, no_ask
     monkeypatch.setattr(cfgmod.userconfig, "load_file_config", lambda: {"ask": "not-a-table"})
     cfg = AnswerConfig.from_env()
     assert cfg.provider == "claude-sdk" and cfg.model == ""
+
+
+class ThreadRecordingCache(FakeCache):
+    def __init__(self, hit=None):
+        super().__init__(hit)
+        self.threads = []
+
+    def get(self, q, *, fuzzy=True):
+        self.threads.append(threading.get_ident())
+        return super().get(q, fuzzy=fuzzy)
+
+    def put(self, q, a):
+        self.threads.append(threading.get_ident())
+        super().put(q, a)
+
+
+@pytest.mark.asyncio
+async def test_cache_and_query_log_run_off_the_event_loop():
+    # A fuzzy cache read scans up to 500 rows; on the loop it would stall every other command.
+    loop_thread = threading.get_ident()
+    cache = ThreadRecordingCache()
+    log_threads = []
+    a = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    await ask(
+        "q",
+        cache=cache,
+        engine_a=a,
+        engine_b=FakeEngine(),
+        query_logger=lambda rec: log_threads.append(threading.get_ident()),
+    )
+    assert len(cache.threads) == 2  # one read, one write
+    assert loop_thread not in cache.threads
+    assert log_threads and loop_thread not in log_threads
+
+
+class ClosableFake:
+    def __init__(self):
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+    def get(self, q, *, fuzzy=True):
+        return None
+
+    def put(self, q, a):
+        pass
+
+
+def _core(tmp_path):
+    from pf_helper.config import Config
+
+    return Config(data_dir=tmp_path)
+
+
+def _make_index(core):
+    from pathlib import Path
+
+    from pf_helper.ingest.build import build_index
+    from pf_helper.ingest.sources import FoundrySource
+
+    build_index(core, [FoundrySource(Path(__file__).parent / "fixtures" / "foundry")])
+
+
+@pytest.mark.asyncio
+async def test_ask_closes_what_it_builds_itself(tmp_path, monkeypatch):
+    from pf_helper.answer import service
+    from pf_helper.retrieval import factory
+
+    retriever, cache = ClosableFake(), ClosableFake()
+    monkeypatch.setattr(factory, "build_retriever", lambda core: retriever)
+    monkeypatch.setattr(service, "AnswerCache", lambda *args: cache)
+    engine = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    monkeypatch.setattr(service, "_build_engines", lambda cfg, r: (engine, FakeEngine()))
+
+    out = await ask("q", AnswerConfig(core=_core(tmp_path)))
+
+    assert out.text == "A-ans"
+    assert retriever.closed == 1 and cache.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_ask_closes_what_it_builds_even_when_answering_fails(tmp_path, monkeypatch):
+    from pf_helper.answer import service
+    from pf_helper.retrieval import factory
+
+    retriever, cache = ClosableFake(), ClosableFake()
+    monkeypatch.setattr(factory, "build_retriever", lambda core: retriever)
+    monkeypatch.setattr(service, "AnswerCache", lambda *args: cache)
+    failing = FakeEngine(exc=RuntimeError("boom"))
+    monkeypatch.setattr(service, "_build_engines", lambda cfg, r: (failing, FakeEngine()))
+
+    with pytest.raises(RuntimeError):
+        await ask("q", AnswerConfig(core=_core(tmp_path)))
+
+    assert retriever.closed == 1 and cache.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_ask_leaves_shared_resources_open():
+    # The bot passes the same retriever and cache to every call; ask() must not close them.
+    retriever, cache = ClosableFake(), ClosableFake()
+    a = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    await ask("q", retriever=retriever, cache=cache, engine_a=a, engine_b=FakeEngine())
+    assert retriever.closed == 0 and cache.closed == 0
+
+
+def test_open_resources_builds_once_and_close_releases_both_files(tmp_path):
+    from pf_helper.answer.service import open_resources
+
+    core = _core(tmp_path)
+    _make_index(core)
+
+    resources = open_resources(AnswerConfig(core=core))
+    try:
+        assert resources.retriever.search("zzz-no-such-term", category=None, limit=3) == []
+        assert resources.cache is not None
+        assert resources.engine_a is not None and resources.engine_b is not None
+    finally:
+        resources.close()
+    # Windows refuses to delete a file that still has a connection open.
+    core.db_path.unlink()
+    (tmp_path / "ask_cache.db").unlink()
+    resources.close()  # closing twice is harmless
+
+
+def test_open_resources_without_cache(tmp_path):
+    from pf_helper.answer.service import open_resources
+
+    core = _core(tmp_path)
+    _make_index(core)
+    resources = open_resources(AnswerConfig(cache_enabled=False, core=core))
+    try:
+        assert resources.cache is None
+    finally:
+        resources.close()
+
+
+def test_open_resources_closes_the_retriever_when_engines_cannot_be_built(tmp_path, monkeypatch):
+    from pf_helper.answer import service
+    from pf_helper.retrieval import factory
+
+    retriever = ClosableFake()
+    monkeypatch.setattr(factory, "build_retriever", lambda core: retriever)
+
+    def no_engines(cfg, r):
+        raise AnswerError("error", "missing extra")
+
+    monkeypatch.setattr(service, "_build_engines", no_engines)
+    with pytest.raises(AnswerError):
+        service.open_resources(AnswerConfig(core=_core(tmp_path)))
+    assert retriever.closed == 1
+
+
+def test_open_resources_leaves_a_passed_in_retriever_open_on_failure(tmp_path, monkeypatch):
+    # The bot keeps serving /lookup and /search from it when /ask cannot be set up.
+    from pf_helper.answer import service
+
+    def no_engines(cfg, r):
+        raise AnswerError("error", "missing extra")
+
+    monkeypatch.setattr(service, "_build_engines", no_engines)
+    retriever = ClosableFake()
+    with pytest.raises(AnswerError):
+        service.open_resources(AnswerConfig(core=_core(tmp_path)), retriever)
+    assert retriever.closed == 0
+
+
+def test_concurrency_setting_defaults_to_auto(monkeypatch):
+    monkeypatch.setattr(cfgmod.userconfig, "load_file_config", dict)
+    assert cfgmod.AnswerConfig.from_env().concurrency == "auto"
+
+
+def test_concurrency_setting_env_wins_over_file(monkeypatch):
+    # TOML gives a whole number as an int; the setting is carried as text either way.
+    monkeypatch.setattr(cfgmod.userconfig, "load_file_config", lambda: {"ask": {"concurrency": 4}})
+    assert cfgmod.AnswerConfig.from_env().concurrency == "4"
+    monkeypatch.setenv("PF_HELPER_ASK_CONCURRENCY", "auto")
+    assert cfgmod.AnswerConfig.from_env().concurrency == "auto"
+
+
+# --- the engine limit: how many model calls run at once ---
+
+
+class GatedEngine:
+    """An engine that waits to be released, and records how many ran at the same time."""
+
+    def __init__(self, result=None, exc=None):
+        self.result, self.exc = result, exc
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.running = self.peak = self.calls = 0
+
+    async def answer(self, question):
+        self.calls += 1
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        self.started.set()
+        try:
+            await self.release.wait()
+            if self.exc is not None:
+                raise self.exc
+            return self.result
+        finally:
+            self.running -= 1
+
+
+class QuestionCache(FakeCache):
+    """Hits only for the questions it was given."""
+
+    def __init__(self, hits):
+        super().__init__()
+        self.hits = hits
+
+    def get(self, q, *, fuzzy=True):
+        return self.hits.get(q)
+
+
+@pytest.mark.asyncio
+async def test_a_cached_answer_does_not_wait_for_a_busy_engine():
+    # With a cap of 1, a cache hit must not queue behind a 20-second model call.
+    limit = asyncio.Semaphore(1)
+    slow = GatedEngine(Answer("slow", [("n", "u")], "agent"))
+    cache = QuestionCache({"cached q": Answer("cached", [("n", "u")], "cache")})
+    in_flight = asyncio.create_task(
+        ask("new q", cache=cache, engine_a=slow, engine_b=FakeEngine(), engine_limit=limit)
+    )
+    await slow.started.wait()
+    assert limit.locked()
+
+    hit = await asyncio.wait_for(
+        ask("cached q", cache=cache, engine_a=slow, engine_b=FakeEngine(), engine_limit=limit), 5
+    )
+
+    assert hit.text == "cached" and not in_flight.done()
+    slow.release.set()
+    assert (await in_flight).text == "slow"
+    assert not limit.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [1, 2])
+async def test_uncached_questions_run_no_more_than_the_limit_at_once(cap):
+    limit = asyncio.Semaphore(cap)
+    engine = GatedEngine(Answer("ans", [("n", "u")], "agent"))
+    tasks = [
+        asyncio.create_task(
+            ask(
+                f"q{i}",
+                cache=FakeCache(),
+                engine_a=engine,
+                engine_b=FakeEngine(),
+                engine_limit=limit,
+            )
+        )
+        for i in range(5)
+    ]
+    await engine.started.wait()
+    for _ in range(20):  # let every task get as far as it can
+        await asyncio.sleep(0)
+    assert engine.running == cap
+
+    engine.release.set()
+    answers = await asyncio.gather(*tasks)
+
+    assert engine.peak == cap and engine.calls == 5
+    assert all(a.text == "ans" for a in answers)  # the queued ones are answered too
+
+
+@pytest.mark.asyncio
+async def test_falling_back_from_a_to_b_keeps_the_one_slot():
+    # One question is one slot: the fallback must not release it and queue again,
+    # nor take a second one (which would deadlock at a cap of 1).
+    limit = asyncio.Semaphore(1)
+    held = []
+
+    class Recording(FakeEngine):
+        async def answer(self, question):
+            held.append(limit.locked())
+            return await super().answer(question)
+
+    a = Recording(exc=ClaudeSDKError("rate limit"))
+    b = Recording(Answer("B-ans", [("n", "u")], "rag"))
+    out = await asyncio.wait_for(
+        ask("q", cache=FakeCache(), engine_a=a, engine_b=b, engine_limit=limit), 5
+    )
+    assert out.text == "B-ans" and held == [True, True]
+    assert not limit.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ClaudeSDKError("both engines fail"),  # -> AnswerError("quota")
+        CLINotFoundError("not installed"),  # -> AnswerError("auth")
+        AnswerError("error", "misconfigured"),
+        RuntimeError("unexpected"),
+    ],
+    ids=["quota", "auth", "answer-error", "unexpected"],
+)
+async def test_the_slot_is_released_when_an_engine_raises(exc):
+    limit = asyncio.Semaphore(1)
+    with pytest.raises((AnswerError, RuntimeError)):
+        await ask(
+            "q",
+            cache=FakeCache(),
+            engine_a=FakeEngine(exc=exc),
+            engine_b=FakeEngine(exc=exc),
+            engine_limit=limit,
+        )
+    assert not limit.locked()
+    ok = FakeEngine(Answer("ok", [("n", "u")], "agent"))  # and the next question gets it
+    out = await asyncio.wait_for(
+        ask("q", cache=FakeCache(), engine_a=ok, engine_b=FakeEngine(), engine_limit=limit), 5
+    )
+    assert out.text == "ok"
+
+
+@pytest.mark.asyncio
+async def test_cache_write_and_query_log_happen_after_the_slot_is_released():
+    limit = asyncio.Semaphore(1)
+    held = {}
+
+    class Cache(FakeCache):
+        def put(self, q, a):
+            held["put"] = limit.locked()
+
+    a = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    await ask(
+        "q",
+        cache=Cache(),
+        engine_a=a,
+        engine_b=FakeEngine(),
+        engine_limit=limit,
+        query_logger=lambda rec: held.setdefault("log", limit.locked()),
+    )
+    assert held == {"put": False, "log": False}
+
+
+@pytest.mark.asyncio
+async def test_fresh_skips_the_cache_and_still_takes_a_slot():
+    limit = asyncio.Semaphore(1)
+    held = []
+
+    class Recording(FakeEngine):
+        async def answer(self, question):
+            held.append(limit.locked())
+            return await super().answer(question)
+
+    cache = FakeCache(hit=Answer("cached", [("n", "u")], "cache"))
+    a = Recording(Answer("fresh-ans", [("n", "u")], "agent"))
+    out = await ask(
+        "q", cache=cache, engine_a=a, engine_b=FakeEngine(), fresh=True, engine_limit=limit
+    )
+    assert out.text == "fresh-ans" and held == [True]

@@ -168,6 +168,14 @@ set the `DISCORD_BOT_TOKEN` environment variable directly.
 | `CLAUDE_CODE_OAUTH_TOKEN` | host only | subscription auth without interactive login |
 | `PF_HELPER_ASK_ENGINE` | no | `auto` (default; agentic, falls back to single-shot) / `a` / `b` |
 | `PF_HELPER_ASK_CACHE` | no | `1`/`0` — enable the /ask answer cache (default on) |
+| `PF_HELPER_ASK_PER_MINUTE` | no | `/ask` uses each Discord user may make per minute (default `3`; `0` = no limit). File: `[discord] ask_per_minute` |
+| `PF_HELPER_ASK_PER_HOUR` | no | `/ask` uses each Discord user may make per hour (default `20`; `0` = no limit). File: `[discord] ask_per_hour` |
+| `PF_HELPER_ASK_CONCURRENCY` | no | how many `/ask` questions are with the LLM at once (cached answers never wait): a positive whole number, or `auto` (default) to size it from memory — the smaller of the container limit and the available memory. File: `[ask] concurrency` |
+
+`/ask` spends your LLM quota, so the bot limits it; `/lookup` and `/search` are
+never limited. See "Limits on `/ask`" in
+[docs/discord-bot-setup.md](docs/discord-bot-setup.md) for what each limit does
+and how `auto` picks a number.
 
 ### Run
 ```bash
@@ -180,5 +188,9 @@ rate-limited).
 
 ### Notes
 - Runs the same on your PC or an always-on host — only the environment differs.
-- `/ask` needs Claude signed in; without it, `/ask` replies with a setup hint
-  while `/lookup`·`/search` keep working.
+- `/ask` needs Claude signed in; without it, `/ask` tells the user it is
+  unavailable and the bot's log says what to do (run `claude setup-token`, set
+  `CLAUDE_CODE_OAUTH_TOKEN`), while `/lookup`·`/search` keep working. Setup
+  instructions are never posted in the channel.
+- A setting the bot cannot use (a non-numeric `PF_HELPER_DISCORD_GUILD_ID`, for
+  example) stops it at start with one line naming the setting.
