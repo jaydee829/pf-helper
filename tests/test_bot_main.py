@@ -8,6 +8,7 @@ import asyncio
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import discord
@@ -20,8 +21,11 @@ from pf_helper.answer.service import AnswerResources
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.main import BotResources, build_bot, run_ask, run_lookup, run_search
 from pf_helper.config import Config
+from pf_helper.ingest.build import build_index
+from pf_helper.ingest.sources import FoundrySource
 from pf_helper.models import EntryDetail, SearchHit
-from pf_helper.store import db
+
+FIXTURE_PACKS = Path(__file__).parent / "fixtures" / "foundry"
 
 HIT = SearchHit(
     id="s:heal", name="Heal", category="spell", excerpt="h", source_url="https://x/Heal"
@@ -108,9 +112,7 @@ def _answer_cfg(tmp_path, **overrides):
 
 
 def _make_index(core):
-    conn = db.connect(core.db_path)
-    db.create_schema(conn)
-    conn.close()
+    build_index(core, [FoundrySource(FIXTURE_PACKS)])
 
 
 # --- shared resources (#29) ---
@@ -150,6 +152,7 @@ async def test_no_index_is_reported_privately(handler):
     await handler(interaction, BotResources(retriever=None), "heal")
     _, args, kwargs = interaction.last
     assert "index" in args[0] and kwargs["ephemeral"] is True
+    assert "ingest" not in args[0]  # how to rebuild it is the operator's business
 
 
 async def test_ask_without_an_index_is_reported_privately(tmp_path):
@@ -199,12 +202,24 @@ def test_open_shares_one_retriever_and_close_releases_the_files(tmp_path):
     resources.close()  # closing twice is harmless
 
 
-def test_open_without_an_index_opens_nothing(tmp_path):
+def test_open_without_an_index_opens_nothing(tmp_path, caplog):
     cfg = _answer_cfg(tmp_path)
-    resources = BotResources.open(cfg)
+    with caplog.at_level("ERROR", logger=botmain.__name__):
+        resources = BotResources.open(cfg)
     assert resources.retriever is None and resources.answering is None
     resources.close()
     assert not cfg.core.db_path.exists()  # must not create an empty index as a side effect
+    assert "pf-helper" in caplog.text  # the operator is told how to build it
+
+
+def test_open_with_an_unusable_index_serves_nothing_and_leaves_the_file_free(tmp_path, caplog):
+    cfg = _answer_cfg(tmp_path)
+    cfg.core.db_path.write_text("this is not a database")
+    with caplog.at_level("ERROR", logger=botmain.__name__):
+        resources = BotResources.open(cfg)
+    assert resources.retriever is None and resources.answering is None
+    assert "cannot be used" in caplog.text
+    cfg.core.db_path.unlink()  # Windows: nothing may still hold it, so it can be rebuilt
 
 
 def test_open_keeps_lookup_working_when_ask_cannot_be_set_up(tmp_path, monkeypatch):

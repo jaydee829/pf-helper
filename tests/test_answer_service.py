@@ -367,6 +367,15 @@ def _core(tmp_path):
     return Config(data_dir=tmp_path)
 
 
+def _make_index(core):
+    from pathlib import Path
+
+    from pf_helper.ingest.build import build_index
+    from pf_helper.ingest.sources import FoundrySource
+
+    build_index(core, [FoundrySource(Path(__file__).parent / "fixtures" / "foundry")])
+
+
 @pytest.mark.asyncio
 async def test_ask_closes_what_it_builds_itself(tmp_path, monkeypatch):
     from pf_helper.answer import service
@@ -412,16 +421,13 @@ async def test_ask_leaves_shared_resources_open():
 
 def test_open_resources_builds_once_and_close_releases_both_files(tmp_path):
     from pf_helper.answer.service import open_resources
-    from pf_helper.store import db
 
     core = _core(tmp_path)
-    conn = db.connect(core.db_path)
-    db.create_schema(conn)
-    conn.close()
+    _make_index(core)
 
     resources = open_resources(AnswerConfig(core=core))
     try:
-        assert resources.retriever.search("anything", category=None, limit=3) == []
+        assert resources.retriever.search("zzz-no-such-term", category=None, limit=3) == []
         assert resources.cache is not None
         assert resources.engine_a is not None and resources.engine_b is not None
     finally:
@@ -435,7 +441,9 @@ def test_open_resources_builds_once_and_close_releases_both_files(tmp_path):
 def test_open_resources_without_cache(tmp_path):
     from pf_helper.answer.service import open_resources
 
-    resources = open_resources(AnswerConfig(cache_enabled=False, core=_core(tmp_path)))
+    core = _core(tmp_path)
+    _make_index(core)
+    resources = open_resources(AnswerConfig(cache_enabled=False, core=core))
     try:
         assert resources.cache is None
     finally:

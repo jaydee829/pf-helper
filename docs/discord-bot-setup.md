@@ -148,7 +148,7 @@ If all of those behave as described, the bot is verified. 🎉
 - **The bot stops at start with `pf-helper bot: ...`:** a setting has a value
   the bot cannot use, and the line names it. A guild/server ID must be digits
   only (Part 3) — a common slip is pasting a channel ID or a stray character.
-- **"Rules index not found":** run `pf-helper ingest`.
+- **A command says the rules index is not available:** the bot could not open the index when it started; the reason is in its log. Run `pf-helper ingest`, then restart the bot.
 - **The bot token leaked** (committed, shared, etc.): go back to the Developer
   Portal → Bot → **Reset Token** to invalidate the old one, then re-run
   `pf-helper setup` to store the new token.

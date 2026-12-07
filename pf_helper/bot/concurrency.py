@@ -87,7 +87,7 @@ def read_mem_available(meminfo: Path = Path("/proc/meminfo")) -> int | None:
         for line in meminfo.read_text(encoding="ascii", errors="replace").splitlines():
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) * 1024  # the kernel reports kB
-    except OSError, ValueError, IndexError:
+    except (OSError, ValueError, IndexError):
         pass
     return None
 

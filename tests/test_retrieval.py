@@ -101,3 +101,31 @@ def test_search_hits_include_source_url(tmp_path):
     hits = r.search("status penalty", category="condition", limit=5)
     hit = next(h for h in hits if h.name == "Frightened")
     assert hit.source_url == "https://2e.aonprd.com/Search.aspx?q=Frightened"
+
+
+def test_retriever_on_missing_index_raises_and_creates_no_file(tmp_path):
+    import pytest
+
+    from pf_helper.store.db import IndexUnavailableError
+
+    path = tmp_path / "pf2e.db"
+    with pytest.raises(IndexUnavailableError):
+        Fts5Retriever(path)
+    assert not path.exists()  # used to leave an empty database behind
+
+
+def test_retriever_on_unusable_index_raises_the_rebuild_hint(tmp_path):
+    import pytest
+
+    from pf_helper.store.db import IndexUnavailableError
+
+    path = tmp_path / "pf2e.db"
+    path.write_text("db")
+    with pytest.raises(IndexUnavailableError, match="pf-helper ingest"):
+        Fts5Retriever(path)
+
+
+def test_retriever_close_releases_the_index_file(tmp_path):
+    r = _retriever(tmp_path)
+    r.close()
+    (tmp_path / "pf2e.db").unlink()  # on Windows this fails while a connection is open

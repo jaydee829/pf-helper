@@ -23,13 +23,19 @@ class Fts5Retriever(Retriever):
 
     The bot shares one retriever between commands and runs each query on a worker thread,
     so queries can overlap. The connection is opened with check_same_thread=False (see
-    `db.connect`) and a lock lets one query at a time use it; each takes milliseconds.
+    `db.open_index`) and a lock lets one query at a time use it; each takes milliseconds.
     """
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path) -> None:
+        """Open the index at ``db_path`` read-only.
+
+        Raises:
+            pf_helper.store.db.IndexUnavailableError: The index is missing or
+                cannot be served; the message says how to rebuild it.
+        """
         self._lock = threading.Lock()
         self._closed = False
-        self._conn = db.connect(db_path)
+        self._conn = db.open_index(db_path)
 
     def close(self) -> None:
         """Close the connection, waiting for a query in progress. Safe to call twice."""

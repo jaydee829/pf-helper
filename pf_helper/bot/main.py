@@ -22,9 +22,14 @@ from pf_helper.ingest.build import ensure_index
 from pf_helper.models import Category
 from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
+from pf_helper.store.db import IndexUnavailableError
 
 _log = logging.getLogger(__name__)
-_NO_INDEX = "Rules index not found — run `pf-helper-ingest` first."
+# How to rebuild it is for whoever runs the bot; that is logged when the bot starts.
+_NO_INDEX = (
+    "The rules index is not available right now. "
+    "The bot's owner can find the reason in the bot's log."
+)
 _VALID_CATEGORIES = frozenset(c.value for c in Category)
 _SUGGEST_CUTOFF = 0.6  # difflib ratio for a "did you mean" suggestion (very close only)
 # What a Discord user is told when /ask fails. The reason itself (which token to set,
@@ -73,17 +78,19 @@ class BotResources:
     one set and closes it at shutdown.
     """
 
-    retriever: Retriever | None  # None: there is no rules index to read
+    retriever: Retriever | None  # None: there is no usable rules index
     answering: AnswerResources | None = None  # None: /ask cannot run (ask_error says why)
     ask_error: AnswerError | None = None
 
     @classmethod
     def open(cls, answer_cfg: AnswerConfig) -> BotResources:
         """Open what the commands need. A broken /ask setup still leaves /lookup and /search."""
-        if not answer_cfg.core.db_path.exists():
-            return cls(retriever=None)
         # The one place the bot opens the index: a failure to open it is handled here.
-        retriever = build_retriever(answer_cfg.core)
+        try:
+            retriever = build_retriever(answer_cfg.core)
+        except IndexUnavailableError as exc:
+            _log.error("%s", exc)
+            return cls(retriever=None)
         try:
             answering = open_resources(answer_cfg, retriever)
         except AnswerError as exc:
