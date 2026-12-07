@@ -59,7 +59,7 @@ Since the review:
 | #40 | `pf-helper register`: resolve Windows `.cmd` shims, handle errors, register at `--scope user` |
 | #41 | ✅ Done (PR #55). Packaging: lower `requires-python` to 3.12, declare pydantic, add version bounds |
 | #12 | Replace stale `pf-helper-ingest` strings in tool docstring, server log, bot message |
-| #43 | ORC / Paizo / AON / FoundryVTT attribution (legal prerequisite for any public bot) |
+| #43 | ✅ Done (PR #56). ORC / Paizo / AON / FoundryVTT attribution (legal prerequisite for any public bot); the project's code is MIT |
 
 **Exit criteria:** a fresh `pipx`/`uv tool` install on Python 3.12 completes
 `pf-helper setup` end-to-end; killing ingest mid-run leaves the previous index
@@ -73,7 +73,8 @@ and can be verified together with a before/after corpus diff.
 
 | Issue | Summary |
 |---|---|
-| #20 | Filter or label ~2,800 superseded legacy AON docs (remaster-first, principle 2) |
+| #20 | Drop ~2,800 superseded legacy AON docs (remaster-first, principle 2). Legacy content with no remastered equivalent stays, by the owner's decision |
+| #59 | Carry the ORC/OGL licence marker through to served entries |
 | #16 | `@Damage` cleaning: spanning regex, labelled residue, multi-instance damage |
 | #17 | Inline rolls: `[[/act`, `[[/gmr`, brace formulas, `{Label}` suffixes (262 docs) |
 | #18 | Resolve `@Localize` from Foundry lang files — 60 monster abilities currently index empty |
@@ -174,7 +175,9 @@ Issues from the phases above that this track depends on:
 |---|---|---|
 | #41 | H3 | ✅ Done. pydantic is used but undeclared; a clean container install must not rely on it arriving transitively |
 | #10 | H4 | ✅ Done. HTTP transport can dispatch tools concurrently; the `configure()` lock and connection leak matter once it does |
-| #43 | H4 | Attribution is a prerequisite for serving rules text from a public endpoint |
+| #43 | H4 | ✅ Done. Attribution is a prerequisite for serving rules text from a public endpoint |
+| #20 | H4 | Recommended, not blocking: a public endpoint should not serve superseded legacy text beside its remaster replacement |
+| #59 | H4 | Recommended, not blocking: the OGL asks that Open Game Content be identified as such |
 | #29 | H5 | ✅ Done. An always-on bot must not block the event loop or leak connections |
 | #30 | H5 | ✅ Done. The concurrency cap protects memory; per-user rate limiting is still needed to protect the operator's quota |
 | #31 | H5 | ✅ Done. Errors on an unattended host must not crash the bot or leak operator guidance |
@@ -213,7 +216,7 @@ Previously designed-for or deferred; promote to a milestone when reached:
 - PR #8 (pluggable `/ask` provider) has merged, so Phase 2's remaining
   answer-service work (#35, #36) can start.
 - The hosting track pulled #41, #10 and #43 ahead of their phases for the MCP
-  server, and #29, #30 and #31 for the bot. All but #43 are done; the rest of
+  server, and #29, #30 and #31 for the bot. All six are done; the rest of
   Phases 0 and 2 can follow the move.
 - #14 (structured filters) blocks #45 (build planning) and informs #44's
   creature filtering; do Phase 3 before Phase 4.

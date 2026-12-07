@@ -432,10 +432,15 @@ pull request. See "Deployment protections" for what guards it.
 1. Authenticate through Workload Identity Federation.
 2. Build the generic `mcp` and `bot` targets, then `deploy/gcp/Dockerfile` on
    top of `bot`. The ingest runs here, so every deploy carries a fresh index.
-3. Push both images, tagged with the commit SHA and `live`.
-4. Deploy the Cloud Run service to the new image.
-5. Stop and start the VM so it pulls `bot:live` (about a minute of downtime).
-6. Smoke test: an unauthenticated request to `/mcp` must return `401`.
+3. Index sanity gate: the run stops, before anything is pushed, unless the new
+   index has an entry count within 5% of the last deployed one and no category
+   that was present before is now empty. The previous counts are read from the
+   last deployed image's labels. Starting thresholds; tune them once real
+   week-to-week churn is known.
+4. Push both images, tagged with the commit SHA and `live`.
+5. Deploy the Cloud Run service to the new image.
+6. Stop and start the VM so it pulls `bot:live` (about a minute of downtime).
+7. Smoke test: an unauthenticated request to `/mcp` must return `401`.
 
 If AON or GitHub is down the build fails and the previous images keep running.
 An Artifact Registry cleanup policy keeps the last three images.
@@ -455,21 +460,28 @@ and flags against current GitHub and Google docs when implementing.
 | Control | What it stops |
 |---|---|
 | Triggers are `push` to `main`, `schedule` and `workflow_dispatch` only; never `pull_request` or `pull_request_target` | Code from a fork or an unmerged branch running with deploy rights |
-| The deploy job runs in a GitHub environment, `production`, limited to the `main` branch and requiring the owner's approval | A merge, a compromised action or a scheduled run deploying without a person agreeing to it |
+| A deploy started by a push or by hand runs in a GitHub environment, `production`, limited to the `main` branch and requiring the owner's approval | A merge or a compromised action deploying new code without a person agreeing to it |
+| The weekly refresh runs in a second environment, `production-refresh`, limited to the `main` branch, with no reviewer; the job refuses to run there unless the event is `schedule` | A code deploy slipping through the unattended path |
 | Branch protection on `main`: changes arrive by pull request with CI passing; no force pushes | Unreviewed code reaching the branch that deploys |
 | Every action pinned to a full commit SHA | A retagged or compromised action release |
 | Workflow permissions default to none; the deploy job alone gets `contents: read` and `id-token: write` | Any other job requesting a Google token |
 | One deploy at a time (`concurrency` group, no cancellation mid-deploy) | Two runs racing to restart the VM |
 | Fork pull requests need approval before any workflow runs (repository setting) | Drive-by workflow runs from new contributors |
 
-The weekly index refresh waits for the same approval. That is deliberate: it
-rebuilds from two external sites and should not ship unattended.
+The weekly index refresh runs unattended (decided 2026-12-07). It builds the
+code already reviewed on `main` with locked dependencies; the only new input
+is rules data, which is parsed, not executed. Its real risk is a quietly bad
+build: an upstream layout change or a partial download can produce an index
+with categories missing. The sanity gate in the workflow is the guard against
+that, and a run that fails the gate leaves the previous images serving. Each
+refresh also restarts the bot (about a minute) and invalidates cached `/ask`
+answers, because the index version changes.
 
 **Google side**
 
 | Control | What it stops |
 |---|---|
-| The Workload Identity provider's attribute condition requires this repository (matched by its numeric ID, which survives a rename and cannot be reused), the `main` ref and the `production` environment | Any other repository, branch or unapproved job exchanging a GitHub token for Google access, whatever the workflow file says |
+| The Workload Identity provider's attribute condition requires this repository (matched by its numeric ID, which survives a rename and cannot be reused), the `main` ref and one of the two deploy environments, `production` or `production-refresh` | Any other repository, branch or unapproved job exchanging a GitHub token for Google access, whatever the workflow file says |
 | Only `pf-helper-deploy` can be impersonated through the pool; the two runtime identities cannot | A deploy job acting as the bot or the MCP server and reading their secrets |
 | `pf-helper-deploy` holds roles on single resources, never on the project: writer on the one Artifact Registry repository, deployer on the one Cloud Run service, "act as" on `pf-helper-mcp` only, and a custom role with just get, stop and start on the one VM | A compromised deploy creating new resources, new identities or new bills |
 | `pf-helper-deploy` has no Secret Manager role | The pipeline reading a secret, even if the workflow is rewritten |
@@ -590,8 +602,13 @@ Phases 1 to 3.
 - **The bot's figures assume the Claude provider.** Image size, memory and the
   concurrency cap were measured with it. Re-measure if the owner changes the
   provider the cloud bot uses.
-- **ORC attribution** for hosted rules text is tracked on the roadmap and
-  matters more once the MCP server is public-facing.
+- **Content licences.** Attribution shipped in PR #56 (`NOTICE.md`,
+  `licenses/`, a one-line pointer on every bot reply and in the MCP server's
+  instructions). The owner decided on 2026-12-07 to keep legacy (OGL) content
+  that has no remastered equivalent, and to accept the open question over
+  setting and lore text; `NOTICE.md` lists what remains unsettled. Two
+  follow-ups reduce the exposure before the MCP server is public: dropping
+  superseded legacy AON entries (#20) and showing each entry's licence (#59).
 
 ## Alternatives considered
 
