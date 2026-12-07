@@ -405,7 +405,11 @@ build_image() {
   # --platform: Cloud Run runs x86-64 Linux only; without it an ARM machine builds
   # an image that cannot start there.
   say "Building the mcp image with a fresh rules index (several minutes; needs github.com and elasticsearch.aonprd.com)"
-  run docker build --platform linux/amd64 --target mcp \
+  # --provenance/--sbom off: with attestations, a push is an image index plus the
+  # image and an attestation manifest. That is three registry versions for one
+  # deploy, the tag sits on the index rather than the image, and the cleanup
+  # policy (cleanup-policy.json) counts and ages each of the three on its own.
+  run docker build --platform linux/amd64 --target mcp     --provenance=false --sbom=false \
     --build-arg "INDEX_CACHE_BUST=${cache_bust}" -t "${image}:${tag}" "$SOURCE_DIR"
 }
 
