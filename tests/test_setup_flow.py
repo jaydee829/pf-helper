@@ -4,6 +4,8 @@ import pytest
 
 import pf_helper.setup_flow as sf
 from pf_helper.config import Config
+from pf_helper.ingest.build import IngestError
+from pf_helper.install import claude_code, desktop
 
 
 def _fake_inputs(answers):
@@ -23,12 +25,12 @@ def test_setup_builds_index_saves_token_registers(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sf, "server_command", lambda: ["pf", "serve"])
     monkeypatch.setattr(
-        sf.desktop,
+        desktop,
         "register_desktop",
         lambda cmd: registered.append(("desktop", cmd)) or Path("d"),
     )
     monkeypatch.setattr(
-        sf.claude_code,
+        claude_code,
         "register_claude_code",
         lambda cmd: registered.append(("cc", cmd)) or True,
     )
@@ -80,11 +82,93 @@ def test_setup_claude_code_failure_is_graceful(tmp_path, monkeypatch, capsys):
     def boom(cmd):
         raise subprocess.CalledProcessError(1, "claude")
 
-    monkeypatch.setattr(sf.claude_code, "register_claude_code", boom)
+    monkeypatch.setattr(claude_code, "register_claude_code", boom)
     # configure bot? n | provider? n | desktop? n | claude-code? y  (should NOT raise)
-    sf.run_setup(input_fn=_fake_inputs(["n", "n", "n", "y"]))
+    done = sf.run_setup(input_fn=_fake_inputs(["n", "n", "n", "y"]))
     out = capsys.readouterr().out
-    assert "Failed to register with Claude Code" in out and "claude mcp add" in out
+    assert "Failed to register with Claude Code" in out and "mcp add --scope user" in out
+    assert done is False and "Claude Code registration" in out.splitlines()[-1]
+
+
+def test_setup_carries_on_after_the_index_build_fails(tmp_path, monkeypatch, capsys):
+    cfg = Config(data_dir=tmp_path)  # no index: setup offers to build it
+    monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls: cfg))
+
+    def no_git(c):
+        raise IngestError("git was not found. Install git and run this again.")
+
+    monkeypatch.setattr(sf, "ensure_index", no_git)
+    written, registered = [], []
+    monkeypatch.setattr(sf.userconfig, "write_file_config", lambda updates: written.append(updates))
+    monkeypatch.setattr(sf, "server_command", lambda: ["pf", "serve"])
+    monkeypatch.setattr(
+        desktop, "register_desktop", lambda cmd: registered.append(cmd) or Path("d")
+    )
+
+    # build? y | configure bot? y | guild "" | provider? n | desktop? y | claude-code? n
+    done = sf.run_setup(
+        input_fn=_fake_inputs(["y", "y", "", "n", "y", "n"]), getpass_fn=lambda prompt="": "tok"
+    )
+
+    out = capsys.readouterr().out
+    assert "Install git" in out and "pf-helper ingest" in out and "Traceback" not in out
+    # The steps after the index still ran.
+    assert written == [{"discord": {"token": "tok"}}] and registered == [["pf", "serve"]]
+    # ... and setup still says, last thing, that it did not do everything.
+    assert done is False and "the rules index" in out.splitlines()[-1]
+
+
+def test_setup_yes_reports_an_index_build_that_failed(tmp_path, monkeypatch, capsys):
+    cfg = Config(data_dir=tmp_path)
+    monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls: cfg))
+
+    def offline(c):
+        raise IngestError("Could not download. Check the network connection.")
+
+    monkeypatch.setattr(sf, "ensure_index", offline)
+    assert sf.run_setup(yes=True) is False
+    out = capsys.readouterr().out
+    assert "Check the network connection" in out and "Setup complete" not in out
+
+
+def test_setup_saves_no_token_when_none_is_entered(tmp_path, monkeypatch, capsys):
+    cfg = Config(data_dir=tmp_path)
+    cfg.db_path.write_text("db")
+    monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls: cfg))
+    written = []
+    monkeypatch.setattr(sf.userconfig, "write_file_config", lambda updates: written.append(updates))
+    monkeypatch.setattr(sf, "server_command", lambda: ["pf", "serve"])
+    # configure bot? y | (token: Enter) | provider? n | desktop? n | claude-code? n
+    # No guild answer is supplied: with no token there is nothing to ask it for.
+    done = sf.run_setup(
+        input_fn=_fake_inputs(["y", "n", "n", "n"]), getpass_fn=lambda prompt="": "  "
+    )
+    assert written == []
+    assert "No token entered" in capsys.readouterr().out
+    assert done is True  # declining a step is not a failure
+
+
+def test_setup_desktop_failure_is_reported_and_claude_code_still_offered(
+    tmp_path, monkeypatch, capsys
+):
+    cfg = Config(data_dir=tmp_path)
+    cfg.db_path.write_text("db")
+    monkeypatch.setattr(sf.Config, "from_env", classmethod(lambda cls: cfg))
+    monkeypatch.setattr(sf, "server_command", lambda: ["pf", "serve"])
+
+    def no_desktop(cmd):
+        raise RuntimeError("Claude Desktop isn't available on this OS")
+
+    registered = []
+    monkeypatch.setattr(desktop, "register_desktop", no_desktop)
+    monkeypatch.setattr(
+        claude_code, "register_claude_code", lambda cmd: registered.append(cmd) or True
+    )
+    # configure bot? n | provider? n | desktop? y | claude-code? y
+    done = sf.run_setup(input_fn=_fake_inputs(["n", "n", "y", "y"]))
+    out = capsys.readouterr().out
+    assert "isn't available on this OS" in out and registered == [["pf", "serve"]]
+    assert done is False
 
 
 def _run_provider_setup(tmp_path, monkeypatch, answers):
@@ -111,6 +195,7 @@ def test_setup_configures_named_provider(tmp_path, monkeypatch, capsys):
     }
     out = capsys.readouterr().out
     assert "--extra bot --extra openai" in out and "GEMINI_API_KEY" in out
+    assert 'uv tool install ".[bot,openai]"' in out  # the README's way of installing
 
 
 def test_setup_configures_openai_compatible_server(tmp_path, monkeypatch):

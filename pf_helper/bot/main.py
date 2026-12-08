@@ -28,7 +28,7 @@ from pf_helper.bot.embeds import (
     lookup_miss_embed,
     search_embeds,
 )
-from pf_helper.ingest.build import ensure_index
+from pf_helper.ingest.build import IngestError, ensure_index
 from pf_helper.models import Category
 from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
@@ -369,7 +369,12 @@ def main() -> None:
         raise SystemExit(f"pf-helper bot: {exc}") from exc
     # Before anything below can start a child process; bot_cfg keeps the token.
     _drop_token_from_environment()
-    ensure_index(answer_cfg.core)
+    try:
+        ensure_index(answer_cfg.core)
+    except IngestError as exc:
+        # There is no index and it could not be built: say why in one line, as for a
+        # bad setting. Starting anyway would leave a bot whose rules commands all fail.
+        raise SystemExit(f"pf-helper bot: {exc}") from exc
     _log.info("/ask answers at most %d question(s) at once (%s)", cap, how)
     resources = BotResources.open(answer_cfg)
     try:

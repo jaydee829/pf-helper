@@ -73,12 +73,23 @@ take up to an hour to show them.)
 
 ## Part 4 — Set up and run the bot (on this PC)
 
-Open **PowerShell** in the project folder (`C:\Users\jayde\Documents\PF_Helper`).
+Open **PowerShell** in the project folder (where you cloned PF_Helper).
 
-1. **Install the bot dependencies** (one time):
+1. **Install pf-helper with the bot's packages** (one time):
    ```powershell
-   uv sync --extra bot
+   uv tool install ".[bot]"
    ```
+   This puts a `pf-helper` command on your PATH that includes the bot. The
+   `[bot]` part matters: a plain `uv tool install .` installs the MCP server
+   only, and `pf-helper bot` then stops with a line telling you to run the
+   command above. If you already installed pf-helper without it, running this
+   command adds the bot's packages (quit Claude Desktop first if it is using
+   pf-helper; Windows will not replace a program that is running).
+
+   *Working on the code instead?* `uv sync --extra bot` installs the bot's
+   packages into the project's own environment. Only `uv run` uses that
+   environment, so put `uv run` in front of every `pf-helper` command below
+   (`uv run pf-helper setup`, `uv run pf-helper bot`).
 
 2. **Run first-time setup** — this builds the rules index, stores your bot
    token in the config file, and optionally registers the MCP server:
@@ -94,13 +105,19 @@ Open **PowerShell** in the project folder (`C:\Users\jayde\Documents\PF_Helper`)
    `pf-helper setup` also offers to configure the `/ask` LLM provider. The
    default is the Claude Agent SDK (your Claude subscription — no API key). If
    you choose another provider (`openai`, `gemini`, `openrouter`, `ollama` or
-   `openai-compatible`), you must also install the extra and put the provider's
-   API key in its environment variable:
+   `openai-compatible`), you must also install the `openai` extra and put the
+   provider's API key in its environment variable:
    ```powershell
-   uv sync --extra bot --extra openai
+   uv tool install ".[bot,openai]"   # working on the code: uv sync --extra bot --extra openai
    $env:GEMINI_API_KEY = "..."   # or OPENAI_API_KEY, OPENROUTER_API_KEY
    ```
+   Keep `bot` in that command: it replaces the set of extras that is
+   installed, so `openai` alone would take the bot's packages away.
    Local models via Ollama work without any API key.
+
+   If you press Enter at the token prompt without pasting anything, setup
+   skips the Discord settings and saves nothing; run `pf-helper setup` again
+   when you have the token.
 
 3. **Sign in to Claude** (needed only for `/ask` — it uses your Claude
    subscription, no API key). You're likely already signed in via Claude Code;
@@ -120,9 +137,14 @@ Open **PowerShell** in the project folder (`C:\Users\jayde\Documents\PF_Helper`)
    ```
    You should see a log line like `Logged in as PF Helper#1234`. The bot is now
    **online** in your server. Leave this window open while you test.
-   - If you see a *"file is being used by another process"* error, Claude
-     Desktop's background server is holding the shared executable — either fully
-     quit Claude Desktop, or run `uv run --no-sync pf-helper bot` instead.
+   - If it stops with *"the Discord bot's packages are not installed"*, this
+     `pf-helper` was installed without the `[bot]` extra: go back to step 1.
+   - If it stops with a line about git, a download or the index, the rules
+     index was missing and could not be built; the line says what to fix.
+   - Working on the code with `uv run`: if you see a *"file is being used by
+     another process"* error, Claude Desktop's background server is holding the
+     shared executable — either fully quit Claude Desktop, or run
+     `uv run --no-sync pf-helper bot` instead.
 
 To stop the bot, press **Ctrl+C** in that PowerShell window.
 

@@ -32,7 +32,7 @@ from pf_helper.bot.main import (
     run_search,
 )
 from pf_helper.config import Config
-from pf_helper.ingest.build import build_index
+from pf_helper.ingest.build import IngestError, build_index
 from pf_helper.ingest.sources import FoundrySource
 from pf_helper.models import EntryDetail, SearchHit
 
@@ -571,6 +571,24 @@ def test_main_stops_with_one_line_naming_a_bad_setting(tmp_path, monkeypatch, en
 
     assert setting in str(stopped.value.code)  # a message, so a non-zero exit, not a traceback
     assert opened == []  # stopped before building or opening anything
+
+
+def test_main_stops_with_one_line_when_the_index_cannot_be_built(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "tok")
+    monkeypatch.setenv("PF_HELPER_DATA_DIR", str(tmp_path))
+
+    def no_git(core):
+        raise IngestError("git was not found. Install git and run this again.")
+
+    monkeypatch.setattr(botmain, "ensure_index", no_git)
+    monkeypatch.setattr(BotResources, "open", classmethod(lambda cls, cfg: opened.append("res")))
+
+    with pytest.raises(SystemExit) as stopped:
+        botmain.main()
+
+    assert stopped.value.code == "pf-helper bot: git was not found. Install git and run this again."
+    assert opened == []
 
 
 # --- the Discord token does not stay in the environment ---

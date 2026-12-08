@@ -1,4 +1,9 @@
+import http.client
+import io
 import json
+import sqlite3
+import subprocess
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -360,6 +365,120 @@ def test_build_without_a_pointer_report_still_resolves_pointers(tmp_path):
 
 def test_pointer_report_lines_stay_quiet_when_there_is_nothing_to_say():
     assert build_mod.pointer_report_lines(build_mod.PointerReport()) == []
+
+
+# --- a build that cannot finish says why in one message (#39) ---
+
+
+def _no_git(argv, check):
+    raise FileNotFoundError(2, "No such file or directory", "git")
+
+
+def _git_fails(argv, check):
+    raise subprocess.CalledProcessError(128, argv)
+
+
+def test_missing_git_is_reported_as_missing_git(tmp_path, monkeypatch):
+    monkeypatch.setattr(build_mod.subprocess, "run", _no_git)
+    with pytest.raises(build_mod.IngestError, match="[Ii]nstall git"):
+        build_mod.run_ingest(Config(data_dir=tmp_path))
+
+
+def test_a_failed_clone_points_at_the_network(tmp_path, monkeypatch):
+    monkeypatch.setattr(build_mod.subprocess, "run", _git_fails)
+    with pytest.raises(build_mod.IngestError, match="git clone.*128.*network"):
+        build_mod.run_ingest(Config(data_dir=tmp_path))
+
+
+def test_a_failed_pull_names_the_checkout(tmp_path, monkeypatch):
+    cfg = Config(data_dir=tmp_path)
+    (cfg.foundry_dir / ".git").mkdir(parents=True)
+    monkeypatch.setattr(build_mod.subprocess, "run", _git_fails)
+    with pytest.raises(build_mod.IngestError, match="git pull") as stopped:
+        build_mod.run_ingest(cfg)
+    assert str(cfg.foundry_dir) in str(stopped.value)
+
+
+def _ingest_with_aon_answering(tmp_path, monkeypatch, urlopen):
+    """Run a build whose git step works and whose AON requests go to `urlopen`."""
+    monkeypatch.setattr(build_mod.subprocess, "run", lambda argv, check: None)
+    monkeypatch.setattr(build_mod.urllib.request, "urlopen", urlopen)
+    build_mod.run_ingest(Config(data_dir=tmp_path))
+
+
+def _raising(error):
+    def urlopen(req, timeout):
+        raise error
+
+    return urlopen
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("getaddrinfo failed"),
+        TimeoutError("timed out"),
+        http.client.IncompleteRead(b"half"),
+        ConnectionResetError(104, "Connection reset by peer"),
+    ],
+)
+def test_an_unreachable_aon_points_at_the_network(tmp_path, monkeypatch, error):
+    with pytest.raises(build_mod.IngestError, match="network"):
+        _ingest_with_aon_answering(tmp_path, monkeypatch, _raising(error))
+
+
+def test_an_http_error_from_aon_gives_the_status(tmp_path, monkeypatch):
+    error = urllib.error.HTTPError("https://aon.example", 503, "Service Unavailable", {}, None)
+    with pytest.raises(build_mod.IngestError, match="503"):
+        _ingest_with_aon_answering(tmp_path, monkeypatch, _raising(error))
+
+
+@pytest.mark.parametrize("body", [b"<html>maintenance</html>", b'{"error": "nope"}'])
+def test_an_answer_from_aon_that_is_not_search_results_is_reported(tmp_path, monkeypatch, body):
+    with pytest.raises(build_mod.IngestError, match="unexpected answer"):
+        _ingest_with_aon_answering(tmp_path, monkeypatch, lambda req, timeout: io.BytesIO(body))
+    # Nothing is cached from it, so the next run asks again.
+    assert not list(Config(data_dir=tmp_path).aon_dir.glob("*.json"))
+
+
+def _ingest_with_everything_fetched(tmp_path, monkeypatch):
+    for step in ("_ensure_foundry_repo", "_ensure_aon_cache", "_ensure_aon_link_cache"):
+        monkeypatch.setattr(build_mod, step, lambda cfg, refresh=False: None)
+    build_mod.run_ingest(Config(data_dir=tmp_path))
+
+
+def test_an_index_held_open_says_what_to_close(tmp_path, monkeypatch):
+    # What Windows does when Claude Desktop or the bot has the database open.
+    def held_open(cfg, sources, pointers=None):
+        raise PermissionError(13, "The process cannot access the file", str(cfg.db_path))
+
+    monkeypatch.setattr(build_mod, "build_index", held_open)
+    with pytest.raises(build_mod.IngestError, match="Claude Desktop") as stopped:
+        _ingest_with_everything_fetched(tmp_path, monkeypatch)
+    assert "the bot" in str(stopped.value)
+
+
+@pytest.mark.parametrize(
+    "error", [OSError(28, "No space left on device"), sqlite3.OperationalError("disk I/O error")]
+)
+def test_a_build_that_cannot_write_gives_the_reason(tmp_path, monkeypatch, error):
+    def fails(cfg, sources, pointers=None):
+        raise error
+
+    monkeypatch.setattr(build_mod, "build_index", fails)
+    with pytest.raises(build_mod.IngestError, match=str(error.args[-1])):
+        _ingest_with_everything_fetched(tmp_path, monkeypatch)
+
+
+def test_the_ingest_script_stops_with_one_line(tmp_path, monkeypatch):
+    def fails(cfg, refresh=False):
+        raise build_mod.IngestError("git was not found")
+
+    monkeypatch.setattr(build_mod, "run_ingest", fails)
+    monkeypatch.setattr(build_mod.sys, "argv", ["pf-helper-ingest"])
+    with pytest.raises(SystemExit) as stopped:
+        build_mod.main()
+    assert "git was not found" in str(stopped.value.code)
 
 
 def test_main_with_a_broken_config_stops_with_one_message(tmp_path, monkeypatch):
