@@ -22,6 +22,7 @@ from pf_helper.answer.base import (
 )
 from pf_helper.answer.config import ENDPOINTS, PROVIDERS, AnswerConfig, Endpoint
 from pf_helper.answer.tools import get_entry_payload, retrieve_details, search_payload
+from pf_helper.extras import install_hint
 from pf_helper.retrieval.base import Retriever
 
 _log = logging.getLogger(__name__)
@@ -96,7 +97,7 @@ class _Chat:
         except ImportError as exc:  # ModuleNotFoundError or a partial/corrupt install
             raise AnswerError(
                 "error",
-                f"provider={cfg.provider} needs the extra: `uv sync --extra bot --extra openai`.",
+                f"provider={cfg.provider} needs the openai extra: {install_hint('bot', 'openai')}.",
             ) from exc
         self._key_env = endpoint.api_key_env
         api_key = os.environ.get(self._key_env, "") if self._key_env else ""

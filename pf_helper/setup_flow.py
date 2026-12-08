@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import getpass
-import subprocess
+import textwrap
 from collections.abc import Callable
 
 from pf_helper import userconfig
 from pf_helper.answer.config import ENDPOINTS, PROVIDERS
 from pf_helper.config import Config
-from pf_helper.ingest.build import ensure_index
-from pf_helper.install import claude_code, desktop
+from pf_helper.extras import install_hint
+from pf_helper.ingest.build import IngestError, ensure_index
+from pf_helper.install import register
 from pf_helper.install.server_cmd import server_command
 
 
@@ -50,11 +51,37 @@ def _configure_ask_provider(input_fn: Callable[[str], str]) -> None:
             )
             key_env = input_fn("Environment variable holding the API key (Enter if none): ").strip()
             ask["api_key_env"] = key_env or None
-        print("  Install the extra: uv sync --extra bot --extra openai")
+        print(f"  This provider needs the openai extra: {install_hint('bot', 'openai')}.")
         if key_env:
             print(f"  Put the provider's API key in the {key_env} environment variable.")
     userconfig.write_file_config({"ask": ask})
     print("Saved /ask provider config.")
+
+
+def _configure_discord(input_fn: Callable[[str], str], getpass_fn: Callable[[str], str]) -> None:
+    token = getpass_fn("Discord bot token: ").strip()
+    if not token:
+        # An empty token on file would replace a good one, and the bot would then
+        # fail at Discord's login with an error that does not point back here.
+        print("  No token entered; skipping the Discord config. Nothing was saved.")
+        return
+    disc: dict = {"token": token}
+    while True:
+        gid = input_fn("Guild ID (optional, Enter to skip): ").strip()
+        if not gid:
+            break
+        try:
+            disc["guild_id"] = int(gid)
+            break
+        except ValueError:
+            print("  Invalid Guild ID — enter a number, or press Enter to skip.")
+    userconfig.write_file_config({"discord": disc})
+    print("Saved Discord config.")
+
+
+def _report(outcome: register.Outcome) -> bool:
+    print(textwrap.indent(outcome.message, "  "))
+    return outcome.ok
 
 
 def run_setup(
@@ -62,56 +89,60 @@ def run_setup(
     yes: bool = False,
     input_fn: Callable[[str], str] = input,
     getpass_fn: Callable[[str], str] = getpass.getpass,
-) -> None:
+) -> bool:
+    """Walk through first-time setup: the index, the bot's settings, the clients.
+
+    A step that fails is reported and the later steps still run, so one problem
+    (no network for the index, say) does not cost the user the rest of setup.
+
+    Args:
+        yes: Build the index and ask nothing.
+        input_fn: Asks a question and returns the answer.
+        getpass_fn: Asks for a secret without echoing it.
+
+    Returns:
+        True if every step the user asked for was done, False if one failed.
+    """
     cfg = Config.from_env()
     print(f"Data dir:    {cfg.data_dir}")
     if cfg.state_dir is not None:
         print(f"State dir:   {cfg.state_dir}")
     print(f"Config file: {userconfig.config_path()}")
 
+    not_done: list[str] = []
     if not cfg.db_path.exists() and (
         yes or _yn(input_fn, "Build the rules index now? (~a few minutes)", default=True)
     ):
-        ensure_index(cfg)
+        try:
+            ensure_index(cfg)
+        except IngestError as exc:
+            print(f"  The rules index was not built: {exc}")
+            print("  Once that is fixed, build it with `pf-helper ingest`.")
+            not_done.append("the rules index")
 
     if yes:
+        if not_done:
+            print("Setup did not finish: the rules index was not built.")
+            return False
         print("Setup complete (non-interactive: index only).")
-        return
+        return True
 
     if _yn(input_fn, "Configure the Discord bot?", default=False):
-        token = getpass_fn("Discord bot token: ").strip()
-        disc: dict = {"token": token}
-        while True:
-            gid = input_fn("Guild ID (optional, Enter to skip): ").strip()
-            if not gid:
-                break
-            try:
-                disc["guild_id"] = int(gid)
-                break
-            except ValueError:
-                print("  Invalid Guild ID — enter a number, or press Enter to skip.")
-        userconfig.write_file_config({"discord": disc})
-        print("Saved Discord config.")
+        _configure_discord(input_fn, getpass_fn)
 
     if _yn(input_fn, "Configure the /ask LLM provider?", default=False):
         _configure_ask_provider(input_fn)
 
     cmd = server_command()
     if _yn(input_fn, "Register the MCP server with Claude Desktop?", default=True):
-        try:
-            path = desktop.register_desktop(cmd)
-            print(f"  Registered with Claude Desktop at {path}. Restart Desktop.")
-        except (RuntimeError, OSError) as exc:
-            print(f"  Skipped Desktop: {exc}")
+        if not _report(register.desktop_outcome(cmd)):
+            not_done.append("Claude Desktop registration")
     if _yn(input_fn, "Register the MCP server with Claude Code?", default=False):
-        manual_cmd = " ".join(claude_code.claude_code_argv(cmd))
-        try:
-            if claude_code.register_claude_code(cmd):
-                print("  Registered with Claude Code.")
-            else:
-                print(f"  `claude` not found — run:\n    {manual_cmd}")
-        except (subprocess.CalledProcessError, OSError) as exc:
-            print(f"  Failed to register with Claude Code: {exc}")
-            print(f"  You can run this manually:\n    {manual_cmd}")
+        if not _report(register.claude_code_outcome(cmd)):
+            not_done.append("Claude Code registration")
 
+    if not_done:
+        print(f"Setup finished, but not everything was done: {', '.join(not_done)}. See above.")
+        return False
     print("Setup complete.")
+    return True
