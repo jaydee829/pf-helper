@@ -32,6 +32,14 @@ _SIMPLE_AMOUNT = re.compile(r"\(\s*(\d+(?:d\d+)?)\s*\)")
 _D20_ROLL = re.compile(r"\{?\(?1d20\s*([+-])\s*(\d+)\)?\}?")
 _CHECK_NOUN = re.compile(r"\s*checks?\b", re.IGNORECASE)
 _BRACKETED = re.compile(r"\[([^\[\]]*)\]")
+_TOKEN = re.compile(r"[a-z0-9]+")
+# A number or dice term in rendered damage: "5", "14d6".
+_AMOUNT = re.compile(r"\d+(?:d\d+)?")
+# Words of a rendered roll that a label may leave out without losing a rule:
+# "plus" is our own joiner and "untyped" is Foundry's marker for no type.
+_NOT_A_FACT = frozenset({"plus", "untyped"})
+# How far back an amount written just before an enricher still counts as stated.
+_PRECEDING_CHARS = 40
 
 
 def localize_keys(html: str) -> list[str]:
@@ -148,13 +156,38 @@ def _render_damage_part(part: str) -> str:
     return " ".join([amount, *named]).strip()
 
 
-def _render_damage(body: str, label: str | None) -> str:
-    if label is not None:
-        return label
+def _render_damage(body: str, label: str | None, preceding: str) -> str:
+    """Render damage, preferring the author's label unless it loses the roll.
+
+    Labels are usually the better text (`{2d8 fire and 2d8 poison damage}`),
+    but some name only what the link is for: `@Damage[14d6[force]]{Force}`,
+    `@Damage[40[fire]]{Red}`. The dice and the type must survive those.
+
+    Args:
+        body: The text between the enricher's brackets.
+        label: The author's display text, if any.
+        preceding: The cleaned text just before the enricher, where an author
+            may already have written the amount ("20d8 @Damage[...]{fire}").
+    """
     # Everything after the first top-level "|" is roll options and traits.
     payload = _split_top_level(body, "|")[0]
     parts = [_render_damage_part(p) for p in _split_top_level(payload, ",")]
-    return " plus ".join(p for p in parts if p)
+    rendered = " plus ".join(p for p in parts if p)
+    # A formula over @actor or @item data has no fixed amount to lose, and its
+    # label is the only readable form of it.
+    if label is None or "@" in payload:
+        return rendered if label is None else label
+    said = set(_TOKEN.findall(label.lower()))
+    nearby = said | set(_TOKEN.findall(preceding.lower()))
+    wanted = set(_TOKEN.findall(rendered.lower())) - _NOT_A_FACT
+    if said <= wanted | {"damage"}:
+        # The label only repeats part of the roll, so the roll says it all.
+        if wanted <= nearby:
+            return label
+        return f"{rendered} damage" if "damage" in said else rendered
+    if any(_AMOUNT.fullmatch(token) and token not in nearby for token in wanted):
+        return f"{label} ({rendered})"
+    return label
 
 
 def _render_check(body: str, label: str | None, following: str) -> str:
@@ -259,7 +292,8 @@ def _resolve_enrichers(text: str, translations: Mapping[str, str] | None, depth:
         elif name == "UUID":
             out.append(_render_uuid(body, label))
         elif name == "Damage":
-            out.append(_render_damage(body, label))
+            preceding = "".join(out[-6:])[-_PRECEDING_CHARS:]
+            out.append(_render_damage(body, label, preceding))
         elif name == "Check":
             out.append(_render_check(body, label, text[pos : pos + 16]))
         elif name == "Template":

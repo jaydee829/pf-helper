@@ -111,6 +111,47 @@ def test_labelled_typed_damage_with_options_uses_label():
     assert clean_text(html) == "takes 12d8 fire damage."
 
 
+def test_damage_label_that_only_names_the_type_does_not_hide_the_dice():
+    html = "this deals @Damage[18d6[sonic]]{18d6}, or @Damage[4d6[acid]|options:area-damage]{acid}"
+    assert clean_text(html) == "this deals 18d6 sonic, or 4d6 acid"
+
+
+def test_damage_label_with_the_word_damage_keeps_it():
+    html = "takes @Damage[13[bludgeoning]]{bludgeoning damage} equal to the potion's level"
+    assert clean_text(html) == "takes 13 bludgeoning damage equal to the potion's level"
+
+
+def test_damage_label_that_names_something_else_keeps_the_roll_beside_it():
+    html = "The damage for @Damage[40[fire]]{Red}, @Damage[50[acid]]{Orange}"
+    assert clean_text(html) == "The damage for Red (40 fire), Orange (50 acid)"
+
+
+def test_damage_label_is_enough_when_the_amount_was_just_written():
+    html = (
+        "takes 20d8 @Damage[20d8[bludgeoning]|options:area-damage]{bludgeoning}, "
+        "@Damage[20d8[piercing]|options:area-damage]{piercing}, or "
+        "@Damage[20d8[slashing]|options:area-damage]{slashing} damage"
+    )
+    assert clean_text(html) == "takes 20d8 bludgeoning, piercing, or slashing damage"
+    html = "@Damage[1d6[poison]] or @Damage[1d6[vitality]]{vitality} damage (1 round)"
+    assert clean_text(html) == "1d6 poison or vitality damage (1 round)"
+
+
+def test_damage_label_for_a_computed_formula_is_used_as_written():
+    html = (
+        "regain @Damage[(2*@item.level)[healing]]{HP} and @Damage[1[healing,vitality]]{1 Hit Point}"
+    )
+    assert clean_text(html) == "regain HP and 1 Hit Point"
+
+
+def test_multi_part_damage_label_that_states_everything_is_used():
+    html = (
+        "@Damage[5d6[bludgeoning],2d8[persistent,electricity]]"
+        "{5d6 bludgeoning damage and 2d8 persistent electricity damage}"
+    )
+    assert clean_text(html) == "5d6 bludgeoning damage and 2d8 persistent electricity damage"
+
+
 def test_multi_part_damage_keeps_every_part():
     # spells/spells/rank-4/pest-swarm.json
     html = (
@@ -335,4 +376,4 @@ def test_table_cells_holding_enrichers():
         "<table><tr><td>@Damage[14d6[spirit]|options:area-damage]{Spirit} "
         "(@Check[reflex|dc:36|basic|options:area-effect]{Reflex})</td><td>Occult</td></tr></table>"
     )
-    assert clean_text(html) == "Spirit (DC 36 Reflex) | Occult"
+    assert clean_text(html) == "14d6 spirit (DC 36 Reflex) | Occult"

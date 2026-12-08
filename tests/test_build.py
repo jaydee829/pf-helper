@@ -422,3 +422,11 @@ def test_ingest_of_a_clone_without_translation_files_falls_back_and_says_so(
     out = capsys.readouterr().out
     assert "No Foundry translation files" in out
     assert "1 translation reference" in out
+
+
+def test_missing_translations_report_counts_all_and_lists_a_sample(tmp_path):
+    source = FoundrySource(tmp_path)
+    source.missing_translations.update({f"PF2E.Key{n:02}": 2 for n in range(12)})
+    lines = build_mod.foundry_report_lines(source)
+    assert lines[0].startswith("Found no text for 24 translation references")
+    assert lines[1:] == [f"  PF2E.Key{n:02}" for n in range(10)] + ["  ... and 2 more"]
