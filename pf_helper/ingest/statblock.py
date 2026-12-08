@@ -42,8 +42,8 @@ _NOT_SLUG = re.compile(r"[^a-z0-9]+")
 _TRAIT_VALUE = re.compile(r"(.+)-(\d+|\d*d\d+|[a-z])")
 _TRAITS_IN_FEET = frozenset({"reach", "range", "range-increment", "thrown", "volley"})
 
-_ACTION_COSTS = {1: "[one-action]", 2: "[two-actions]", 3: "[three-actions]"}
-_ACTIVITIES = {"reaction": "[reaction]", "free": "[free-action]"}
+_ACTION_COSTS = {1: "[Single Action]", 2: "[Two Actions]", 3: "[Three Actions]"}
+_ACTIVITIES = {"reaction": "[Reaction]", "free": "[Free Action]"}
 # Foundry writes a frequency's period as a word or as an ISO 8601 duration.
 _PERIODS = {
     "PT1M": "minute",
@@ -229,7 +229,7 @@ def _strike(item: Mapping, actions: list[Mapping], clean: Cleaner) -> str:
         ranged.append(f"range increment {increment} feet")
     elif isinstance(maximum, int):
         ranged.append(f"range {maximum} feet")
-    head = f"{'Ranged' if ranged else 'Melee'} [one-action] {item['name'].strip()}"
+    head = f"{'Ranged' if ranged else 'Melee'} [Single Action] {item['name'].strip()}"
     bonus = _get(system, "bonus", "value")
     if isinstance(bonus, int):
         head += f" {bonus:+d}"

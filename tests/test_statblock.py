@@ -124,11 +124,11 @@ def test_creature_text_is_its_description_then_what_it_can_do():
     assert creature_text(WOLF, clean, glossary=GLOSSARY) == (
         "Wolves live and hunt in packs.\n\n"
         "Humanoids are not traditional prey.\n\n"
-        "Melee [one-action] Jaws +9 (unarmed), Damage 1d6+2 piercing plus Knockdown\n\n"
+        "Melee [Single Action] Jaws +9 (unarmed), Damage 1d6+2 piercing plus Knockdown\n\n"
         "Pack Attack\n"
         "The wolf's Strikes deal 1d4 extra damage to creatures within reach of at least two of "
         "the wolf's allies.\n\n"
-        "Knockdown [one-action]"
+        "Knockdown [Single Action]"
     )
 
 
@@ -153,7 +153,7 @@ def test_glossary_ability_is_named_and_keeps_only_what_is_particular_to_the_crea
 
 def test_glossary_ability_that_is_not_an_entry_keeps_its_rule():
     assert creature_text(WOLF, clean).endswith(
-        "Knockdown [one-action]\nThe monster can knock its target prone."
+        "Knockdown [Single Action]\nThe monster can knock its target prone."
     )
 
 
@@ -170,7 +170,7 @@ def test_ability_paragraphs_stay_together_under_its_name():
         ]
     )
     assert creature_text(lich, clean) == (
-        "Counterspell [reaction]\n"
+        "Counterspell [Reaction]\n"
         "Trigger A creature casts a spell the lich has prepared.\n"
         "Effect The lich expends a prepared spell."
     )
@@ -192,9 +192,9 @@ def test_abilities_are_read_in_statblock_order():
         "Variant grizzly bear",
         "A bear.",
         "Wild Empathy",
-        "Ferocity [reaction]",
-        "Melee [one-action] Jaws +9",
-        "Swallow Whole [one-action]",
+        "Ferocity [Reaction]",
+        "Melee [Single Action] Jaws +9",
+        "Swallow Whole [Single Action]",
     ]
 
 
@@ -225,8 +225,8 @@ def test_ability_frequency_is_stated_once():
         frequency={"max": 3, "per": "PT10M"},
     )
     assert creature_text(creature([told, untold]), clean) == (
-        "Passionate Kiss [one-action]\nFrequency once per round\nEffect Kisses.\n\n"
-        "Breath [two-actions]\nFrequency 3 times per 10 minutes\nBreathes fire."
+        "Passionate Kiss [Single Action]\nFrequency once per round\nEffect Kisses.\n\n"
+        "Breath [Two Actions]\nFrequency 3 times per 10 minutes\nBreathes fire."
     )
 
 
@@ -267,12 +267,12 @@ def test_strike_shows_range_traits_every_damage_roll_and_named_effects():
         ]
     )
     assert creature_text(doc, clean).split("\n\n")[:4] == [
-        "Ranged [one-action] Composite Longbow +14 (deadly d10, propulsive, volley 30 feet, "
+        "Ranged [Single Action] Composite Longbow +14 (deadly d10, propulsive, volley 30 feet, "
         "versatile P, range increment 100 feet), Damage 1d8+4 piercing",
-        "Melee [one-action] Fangs +11 (reach 10 feet, two-hand d8), Effect Siphon Life",
-        "Melee [one-action] Bomb +9 (thrown 20 feet), Damage 2d6 fire plus 1d4 persistent fire "
+        "Melee [Single Action] Fangs +11 (reach 10 feet, two-hand d8), Effect Siphon Life",
+        "Melee [Single Action] Bomb +9 (thrown 20 feet), Damage 2d6 fire plus 1d4 persistent fire "
         "plus 2 fire splash",
-        "Melee [one-action] Tentacle +15, Effect Improved Grab",
+        "Melee [Single Action] Tentacle +15, Effect Improved Grab",
     ]
 
 
@@ -281,7 +281,7 @@ def test_strike_keeps_its_own_note():
     dart = strike("Poisoned Dart", 21, (("3d4", "piercing"),), effects=("flesset-poison",))
     dart["system"]["description"]["value"] = "<p>No multiple attack penalty</p>"
     assert creature_text(creature([dart]), clean) == (
-        "Melee [one-action] Poisoned Dart +21, Damage 3d4 piercing plus Flesset Poison\n"
+        "Melee [Single Action] Poisoned Dart +21, Damage 3d4 piercing plus Flesset Poison\n"
         "No multiple attack penalty"
     )
 
@@ -395,7 +395,7 @@ def test_malformed_items_do_not_stop_a_creature():
             action("Bite", "<p>Bites.</p>"),
         ]
     )
-    assert creature_text(doc, clean) == "Melee [one-action] Claw\n\nBite\nBites."
+    assert creature_text(doc, clean) == "Melee [Single Action] Claw\n\nBite\nBites."
     assert creature_text({"items": "none", "system": []}, clean) == ""
 
 
@@ -441,13 +441,13 @@ def test_hazard_text_follows_the_order_of_a_hazard_statblock():
     assert hazard_text(DART_GALLERY, clean) == (
         "Countless holes to launch poison darts line a long hallway.\n\n"
         "Disable DC 21 Thievery (expert) on the control panel deactivates the trap.\n\n"
-        "Dart Volley [reaction]\n"
+        "Dart Volley [Reaction]\n"
         "Trigger A creature enters the hallway\n"
         "Effect The trap makes a poisoned dart Strike.\n\n"
         "Flesset Poison (poison)\n"
         "Saving Throw DC 22 Fortitude\n\n"
         "Routine (1 action) The trap launches one dart against every creature.\n\n"
-        "Melee [one-action] Poisoned Dart +21, Damage 3d4 piercing plus Flesset Poison\n\n"
+        "Melee [Single Action] Poisoned Dart +21, Damage 3d4 piercing plus Flesset Poison\n\n"
         "Reset The trap deactivates and resets after 1 minute."
     )
 

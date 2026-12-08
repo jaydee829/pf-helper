@@ -805,8 +805,9 @@ def test_creature_text_is_its_notes_and_what_its_items_say_it_can_do(tmp_path):
     # names it; nothing else in the index has the golem's rule, so that stays.
     assert octopus.text == (
         "Giant octopuses are crafty hunters.\n\n"
-        "Melee [one-action] Arm +18 (agile, reach 15 feet), Damage 2d8+7 bludgeoning plus Grab\n\n"
-        "Grab [one-action]\n\n"
+        "Melee [Single Action] Arm +18 (agile, reach 15 feet), "
+        "Damage 2d8+7 bludgeoning plus Grab\n\n"
+        "Grab [Single Action]\n\n"
         "Antimagic\nharmed by cold\nA golem is immune to spells and magical abilities."
     )
     assert dict(octopus.stats)["Skills"] == "Athletics +20, Ocean Lore +12"
@@ -817,7 +818,7 @@ def test_creature_glossary_ability_keeps_its_text_when_the_glossary_is_not_index
     write_doc(tmp_path, "pathfinder-monster-core", OCTOPUS)
     source = FoundrySource(tmp_path, translations=GLOSSARY_TEXT)
     (octopus,) = source.iter_entries()
-    assert "Grab [one-action]\nThe monster automatically Grabs the target." in octopus.text
+    assert "Grab [Single Action]\nThe monster automatically Grabs the target." in octopus.text
 
 
 def test_hazard_text_is_its_details_and_its_items(tmp_path):
