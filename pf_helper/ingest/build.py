@@ -163,42 +163,113 @@ def _ensure_foundry_repo(cfg: Config) -> None:
         ) from exc
 
 
-def _fetch_aon(cfg: Config, category: str, fields: list[str] | None = None) -> list[dict]:
+# Documents per request. Elasticsearch refuses more than 10,000 in one answer,
+# so a category is read a page at a time. Half the limit keeps each answer a
+# moderate download, and means the largest category (feat, past 9,000) is paged
+# on every real fetch rather than for the first time on the day it outgrows a page.
+_AON_PAGE_SIZE = 5000
+
+# What a version that asked once for 10,000 documents and never looked at the
+# total would have cached of a larger category.
+_OLD_FETCH_CAP = 10000
+
+_RUN_AGAIN = "run this again; what has already been downloaded is kept"
+
+
+def _fetch_aon(
+    cfg: Config,
+    category: str,
+    fields: list[str] | None = None,
+    page_size: int = _AON_PAGE_SIZE,
+) -> list[dict]:
     """Fetch every AON Elasticsearch document of one category.
 
-    One bulk query per category (size 10000); all target categories are well
-    under that.
+    Reads the category a page at a time with `search_after`, which has no
+    limit on how many documents it can walk through, and checks what arrived
+    against the total AON reports.
 
     Args:
         cfg: Where the AON search endpoint is.
         category: The AON category to fetch.
         fields: Fetch only these fields of each document, or all of them if None.
+        page_size: Documents to ask for per request; at most 10,000.
 
     Returns:
-        The documents.
+        The documents, in the order of their AON id.
 
     Raises:
-        IngestError: AON could not be reached, or answered with something that
-            is not a set of search results.
+        IngestError: AON could not be reached, answered with something that
+            is not a set of search results, or handed over a different number
+            of documents than it says the category holds.
     """
-    query: dict = {"size": 10000, "query": {"match": {"category": category}}}
+    query: dict = {
+        "size": page_size,
+        "query": {"match": {"category": category}},
+        # search_after needs a sort that gives every document one fixed place.
+        # This endpoint refuses to sort on `_id`; the keyword form of AON's own
+        # id is accepted, and is unique.
+        "sort": [{"id.keyword": "asc"}],
+        # Elasticsearch otherwise stops counting at 10,000.
+        "track_total_hits": True,
+    }
     if fields is not None:
         query["_source"] = fields
+    docs: list[dict] = []
+    indexes: set[object] = set()
+    while True:
+        hits, total = _aon_page(cfg, category, query)
+        try:
+            indexes.update(hit.get("_index") for hit in hits)
+            docs += [hit["_source"] for hit in hits]
+            if hits:
+                query["search_after"] = hits[-1]["sort"]
+        except (LookupError, TypeError, AttributeError) as exc:
+            raise _unexpected_answer(category) from exc
+        if len(indexes) > 1:
+            # AON publishes each rebuilt index under the same name. Pages from
+            # two builds do not add up to either of them.
+            raise IngestError(
+                f"Archives of Nethys changed while the {category} entries were being "
+                f"downloaded (it published a new index). Wait a minute, then {_RUN_AGAIN}."
+            )
+        if len(hits) < page_size or len(docs) >= total:
+            break
+    if len(docs) != total:
+        raise IngestError(
+            f"Archives of Nethys handed over {len(docs)} of the {total} {category} entries "
+            "it says it has. Nothing from that answer was saved: an index built from it "
+            f"would be missing entries without saying so. Wait a minute, then {_RUN_AGAIN}."
+        )
+    return docs
+
+
+def _unexpected_answer(category: str) -> IngestError:
+    return IngestError(
+        f"Archives of Nethys gave an unexpected answer for the {category} entries "
+        f"(not search results). It may be down for a while: wait, then {_RUN_AGAIN}."
+    )
+
+
+def _aon_page(cfg: Config, category: str, query: dict) -> tuple[list[dict], int]:
+    """Send one search request. Returns (hits, total documents in the category)."""
     req = urllib.request.Request(
         cfg.aon_es_url,
         data=json.dumps(query).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    again = "run this again; what has already been downloaded is kept"
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
             data = json.load(resp)
-        return [hit["_source"] for hit in data["hits"]["hits"]]
+        hits = data["hits"]["hits"]
+        total = data["hits"]["total"]["value"]
+        if not isinstance(hits, list) or not isinstance(total, int):
+            raise TypeError("hits is not a list, or the total is not a number")
+        return hits, total
     except urllib.error.HTTPError as exc:
         raise IngestError(
             f"Archives of Nethys answered HTTP {exc.code} ({exc.reason}) for the "
-            f"{category} entries. It may be down for a while: wait, then {again}."
+            f"{category} entries. It may be down for a while: wait, then {_RUN_AGAIN}."
         ) from exc
     # HTTPException too: a connection that drops mid-answer is not an OSError.
     except (OSError, http.client.HTTPException) as exc:
@@ -206,50 +277,105 @@ def _fetch_aon(cfg: Config, category: str, fields: list[str] | None = None) -> l
         raise IngestError(
             f"Could not download the {category} entries from Archives of Nethys "
             f"({cfg.aon_es_url}): {str(reason) or type(exc).__name__}. "
-            f"Check the network connection, then {again}."
+            f"Check the network connection, then {_RUN_AGAIN}."
         ) from exc
     except (ValueError, LookupError, TypeError) as exc:
-        raise IngestError(
-            f"Archives of Nethys gave an unexpected answer for the {category} entries "
-            f"(not search results). It may be down for a while: wait, then {again}."
-        ) from exc
+        raise _unexpected_answer(category) from exc
+
+
+def _cache_problem(path: Path) -> str | None:
+    """Why a cache file cannot be trusted, or None if it can.
+
+    The readers pass over a file that is cut short or is not a list of
+    documents, so without this check the index would lack a whole category
+    without a word.
+    """
+    try:
+        with path.open(encoding="utf-8") as f:
+            docs = json.load(f)
+    except ValueError:  # JSON and unicode decode errors
+        return "it is not valid JSON (a download that was cut short?)"
+    if not isinstance(docs, list):
+        return "it is not a list of entries"
+    if len(docs) == _OLD_FETCH_CAP:
+        return (
+            f"it holds exactly {_OLD_FETCH_CAP} entries, which is where an earlier "
+            "version stopped reading a larger category"
+        )
+    return None
+
+
+def _write_cache(path: Path, docs: list[dict]) -> None:
+    """Write a cache file so that it is either whole or not there at all."""
+    # In the same directory, so the rename stays within one filesystem and is
+    # atomic. One fixed name per cache file: what a killed run leaves behind is
+    # overwritten by the next run instead of piling up.
+    partial = path.with_name(path.name + ".part")
+    try:
+        with partial.open("w", encoding="utf-8") as f:
+            json.dump(docs, f)
+        partial.replace(path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def _ensure_cache(
+    cfg: Config,
+    directory: Path,
+    categories: tuple[str, ...],
+    fields: list[str] | None,
+    done: str,
+    refresh: bool,
+) -> None:
+    """Bring one directory of per-category cache files up to date."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for category in categories:
+        path = directory / f"{category}.json"
+        if path.exists() and not refresh:
+            problem = _cache_problem(path)
+            if problem is None:
+                continue
+            print(f"  cannot use the cached {path.name}: {problem}; downloading it again")
+        docs = _fetch_aon(cfg, category, fields)
+        _write_cache(path, docs)
+        print(f"  {done} {category:18} {len(docs)}")
 
 
 def _ensure_aon_cache(cfg: Config, refresh: bool = False) -> None:
     """Fetch each AON category from Elasticsearch into data/aon/<category>.json.
 
-    Skips categories already cached unless refresh=True.
+    Skips categories already cached unless refresh=True. A cache file that is
+    damaged is reported and fetched again.
+
+    A category that cannot be fetched whole stops the build; it is not left
+    out with a warning. These categories exist nowhere else in the index
+    (traits, rules text, class features ...), so an index without one answers
+    "no such trait" as confidently as a complete index would, and nothing
+    downstream can tell the two apart. Stopping costs little: the index that
+    was already there stays in place, the categories fetched so far stay
+    cached, and the next run asks only for the rest.
 
     Raises:
         IngestError: See `_fetch_aon`.
     """
-    cfg.aon_dir.mkdir(parents=True, exist_ok=True)
-    for category in AON_CATEGORIES:
-        path = cfg.aon_dir / f"{category}.json"
-        if path.exists() and not refresh:
-            continue
-        docs = _fetch_aon(cfg, category)
-        with path.open("w", encoding="utf-8") as f:
-            json.dump(docs, f)
-        print(f"  fetched {category:18} {len(docs)}")
+    _ensure_cache(cfg, cfg.aon_dir, AON_CATEGORIES, None, "fetched", refresh)
 
 
 def _ensure_aon_link_cache(cfg: Config, refresh: bool = False) -> None:
     """Fetch a light id/name/url/remaster_id projection per link-category for the
     Foundry->AON exact-link index, into data/aon_links/<category>.json.
 
+    As strict as `_ensure_aon_cache`. Without a link category its entries are
+    all still indexed, but with a search link in place of their AON page and
+    without the pre-remaster names they answer to, and the entry counts per
+    category would look the same as ever.
+
     Raises:
         IngestError: See `_fetch_aon`.
     """
-    cfg.aon_links_dir.mkdir(parents=True, exist_ok=True)
-    for category in AON_LINK_CATEGORIES:
-        path = cfg.aon_links_dir / f"{category}.json"
-        if path.exists() and not refresh:
-            continue
-        docs = _fetch_aon(cfg, category, fields=["id", "name", "url", "remaster_id"])
-        with path.open("w", encoding="utf-8") as f:
-            json.dump(docs, f)
-        print(f"  link-cached {category:12} {len(docs)}")
+    fields = ["id", "name", "url", "remaster_id"]
+    _ensure_cache(cfg, cfg.aon_links_dir, AON_LINK_CATEGORIES, fields, "link-cached", refresh)
 
 
 def run_ingest(cfg: Config, refresh: bool = False) -> None:
