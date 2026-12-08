@@ -117,6 +117,8 @@ class _Context:
     depth: int = 0
     # The documents being embedded around the text in hand, outermost first.
     embedding: tuple[str, ...] = ()
+    # Whether an embed is shown as a pointer to its document, not as its text.
+    embed_names: bool = False
 
     def inside(self, embedded: str | None = None) -> _Context:
         """The context for text pulled in from a translation or a document."""
@@ -256,6 +258,22 @@ def _embed_config(body: str) -> tuple[str, dict[str, object]]:
     return (uuid if isinstance(uuid, str) else " ".join(words)), options
 
 
+# What to call an embedded document when pointing at it. A class feature is
+# a `feat` item in Foundry, told apart by its category.
+_FEAT_KINDS = {"classfeature": "class feature", "ancestryfeature": "ancestry feature"}
+_KINDS = {"action": "action", "spell": "spell"}
+
+
+def _pointer(document: Document) -> str:
+    """`See the class feature Spellstrike.`, for where the text itself is left out."""
+    if document.kind == "feat":
+        kind = _FEAT_KINDS.get(str(document.details.get("category")), "feat")
+    else:
+        kind = _KINDS.get(document.kind or "", "")
+    name = html_lib.escape(document.name)
+    return f"See the {kind} {name}." if kind else f"See {name}."
+
+
 def _render_embed(body: str, label: str | None, ctx: _Context) -> str:
     """Put the embedded document's text where the embed stands.
 
@@ -266,6 +284,8 @@ def _render_embed(body: str, label: str | None, ctx: _Context) -> str:
     uuid, options = _embed_config(body)
     document, problem = _find(uuid, ctx)
     if document is not None:
+        if ctx.embed_names:
+            return _pointer(document)
         if uuid in ctx.embedding:
             problem = "the document embeds itself"
         elif ctx.depth >= _MAX_NESTING:
@@ -505,6 +525,8 @@ def clean_text(
     translations: Mapping[str, str] | None = None,
     documents: FoundryDocuments | None = None,
     notes: CleaningNotes | None = None,
+    *,
+    embed_names: bool = False,
 ) -> str:
     """Resolve Foundry enrichers, strip HTML, and normalize whitespace.
 
@@ -518,11 +540,14 @@ def clean_text(
             that cannot be resolved becomes its label or the document's name
             rather than nothing.
         notes: Filled in with what could not be resolved, if given.
+        embed_names: Show an embedded document as a pointer to it ("See the
+            class feature Spellstrike.") instead of its text. For text whose
+            embedded documents the reader can look up on their own.
 
     Returns:
         Plain text, with paragraphs separated by blank lines.
     """
     if not html:
         return ""
-    ctx = _Context(translations or {}, documents, notes)
+    ctx = _Context(translations or {}, documents, notes, embed_names=embed_names)
     return _normalize_ws(_html_to_text(_resolve_enrichers(html, ctx)))

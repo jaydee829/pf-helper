@@ -84,7 +84,7 @@ and can be verified together with a before/after corpus diff.
 | #17 | Inline rolls: `[[/act`, `[[/gmr`, brace formulas, `{Label}` suffixes (262 docs) |
 | #18 | Resolve `@Localize` from Foundry lang files — 60 monster abilities currently index empty |
 | #19 | Table-cell separators — Earn Income and other core tables are unreadable |
-| #24 | ✅ Done (PR #86). `@Embed` replaced by the embedded document's text, resolved from the pack tree (82 entries, 102 embeds, none unresolved; 16 had no text at all); id-only links read as the document's name |
+| #24 | ✅ Done (PR #86). `@Embed` replaced by the embedded document's text in item entries, resolved from the pack tree (82 entries, 102 embeds, none unresolved; 16 had no text at all); journal pages name the entries they embed instead of repeating them (30 Classes pages, 497 embeds); id-only links read as the document's name |
 | #23 | ✅ Done (PR #85). Foundry class features (866) moved from `feat` to `class-feature` and ancestry features (56) to `ancestry`; 456 AON class features that Foundry supplies for the same class dropped; 102 pages of four Foundry journals (Remaster Changes, GM Screen, Classes, Ancestries) indexed as `rules` |
 | #26 | ✅ Done (PR #86). Stat header keeps other speeds, the basic-save qualifier and the price batch, plus speed, AC, HP and all-saves notes, sustained durations, non-save defenses and hazard Stealth proficiency (5,776 headers) |
 | #21 | AON fetch error handling + 10k-cap pagination (feats at 8,390 and growing) |

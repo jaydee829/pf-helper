@@ -582,6 +582,46 @@ def test_embed_inside_a_translation_is_resolved(tmp_path):
     assert text.startswith("As follows.\n\nYou can attempt to Escape")
 
 
+def test_embeds_can_be_shown_as_a_pointer_to_the_document(tmp_path):
+    documents = _documents(
+        tmp_path,
+        ("class-features", INITIATE_BELL),
+        ("actions", item("ZL5o9c4jV5fRwTGR", "Break Free", "<p>Escape.</p>")),
+        ("feats", item("featfeatfeatfeat", "Cut & Run", "<p>Go.</p>", "feat", category="class")),
+        ("spells", item("spelspelspelspel", "Fireball", "<p>Boom.</p>", "spell")),
+        ("other", item("otherotherother1", "Odd Thing", "<p>Hm.</p>", "effect")),
+    )
+    html = "".join(
+        f"<p>@Embed[Compendium.pf2e.{pack}.Item.{doc_id} inline]</p>"
+        for pack, doc_id in (
+            ("class-features", "M0UnQTqofeg1npcl"),
+            ("actions", "ZL5o9c4jV5fRwTGR"),
+            ("feats", "featfeatfeatfeat"),
+            ("spells", "spelspelspelspel"),
+            ("other", "otherotherother1"),
+        )
+    )
+    notes = CleaningNotes()
+    assert clean_text(html, documents=documents, notes=notes, embed_names=True) == (
+        "See the class feature Initiate Benefit (Bell).\n\n"
+        "See the action Break Free.\n\n"
+        "See the feat Cut & Run.\n\n"
+        "See the spell Fireball.\n\n"
+        "See Odd Thing."
+    )
+    assert notes.unresolved_documents == {}
+
+
+def test_embed_shown_as_a_pointer_still_reports_a_missing_document(tmp_path):
+    notes = CleaningNotes()
+    uuid = "Compendium.pf2e.actions.Item.Ring Bell"
+    text = clean_text(
+        f"@Embed[{uuid} inline]", documents=_break_free(tmp_path), notes=notes, embed_names=True
+    )
+    assert text == "Ring Bell"
+    assert notes.unresolved_documents == {uuid: "no such document in pack actions"}
+
+
 # --- @UUID that gives only an id (issue #24) ---
 
 

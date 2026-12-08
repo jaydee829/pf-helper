@@ -392,10 +392,10 @@ class FoundrySource(Source):
                 self.former_names[category] += len(usable)
         return attached
 
-    def _clean(self, html: str) -> str:
+    def _clean(self, html: str, *, embed_names: bool = False) -> str:
         """Clean one description, counting what it refers to and could not get."""
         notes = CleaningNotes()
-        text = clean_text(html, self._translations, self._documents, notes)
+        text = clean_text(html, self._translations, self._documents, notes, embed_names=embed_names)
         self.missing_translations.update(notes.missing_translations)
         self.unresolved_documents.update(
             f"{uuid} ({reason})" for uuid, reason in notes.unresolved_documents.items()
@@ -495,7 +495,11 @@ class FoundrySource(Source):
             content = page.get("text")
             html = content.get("content") if isinstance(content, dict) else None
             html = html if isinstance(html, str) else ""
-            text = self._clean(html)
+            # A class page embeds every feature of the class, and each of those
+            # is an entry of its own. With their text the page would hold the
+            # same rules twice, match any search for one of its features and
+            # run to 60,000 characters, so it names them instead.
+            text = self._clean(html, embed_names=True)
             if not text:
                 # Heading pages and image pages: a name with nothing under it.
                 self.skipped_documents["journal page with no text"] += 1

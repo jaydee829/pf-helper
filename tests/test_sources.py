@@ -664,32 +664,43 @@ def test_foundry_translation_missing_inside_an_embedded_document_is_counted(tmp_
     assert source.missing_translations == {"PF2E.Gone": 1}
 
 
-def test_foundry_journal_page_gets_the_text_of_the_features_it_embeds(tmp_path):
-    # journals/classes.json: a class page lists its features as embeds.
+def test_foundry_journal_page_names_the_features_it_embeds_instead_of_repeating_them(tmp_path):
+    # journals/classes.json, Magus: each feature is a heading over an embed.
+    # The features are entries of their own, so the page points at them.
+    spellstrike = item(
+        "KVj5ofUwu3VJSrVw",
+        "Spellstrike",
+        "<p>You've learned the fundamental magus technique.</p>",
+        "feat",
+        category="classfeature",
+        level={"value": 1},
+    )
+    uuid = "Compendium.pf2e.class-features.Item.KVj5ofUwu3VJSrVw"
+    gone = "Compendium.pf2e.class-features.Item.09iL38CZZEa0q0Mt"
     journal = {
         "_id": "kiG1ICrzPzjHzlpW",
         "name": "Classes",
         "pages": [
             {
-                "_id": "4VwiBOmKO5CEz1zv",
-                "name": "Thaumaturge",
+                "_id": "YVoyzV9v4QyP2UIC",
+                "name": "Magus",
                 "type": "text",
                 "text": {
-                    "content": "<h2>Implements</h2>"
-                    f"<p>@Embed[{BELL_UUID} inline hr=false]</p><p>@Embed[{BELL_UUID}x inline]</p>"
+                    "content": f"<h2>Spellstrike</h2><p>@Embed[{uuid} inline hr=false]</p>"
+                    f"<h2>Arcane Cascade</h2><p>@Embed[{gone} inline hr=false]</p>"
                 },
             }
         ],
     }
     write_doc(tmp_path, "journals", journal)
-    write_doc(tmp_path, "class-features", INITIATE_BELL)
+    write_doc(tmp_path, "class-features", spellstrike)
     source = FoundrySource(tmp_path, documents=FoundryDocuments(tmp_path / "pf2e"))
-    page = next(e for e in source.iter_entries() if e.category == "rules")
-    assert page.text.startswith("Implements\n\nYou can use your bell implement")
-    assert page.text.endswith("M0UnQTqofeg1npclx")
-    assert source.unresolved_documents == {
-        f"{BELL_UUID}x (no such document in pack class-features)": 1
-    }
+    entries = {e.name: e for e in source.iter_entries()}
+    assert entries["Classes: Magus"].text == (
+        "Spellstrike\n\nSee the class feature Spellstrike.\n\nArcane Cascade\n\n09iL38CZZEa0q0Mt"
+    )
+    assert entries["Spellstrike"].category == "class-feature"
+    assert source.unresolved_documents == {f"{gone} (no such document in pack class-features)": 1}
 
 
 def test_foundry_reads_each_pack_file_once_when_the_embedded_pack_comes_first(
