@@ -28,8 +28,9 @@ The two builds share the dependency layers and the index, so the second one is
 quick.
 
 The build needs network access: PyPI for the packages, and for the index
-`github.com` (a shallow clone of the FoundryVTT pf2e compendium, about 630 MB,
-deleted again inside the build) and `elasticsearch.aonprd.com` (Archives of
+`github.com` (a shallow, sparse clone of the FoundryVTT pf2e compendium: about
+50 MB to download and about 470 MB once checked out, deleted again inside the
+build) and `elasticsearch.aonprd.com` (Archives of
 Nethys). If either site is down the build fails; nothing half-built is tagged.
 
 ### Build arguments
