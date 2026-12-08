@@ -13,6 +13,7 @@ from pf_helper.answer.base import Answer, Answerer, AnswerError, EngineUnavailab
 from pf_helper.answer.cache import AnswerCache, index_version
 from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.querylog import log_query
+from pf_helper.extras import install_hint
 from pf_helper.retrieval.base import Retriever
 
 _log = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ def _build_engines(cfg: AnswerConfig, retriever: Retriever) -> tuple[Answerer, A
         from pf_helper.answer.engines import AgentMcpAnswerer, ContextRagAnswerer
     except ImportError as exc:
         raise AnswerError(
-            "error", "provider=claude-sdk needs the extra: `uv sync --extra bot`."
+            "error", f"provider=claude-sdk needs the bot extra: {install_hint('bot')}."
         ) from exc
 
     return AgentMcpAnswerer(retriever), ContextRagAnswerer(retriever)

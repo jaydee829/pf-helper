@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import sqlite3
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from collections import Counter
 from collections.abc import Iterable
@@ -28,6 +31,15 @@ from pf_helper.ingest.sources import (
 )
 from pf_helper.models import Entry
 from pf_helper.store import db
+from pf_helper.userconfig import ConfigFileError
+
+
+class IngestError(Exception):
+    """The index could not be built.
+
+    ``str()`` of the error is a complete message for the person running the
+    program: what went wrong and what to do about it.
+    """
 
 
 @dataclass
@@ -116,37 +128,104 @@ def build_index(
 
 
 def _ensure_foundry_repo(cfg: Config) -> None:
+    """Clone the Foundry PF2e repository, or bring an existing checkout up to date.
+
+    Raises:
+        IngestError: git is not installed, or the clone or pull failed.
+    """
     if (cfg.foundry_dir / ".git").exists():
-        subprocess.run(["git", "-C", str(cfg.foundry_dir), "pull", "--ff-only"], check=True)
-    else:
-        cfg.data_dir.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["git", "clone", "--depth", "1", cfg.foundry_repo_url, str(cfg.foundry_dir)],
-            check=True,
+        action = "pull"
+        argv = ["git", "-C", str(cfg.foundry_dir), "pull", "--ff-only"]
+        advice = (
+            f" If the checkout at {cfg.foundry_dir} is damaged, delete that folder and "
+            "run this again to clone it afresh."
         )
+    else:
+        action = "clone"
+        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        argv = ["git", "clone", "--depth", "1", cfg.foundry_repo_url, str(cfg.foundry_dir)]
+        advice = ""
+    try:
+        subprocess.run(argv, check=True)
+    except FileNotFoundError as exc:
+        raise IngestError(
+            "git was not found. Install git (https://git-scm.com/downloads), open a new "
+            "terminal so that it is on PATH, and run this again."
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        raise IngestError(
+            f"`git {action}` of the Foundry PF2e data failed with exit status "
+            f"{exc.returncode}; git's own message is above. Check the network connection "
+            f"and run this again.{advice}"
+        ) from exc
+
+
+def _fetch_aon(cfg: Config, category: str, fields: list[str] | None = None) -> list[dict]:
+    """Fetch every AON Elasticsearch document of one category.
+
+    One bulk query per category (size 10000); all target categories are well
+    under that.
+
+    Args:
+        cfg: Where the AON search endpoint is.
+        category: The AON category to fetch.
+        fields: Fetch only these fields of each document, or all of them if None.
+
+    Returns:
+        The documents.
+
+    Raises:
+        IngestError: AON could not be reached, or answered with something that
+            is not a set of search results.
+    """
+    query: dict = {"size": 10000, "query": {"match": {"category": category}}}
+    if fields is not None:
+        query["_source"] = fields
+    req = urllib.request.Request(
+        cfg.aon_es_url,
+        data=json.dumps(query).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    again = "run this again; what has already been downloaded is kept"
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
+            data = json.load(resp)
+        return [hit["_source"] for hit in data["hits"]["hits"]]
+    except urllib.error.HTTPError as exc:
+        raise IngestError(
+            f"Archives of Nethys answered HTTP {exc.code} ({exc.reason}) for the "
+            f"{category} entries. It may be down for a while: wait, then {again}."
+        ) from exc
+    # HTTPException too: a connection that drops mid-answer is not an OSError.
+    except (OSError, http.client.HTTPException) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        raise IngestError(
+            f"Could not download the {category} entries from Archives of Nethys "
+            f"({cfg.aon_es_url}): {str(reason) or type(exc).__name__}. "
+            f"Check the network connection, then {again}."
+        ) from exc
+    except (ValueError, LookupError, TypeError) as exc:
+        raise IngestError(
+            f"Archives of Nethys gave an unexpected answer for the {category} entries "
+            f"(not search results). It may be down for a while: wait, then {again}."
+        ) from exc
 
 
 def _ensure_aon_cache(cfg: Config, refresh: bool = False) -> None:
     """Fetch each AON category from Elasticsearch into data/aon/<category>.json.
 
-    Skips categories already cached unless refresh=True. One bulk query per
-    category (size 10000); all target categories are well under that.
+    Skips categories already cached unless refresh=True.
+
+    Raises:
+        IngestError: See `_fetch_aon`.
     """
     cfg.aon_dir.mkdir(parents=True, exist_ok=True)
     for category in AON_CATEGORIES:
         path = cfg.aon_dir / f"{category}.json"
         if path.exists() and not refresh:
             continue
-        body = json.dumps({"size": 10000, "query": {"match": {"category": category}}}).encode()
-        req = urllib.request.Request(
-            cfg.aon_es_url,
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
-            data = json.load(resp)
-        docs = [hit["_source"] for hit in data["hits"]["hits"]]
+        docs = _fetch_aon(cfg, category)
         with path.open("w", encoding="utf-8") as f:
             json.dump(docs, f)
         print(f"  fetched {category:18} {len(docs)}")
@@ -154,35 +233,42 @@ def _ensure_aon_cache(cfg: Config, refresh: bool = False) -> None:
 
 def _ensure_aon_link_cache(cfg: Config, refresh: bool = False) -> None:
     """Fetch a light id/name/url/remaster_id projection per link-category for the
-    Foundry->AON exact-link index, into data/aon_links/<category>.json."""
+    Foundry->AON exact-link index, into data/aon_links/<category>.json.
+
+    Raises:
+        IngestError: See `_fetch_aon`.
+    """
     cfg.aon_links_dir.mkdir(parents=True, exist_ok=True)
     for category in AON_LINK_CATEGORIES:
         path = cfg.aon_links_dir / f"{category}.json"
         if path.exists() and not refresh:
             continue
-        body = json.dumps(
-            {
-                "size": 10000,
-                "query": {"match": {"category": category}},
-                "_source": ["id", "name", "url", "remaster_id"],
-            }
-        ).encode()
-        req = urllib.request.Request(
-            cfg.aon_es_url,
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
-            data = json.load(resp)
-        docs = [hit["_source"] for hit in data["hits"]["hits"]]
+        docs = _fetch_aon(cfg, category, fields=["id", "name", "url", "remaster_id"])
         with path.open("w", encoding="utf-8") as f:
             json.dump(docs, f)
         print(f"  link-cached {category:12} {len(docs)}")
 
 
 def run_ingest(cfg: Config, refresh: bool = False) -> None:
-    """Fetch all content sources and build the SQLite index."""
+    """Fetch all content sources and build the SQLite index.
+
+    Args:
+        cfg: Where the sources are cached and where the index goes.
+        refresh: Download the AON categories again even if they are cached.
+
+    Raises:
+        IngestError: The build could not finish. The message says why and what
+            to do; an index that already existed is left as it was.
+    """
+    try:
+        _run_ingest(cfg, refresh)
+    except OSError as exc:
+        raise IngestError(f"Could not read or write under {cfg.data_dir}: {exc}") from exc
+    except sqlite3.Error as exc:
+        raise IngestError(f"SQLite could not build the index at {cfg.db_path}: {exc}") from exc
+
+
+def _run_ingest(cfg: Config, refresh: bool) -> None:
     print(f"Ensuring Foundry repo at {cfg.foundry_dir} ...")
     _ensure_foundry_repo(cfg)
     print(f"Ensuring AON cache at {cfg.aon_dir} (refresh={refresh}) ...")
@@ -194,7 +280,18 @@ def run_ingest(cfg: Config, refresh: bool = False) -> None:
     foundry = FoundrySource(cfg.foundry_packs_root, link_index)
     aon = AonSource(cfg.aon_dir, link_index)
     pointers = PointerReport()
-    counts = build_index(cfg, [foundry, aon], pointers=pointers)
+    try:
+        counts = build_index(cfg, [foundry, aon], pointers=pointers)
+    except PermissionError as exc:
+        # Windows refuses to replace a file another process has open, and the MCP
+        # server and the bot both keep the index open while they run.
+        raise IngestError(
+            f"Could not replace the index at {cfg.db_path} ({exc}). If Claude Desktop, "
+            "the bot or another pf-helper server is running, it has the index open: "
+            "quit Claude Desktop fully (from the tray or menu bar), stop the bot, and "
+            "run this again. Otherwise check that you may write to that folder. An "
+            "index that was already there is unchanged."
+        ) from exc
     total = sum(counts.values())
     print(f"Indexed {total} entries into {cfg.db_path}")
     for cat in sorted(counts):
@@ -288,14 +385,28 @@ def pointer_report_lines(report: PointerReport, aon: AonReport | None = None) ->
 
 
 def ensure_index(cfg: Config) -> None:
-    """Build the index if it doesn't exist yet (used by setup and the bot)."""
+    """Build the index if it doesn't exist yet (used by setup and the bot).
+
+    Raises:
+        IngestError: The index had to be built and the build could not finish.
+    """
     if not cfg.db_path.exists():
         run_ingest(cfg)
 
 
 def main() -> None:
+    """Entry point of the `pf-helper-ingest` script."""
     refresh = "--refresh" in sys.argv[1:]
-    run_ingest(Config.from_env(), refresh=refresh)
+    try:
+        cfg = Config.from_env()
+    except ConfigFileError as exc:
+        # Not the defaults instead: that would build the index where the user did not ask.
+        raise SystemExit(f"pf-helper-ingest: {exc}") from exc
+    try:
+        run_ingest(cfg, refresh=refresh)
+    except IngestError as exc:
+        # One line saying what to do, not a traceback, and a non-zero exit.
+        raise SystemExit(f"pf-helper-ingest: {exc}") from None
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ dependencies = [
 [project.scripts]
 pf-helper = "pf_helper.cli:main"
 pf-helper-ingest = "pf_helper.ingest.build:main"
-pf-helper-bot = "pf_helper.bot.main:main"
+pf-helper-bot = "pf_helper.cli:run_bot"
 
 [project.optional-dependencies]
 bot = [
