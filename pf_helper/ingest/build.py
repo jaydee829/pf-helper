@@ -22,6 +22,7 @@ from tempfile import TemporaryDirectory
 
 from pf_helper.config import Config
 from pf_helper.ingest.aon_links import AON_LINK_CATEGORIES, build_link_index
+from pf_helper.ingest.errors import IngestError
 from pf_helper.ingest.foundry_lang import lang_dir, load_translations
 from pf_helper.ingest.sources import (
     AON_CATEGORIES,
@@ -34,14 +35,6 @@ from pf_helper.ingest.sources import (
 from pf_helper.models import Entry, RemasteredIn
 from pf_helper.store import db
 from pf_helper.userconfig import ConfigFileError
-
-
-class IngestError(Exception):
-    """The index could not be built.
-
-    ``str()`` of the error is a complete message for the person running the
-    program: what went wrong and what to do about it.
-    """
 
 
 @dataclass
@@ -66,22 +59,21 @@ class _Pointers:
     and a pointer to an entry nobody can look up would mislead. Whether that is
     so is known only once every source has been read, by which time the entry
     that carries the pointer has long been written. So entries pass through
-    `watch` on their way to the index, which remembers a name and a link per
-    entry rather than the entry, and `settle` says afterwards which pointers
-    to write.
+    `watch` on their way to the index, which remembers an id per name rather
+    than the entry, and `settle` says afterwards which pointers to write.
     """
 
     def __init__(self) -> None:
-        # (category, name slug) -> (entries of that name, name and link of the first)
-        self._named: dict[tuple[str, str], tuple[int, str, str]] = {}
+        # (category, name slug) -> (entries of that name, id of the first)
+        self._named: dict[tuple[str, str], tuple[int, str]] = {}
         self._pending: dict[str, RemasteredIn] = {}
 
     def watch(self, entries: Iterable[Entry]) -> Iterator[Entry]:
         """Pass entries through, each without its pointer, noting what `settle` needs."""
         for entry in entries:
             key = (entry.category, _slug(entry.name))
-            count, name, url = self._named.get(key, (0, entry.name, entry.source_url))
-            self._named[key] = (count + 1, name, url)
+            count, first = self._named.get(key, (0, entry.id))
+            self._named[key] = (count + 1, first)
             if entry.remastered_in is None:
                 # A later entry with the same id replaces the earlier one whole.
                 self._pending.pop(entry.id, None)
@@ -90,22 +82,30 @@ class _Pointers:
                 self._pending[entry.id] = entry.remastered_in
                 yield replace(entry, remastered_in=None)
 
-    def settle(self, report: PointerReport) -> dict[str, RemasteredIn]:
-        """The pointers to keep, by the id of the entry that carries each."""
+    def settle(self, conn: sqlite3.Connection, report: PointerReport) -> dict[str, RemasteredIn]:
+        """The pointers to keep, by the id of the entry that carries each.
+
+        Args:
+            conn: The index being built, with every entry and late update written.
+            report: Filled in with what was kept and what was dropped.
+        """
         kept: dict[str, RemasteredIn] = {}
         for entry_id, pointer in self._pending.items():
-            target = (pointer.category, _slug(pointer.name))
-            count, name, url = self._named.get(target, (0, "", ""))
-            if count != 1:
-                reason = "target is not in the index" if not count else "target name is not unique"
+            count, target_id = self._named.get((pointer.category, _slug(pointer.name)), (0, ""))
+            target = db.get_by_id(conn, target_id) if count == 1 else None
+            if target is None:
+                reason = "target name is not unique" if count > 1 else "target is not in the index"
                 report.dropped[reason] += 1
                 continue
-            # The target's own name and link, so that the pointer matches what a
-            # lookup of that entry returns.
+            # The target's own name and link as the index has them, so that the
+            # pointer matches what a lookup of that entry returns.
             kept[entry_id] = pointer.model_copy(
-                update={"name": name, "source_url": url or pointer.source_url}
+                update={
+                    "name": target["name"],
+                    "source_url": target["source_url"] or pointer.source_url,
+                }
             )
-            report.attached[name] += 1
+            report.attached[target["name"]] += 1
         return kept
 
 
@@ -147,8 +147,8 @@ def build_index(
             tracker = _Pointers()
             for source in sources:
                 db.add_entries(conn, tracker.watch(_counted(source.stream_entries(), counts)))
-                db.set_former_names(conn, source.late_former_names())
-            db.set_remastered_in(conn, tracker.settle(pointers or PointerReport()))
+                db.update_entries(conn, source.late_updates())
+            db.set_remastered_in(conn, tracker.settle(conn, pointers or PointerReport()))
             db.finish_entries(conn)
         finally:
             conn.close()
@@ -556,7 +556,7 @@ def _run_ingest(cfg: Config, refresh: bool) -> None:
             "descriptions that refer to them will carry the reference's name, not its text."
         )
     foundry = FoundrySource(cfg.foundry_packs_root, link_index, translations)
-    aon = AonSource(cfg.aon_dir, link_index)
+    aon = AonSource(cfg.aon_dir, link_index, foundry)
     pointers = PointerReport()
     try:
         counts = build_index(cfg, [foundry, aon], pointers=pointers)
@@ -578,6 +578,7 @@ def _run_ingest(cfg: Config, refresh: bool) -> None:
         aon_report_lines(aon.report)
         + pointer_report_lines(pointers, aon.report)
         + foundry_report_lines(foundry)
+        + selection_report_lines(foundry, aon.report)
     ):
         print(line)
 
@@ -618,6 +619,13 @@ def foundry_report_lines(source: FoundrySource) -> list[str]:
     if skipped:
         lines.append(f"Did not attach {sum(skipped.values())} old names AON lists:")
         lines += [f"  {n:5} {reason}" for reason, n in sorted(skipped.items())]
+    shared = sum(source.shared_ids.values())
+    if shared:
+        by_category = ", ".join(f"{cat} {n}" for cat, n in sorted(source.shared_ids.items()))
+        lines.append(
+            f"Gave {shared} Foundry entries an id of their own, because another pack has an "
+            f"entry of the same name and Foundry id ({by_category})"
+        )
     return lines
 
 
@@ -628,7 +636,9 @@ def aon_report_lines(report: AonReport) -> list[str]:
         report: The counts `AonSource` gathered while it was read.
 
     Returns:
-        Lines to print after a build; empty when there was nothing superseded.
+        Lines to print after a build: the legacy entries left out or kept, then
+        the class features left out because Foundry supplies them. Empty when
+        there was nothing of either.
     """
     lines: list[str] = []
     skipped = report.skipped
@@ -651,6 +661,76 @@ def aon_report_lines(report: AonReport) -> list[str]:
             "is not in the index (marked OGL):"
         )
         lines += [f"  {cat:18} {n}" for cat, n in sorted(report.kept_legacy.items())]
+    shared = sum(report.foundry_duplicates.values())
+    if shared:
+        lines.append(
+            f"Left out {shared} AON class feature{'s' if shared != 1 else ''} that Foundry "
+            "supplies for the same class"
+        )
+    return lines
+
+
+def selection_report_lines(foundry: FoundrySource, aon: AonReport | None = None) -> list[str]:
+    """Describe what the sources indexed from journals and what they left out.
+
+    Args:
+        foundry: The Foundry source, after it has been read.
+        aon: The AON source's counts, for the cache files it could not use.
+
+    Returns:
+        Lines to print after a build, a line per reason and not per document:
+        journal pages indexed, documents left out, files that could not be
+        parsed, and entries with no description. Empty when there is nothing
+        to say.
+    """
+
+    def count(n: int, one: str, many: str) -> str:
+        return f"{n} {one if n == 1 else many}"
+
+    lines: list[str] = []
+    pages = sum(foundry.journal_pages.values())
+    if pages:
+        lines.append(
+            f"Indexed {count(pages, 'Foundry journal page', 'Foundry journal pages')} "
+            "as rules entries:"
+        )
+        lines += [f"  {name:18} {n}" for name, n in sorted(foundry.journal_pages.items())]
+    reasons = Counter(foundry.skipped_documents)
+    if foundry.skipped_types:
+        types = ", ".join(f"{t} {n}" for t, n in foundry.skipped_types.most_common())
+        reasons[f"of a type that is not indexed ({types})"] = sum(foundry.skipped_types.values())
+    if reasons:
+        lines.append(
+            f"Left out {sum(reasons.values())} Foundry documents and journal pages that are "
+            "not indexed:"
+        )
+        lines += [f"  {n:5} {reason}" for reason, n in reasons.most_common()]
+    unparsed = sum(foundry.skipped_files.values())
+    if unparsed:
+        which = "which is left out" if unparsed == 1 else "which are left out"
+        lines.append(
+            f"Could not use {count(unparsed, 'Foundry pack file', 'Foundry pack files')}, {which}:"
+        )
+        lines += [f"  {n:5} {reason}" for reason, n in foundry.skipped_files.most_common()]
+    if aon and aon.skipped_files:
+        n = len(aon.skipped_files)
+        missing = "its category is" if n == 1 else "their categories are"
+        lines.append(
+            f"Could not use {count(n, 'AON cache file', 'AON cache files')}; {missing} missing "
+            "from the index:"
+        )
+        lines += [f"  {name:18} {reason}" for name, reason in sorted(aon.skipped_files.items())]
+    if aon and aon.malformed:
+        n = sum(aon.malformed.values())
+        lines.append(f"Ignored {count(n, 'malformed AON document', 'malformed AON documents')}:")
+        lines += [f"  {cat:18} {n}" for cat, n in sorted(aon.malformed.items())]
+    bare = sum(foundry.no_description.values())
+    if bare:
+        by_category = ", ".join(f"{cat} {n}" for cat, n in foundry.no_description.most_common())
+        lines.append(
+            f"Indexed {count(bare, 'Foundry entry that has', 'Foundry entries that have')} "
+            f"no description text ({by_category})"
+        )
     return lines
 
 

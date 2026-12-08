@@ -26,7 +26,8 @@ def _corpus(tmp_path: Path) -> tuple[Path, Path, Path]:
     """Packs, AON caches and link caches that exercise every late decision of a build.
 
     Former names on Foundry and AON entries, a pointer that resolves, one whose
-    target is missing, one whose target is ambiguous, and a duplicated id.
+    target is missing, one whose target is ambiguous, and two packs that share
+    a Foundry id.
     """
     packs = tmp_path / "packs"
     docs = [
@@ -36,7 +37,7 @@ def _corpus(tmp_path: Path) -> tuple[Path, Path, Path]:
         ("classes", "c1", "Champion", "class"),
         ("classes", "c2", "Twin", "class"),
         ("classes", "c3", "Twin", "class"),
-        # The same document twice: the later one replaces the earlier.
+        # Two packs with a document of the same name and Foundry id.
         ("feats", "f1", "Shove", "feat"),
         ("feats-copy", "f1", "Shove", "feat"),
     ]
@@ -184,7 +185,10 @@ def test_a_build_in_chunks_gives_the_index_the_one_shot_build_gave(
     assert by_name["Spellshape"][11] == "Metamagic"
     assert json.loads(by_name["Divine Ally"][12])["name"] == "Champion"
     assert by_name["Two Of Them"][12] is None and by_name["Nowhere"][12] is None
-    assert len([row for row in expected["rows"] if row[2] == "Shove"]) == 1
+    assert [row[1] for row in expected["rows"] if row[2] == "Shove"] == [
+        "feat:shove-f1",
+        "feat:shove-f1-feats-copy",
+    ]
 
     monkeypatch.setattr(db, "INSERT_CHUNK_SIZE", chunk_size)
     cfg = Config(data_dir=tmp_path / "data")
@@ -192,7 +196,6 @@ def test_a_build_in_chunks_gives_the_index_the_one_shot_build_gave(
     counts = build_index(cfg, _sources(tmp_path / "new"), pointers=report)
 
     assert _contents(cfg.db_path) == expected
-    # Every entry read is counted, the replaced duplicate included, as before.
     assert counts == {"spell": 3, "class": 3, "feat": 2, "class-feature": 3, "trait": 2}
     assert report.attached == {"Champion": 1}
     assert report.dropped == {"target is not in the index": 1, "target name is not unique": 1}
@@ -267,9 +270,9 @@ def test_foundry_source_streams_and_reports_its_former_names_afterwards(tmp_path
     source = FoundrySource(packs, build_link_index(links))
     streamed = list(source.stream_entries())
     assert all(entry.former_names == () for entry in streamed)
-    late = source.late_former_names()
+    late = source.late_updates()
     (barrage,) = [e for e in streamed if e.name == "Force Barrage"]
-    assert late == {barrage.id: ("Magic Missile",)}
+    assert late == {barrage.id: {"former_names": ("Magic Missile",)}}
     assert source.former_names == {"spell": 1}
     # The complete entries, for callers that want them whole.
     whole = list(source.iter_entries())
@@ -301,5 +304,120 @@ def test_a_source_that_only_iterates_still_builds(tmp_path):
         row = db.get_by_name(conn, "Older")
         assert row["name"] == "Old"
         assert db.row_remastered_in(row).name == "Champion"
+    finally:
+        conn.close()
+
+
+def test_a_later_entry_with_the_id_of_an_earlier_one_replaces_it(tmp_path):
+    class SameIdTwice(Source):
+        def iter_entries(self) -> Iterator[Entry]:
+            for text, pointer in (
+                ("first", RemasteredIn(name="Champion", category="class")),
+                ("second", None),
+            ):
+                yield Entry(
+                    id="class-feature:x",
+                    name="X",
+                    category="class-feature",
+                    traits=(),
+                    level=None,
+                    source_book=None,
+                    text=text,
+                    raw_json="{}",
+                    remastered_in=pointer,
+                )
+
+    packs, _, _ = _corpus(tmp_path)
+    cfg = Config(data_dir=tmp_path / "data")
+    counts = build_index(cfg, [FoundrySource(packs), SameIdTwice()])
+    # Counted as read twice; the index holds the one that came last, whole.
+    assert counts["class-feature"] == 2
+    conn = db.connect(cfg.db_path)
+    try:
+        (row,) = db.find_by_name(conn, "X")
+        assert (row["text"], row["remastered_in"]) == ("second", None)
+    finally:
+        conn.close()
+
+
+def test_two_packs_sharing_a_foundry_id_are_both_indexed(tmp_path):
+    packs, _, _ = _corpus(tmp_path)
+    source = FoundrySource(packs)
+    cfg = Config(data_dir=tmp_path / "data")
+    counts = build_index(cfg, [source])
+    conn = db.connect(cfg.db_path)
+    try:
+        rows = db.find_by_name(conn, "Shove")
+        assert sorted(row["text"] for row in rows) == [
+            "Shove text from feats-copy.",
+            "Shove text from feats.",
+        ]
+        # What the build reports is what the index holds.
+        assert conn.execute("SELECT count(*) FROM entries").fetchone()[0] == sum(counts.values())
+    finally:
+        conn.close()
+    assert source.shared_ids == {"feat": 1}
+    assert any("id of their own" in line for line in build_mod.foundry_report_lines(source))
+
+
+def test_a_class_feature_gets_the_page_of_its_class_and_a_pointer_to_it_uses_that(tmp_path):
+    # The page is known only once the class documents have been read, so it is
+    # a late update; a pointer at the feature must carry the page, not the
+    # search link the feature was first written with.
+    packs = tmp_path / "packs"
+    for pack, doc in (
+        ("classes", {"_id": "c1", "name": "Champion", "type": "class", "system": {}}),
+        (
+            "classfeatures",
+            {
+                "_id": "k1",
+                "name": "Blessing",
+                "type": "feat",
+                "system": {"category": "classfeature", "traits": {"value": ["champion"]}},
+            },
+        ),
+    ):
+        folder = packs / "pf2e" / pack
+        folder.mkdir(parents=True)
+        (folder / "doc.json").write_text(json.dumps(doc), encoding="utf-8")
+    links = tmp_path / "links"
+    links.mkdir()
+    (links / "class.json").write_text(
+        json.dumps([{"id": "class-56", "name": "Champion", "url": "/Classes.aspx?ID=56"}]),
+        encoding="utf-8",
+    )
+
+    class Legacy(Source):
+        def iter_entries(self) -> Iterator[Entry]:
+            yield Entry(
+                id="rules:old",
+                name="Old",
+                category="rules",
+                traits=(),
+                level=None,
+                source_book=None,
+                text="Legacy.",
+                raw_json="{}",
+                remastered_in=RemasteredIn(name="blessing", category="class-feature"),
+            )
+
+    cfg = Config(data_dir=tmp_path / "data")
+    build_index(cfg, [Legacy(), FoundrySource(packs, build_link_index(links))])
+    conn = db.connect(cfg.db_path)
+    try:
+        page = "https://2e.aonprd.com/Classes.aspx?ID=56"
+        assert db.get_by_name(conn, "Blessing")["source_url"] == page
+        pointer = db.row_remastered_in(db.get_by_name(conn, "Old"))
+        assert (pointer.name, pointer.source_url) == ("Blessing", page)
+    finally:
+        conn.close()
+
+
+def test_an_update_of_any_other_field_is_refused(tmp_path):
+    conn = db.connect(tmp_path / "x.db")
+    try:
+        db.create_schema(conn)
+        with pytest.raises(ValueError, match="text"):
+            db.update_entries(conn, {"feat:x": {"text": "rewritten"}})
     finally:
         conn.close()

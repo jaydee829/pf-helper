@@ -226,20 +226,28 @@ def add_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
         del rows
 
 
-def set_former_names(conn: sqlite3.Connection, names: Mapping[str, Iterable[str]]) -> None:
-    """Record former names for entries already written with `add_entries`.
+def update_entries(conn: sqlite3.Connection, updates: Mapping[str, Mapping[str, object]]) -> None:
+    """Change fields of entries already written with `add_entries`.
 
-    For a source that can only tell what an entry used to be called once it
-    has read every entry. Not committed; see `finish_entries`.
+    For what a source can only tell about an entry once it has read every
+    entry. Not committed; see `finish_entries`.
 
     Args:
         conn: A connection opened with `connect`.
-        names: The former names, by entry id. They replace any the entry has.
+        updates: By entry id, the `Entry` fields to replace and their values:
+            `former_names` (the names, which replace any the entry has) and
+            `source_url`.
+
+    Raises:
+        ValueError: An update names any other field.
     """
-    conn.executemany(
-        "UPDATE entries SET former_names = ? WHERE id = ?",
-        [(_FORMER_NAME_SEP.join(former), entry_id) for entry_id, former in names.items()],
-    )
+    for entry_id, fields in updates.items():
+        for field, value in fields.items():
+            if field == "former_names":
+                value = _FORMER_NAME_SEP.join(value)  # type: ignore[arg-type]
+            elif field != "source_url":
+                raise ValueError(f"cannot update {field!r} of an entry after it is written")
+            conn.execute(f"UPDATE entries SET {field} = ? WHERE id = ?", (value, entry_id))
 
 
 def set_remastered_in(conn: sqlite3.Connection, pointers: Mapping[str, RemasteredIn]) -> None:

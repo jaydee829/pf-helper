@@ -1,4 +1,4 @@
-"""Content sources. v1: FoundrySource over a cloned foundryvtt/pf2e checkout."""
+"""Content sources: the Foundry PF2e compendium and the cached Archives of Nethys data."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 from pf_helper.ingest.aon_clean import clean_aon
 from pf_helper.ingest.clean import clean_text, missing_localize_keys
+from pf_helper.ingest.errors import IngestError
 from pf_helper.ingest.extract import extract_stats
 from pf_helper.ingest.readahead import read_files
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
@@ -46,8 +47,79 @@ CATEGORY_MAP: dict[str, str] = {
     "kit": "equipment",
 }
 
+# Foundry files class features and ancestry features as `feat` documents and tells
+# them apart by `system.category`. These kinds have a category of their own here;
+# an ancestry feature goes where heritages already go. Every other kind stays a
+# feat: the true feats, and deity boons and curses, Pathfinder Society boons and
+# mythic callings, which no category fits.
+FEAT_KIND_CATEGORY: dict[str, str] = {
+    "classfeature": "class-feature",
+    "ancestryfeature": "ancestry",
+}
+
+
+@dataclass(frozen=True)
+class JournalSelection:
+    """Which pages of one Foundry journal are indexed, each as a `rules` entry.
+
+    Attributes:
+        pages: Names of the pages to index. None means every page that has text.
+        skip: Names of pages to leave out when `pages` is None, such as a
+            table of contents.
+        link_category: The AON link category in which a page's name is the name
+            of its page on Archives of Nethys ("class" for the Classes journal),
+            or None when the pages have no counterpart there.
+    """
+
+    pages: frozenset[str] | None = None
+    skip: frozenset[str] = frozenset()
+    link_category: str | None = None
+
+    def selects(self, page_name: str) -> bool:
+        """Whether the page of this name is one to index."""
+        if self.pages is not None:
+            return page_name in self.pages
+        return page_name not in self.skip
+
+
+# Foundry journals to index, by name. A journal is here because most of what its
+# pages say is in no other entry; one that is not here (Archetypes, Domains, the
+# card decks) is counted as left out. Measured against the index, 2026-12:
+# Archetypes and Domains restate the AON `archetype` and `domain` entries, and
+# 48 of the 61 GM Screen pages are navigation or repeat AON `rules` and `trait`
+# text almost word for word, so only the condensed reference pages are named.
+JOURNALS: dict[str, JournalSelection] = {
+    "Remaster Changes": JournalSelection(),
+    "GM Screen": JournalSelection(
+        pages=frozenset(
+            {
+                "Basic Actions",
+                "Conditions",
+                "DCs by Level",
+                "Death, Dying and Unconscious",
+                "Detecting Creatures",
+                "Environmental Damage",
+                "Exploration Activities",
+                "Hero Points",
+                "Monster Adjustments",
+                "Skill Actions",
+                "Specific Skill DCs",
+                "Terrain and Cover",
+                "Treat Wounds",
+            }
+        )
+    ),
+    # The only place the index has a class's Hit Points, proficiencies and level
+    # table, or an ancestry's Hit Points, Speed, boosts and languages.
+    "Classes": JournalSelection(link_category="class"),
+    "Ancestries": JournalSelection(skip=frozenset({"Index"}), link_category="ancestry"),
+}
+
 # AON Elasticsearch categories to ingest (those the Foundry compendium lacks).
 # Adding one here (plus a matching Category enum value) is all that's needed.
+# Two are shared: Foundry's class features are `class-feature` entries too (see
+# `AonSource` for which copy is kept), and selected Foundry journal pages are
+# `rules` entries.
 # Note: AON "heritage" is its own category here, whereas FoundrySource maps
 # Foundry's heritage docs to "ancestry" -- so heritages can appear under both.
 AON_CATEGORIES: tuple[str, ...] = (
@@ -127,21 +199,29 @@ class Source(ABC):
         """Yield the entries one at a time, for a build that must not hold them all.
 
         The same entries as `iter_entries`, in the same order, except that a
-        source may leave out former names it can only work out once it has
-        read every entry; those are in `late_former_names` afterwards.
+        source may leave out what it can only work out once it has read every
+        entry; that is in `late_updates` afterwards.
         """
         return self.iter_entries()
 
-    def late_former_names(self) -> Mapping[str, tuple[str, ...]]:
-        """Former names `stream_entries` could not attach, by entry id.
+    def late_updates(self) -> Mapping[str, Mapping[str, object]]:
+        """What `stream_entries` could not put on its entries, by entry id.
 
-        Only meaningful once `stream_entries` has been read to the end.
+        Returns:
+            For each entry that needs one, the `Entry` fields to replace and
+            their values. Only `former_names` and `source_url` may be given.
+            Only meaningful once `stream_entries` has been read to the end.
         """
         return {}
 
 
 class FoundrySource(Source):
     """Walks `<root>/pf2e/<pack>/**/*.json` and yields cleaned Entries.
+
+    A document becomes an entry when its `type` is in `CATEGORY_MAP`; a `feat`
+    document of a kind in `FEAT_KIND_CATEGORY` goes to that category instead.
+    A journal named in `JOURNALS` gives one `rules` entry per selected page.
+    Everything else is left out and counted.
 
     Foundry renamed remastered entries in place, so the compendium no longer
     knows that Force Barrage was Magic Missile. Where the AON link index does,
@@ -158,6 +238,17 @@ class FoundrySource(Source):
             entries needed in the most recent pass (directly, or through
             another translation) and the table did not have, with how many
             entries needed each.
+        skipped_files: Pack files the most recent pass could not parse, by reason.
+        skipped_types: Documents left out because their `type` is not indexed,
+            by type.
+        skipped_documents: Documents and journal pages left out for any other
+            reason, by reason.
+        no_description: Entries indexed although their description is empty,
+            per category. Creatures and hazards are all here: what they have
+            is a statblock.
+        journal_pages: Journal pages indexed, by journal name.
+        shared_ids: Entries given an id of their own because an earlier entry
+            of the most recent pass had the id they would have had, per category.
     """
 
     def __init__(
@@ -173,38 +264,178 @@ class FoundrySource(Source):
         self.former_names: Counter[str] = Counter()
         self.former_names_skipped: Counter[str] = Counter()
         self.missing_translations: Counter[str] = Counter()
-        # (id, category, name slug) of each entry of the most recent pass.
-        self._read: list[tuple[str, str, str]] = []
+        self.skipped_files: Counter[str] = Counter()
+        self.skipped_types: Counter[str] = Counter()
+        self.skipped_documents: Counter[str] = Counter()
+        self.no_description: Counter[str] = Counter()
+        self.journal_pages: Counter[str] = Counter()
+        self.shared_ids: Counter[str] = Counter()
+        # Class slug -> slugs of the item names its class document grants.
+        self._grants: dict[str, set[str]] = {}
+        self._class_features: frozenset[tuple[str, str]] | None = None
+        # What the most recent pass keeps of each entry in place of the entry:
+        # (id, category, name slug), and for a class feature its traits and licence.
+        self._seen: list[tuple[str, str, str]] = []
+        self._features: list[tuple[str, str, tuple[str, ...], str | None]] = []
+        self._late: dict[str, dict[str, object]] = {}
 
     def iter_entries(self) -> Iterator[Entry]:
+        """Read the packs and yield their entries, each one complete.
+
+        Holds every entry until the last has been read. A build uses
+        `stream_entries` and `late_updates` instead.
+
+        Raises:
+            IngestError: The packs folder is missing, or nothing in it can be
+                indexed. Either means the layout this class expects is not the
+                one on disk, and a build that carried on would hold AON's
+                entries alone.
+        """
         entries = list(self.stream_entries())
-        former_names = self.late_former_names()
         for entry in entries:
-            names = former_names.get(entry.id)
-            yield replace(entry, former_names=names) if names else entry
+            changes = self._late.get(entry.id)
+            yield replace(entry, **changes) if changes else entry
+
+    def class_features(self) -> frozenset[tuple[str, str]]:
+        """The class features this source supplies in their current wording.
+
+        Returns:
+            (class, feature name) pairs, both normalized, from the most recent
+            pass; the packs are read now if there has not been one. A feature
+            belongs to the classes among its traits and to the classes whose
+            document grants it. One Foundry marks OGL is left out, so that it
+            never stands in for the remastered text of another source.
+
+        Raises:
+            IngestError: See `iter_entries`.
+        """
+        if self._class_features is None:
+            for _ in self.stream_entries():
+                pass
+        return self._class_features or frozenset()
 
     def stream_entries(self) -> Iterator[Entry]:
-        # Entries carry their whole document, so holding them all is holding
-        # the compendium. What an entry used to be called depends on every
-        # other entry's name, so it is settled afterwards from these keys.
+        """Read the packs and yield each entry as soon as its file is read.
+
+        Entries carry their whole document, so holding them all is holding the
+        compendium. Two things about an entry depend on every other entry (the
+        names it used to have, and for a class feature the page of its class);
+        they are left off here and are in `late_updates` once this is exhausted.
+
+        Raises:
+            IngestError: See `iter_entries`. That nothing can be indexed is
+                known, and raised, only at the end.
+        """
         self.missing_translations = Counter()
-        self._read = []
+        self.skipped_files = Counter()
+        self.skipped_types = Counter()
+        self.skipped_documents = Counter()
+        self.no_description = Counter()
+        self.journal_pages = Counter()
+        self.shared_ids = Counter()
+        self._grants = {}
+        self._seen = []
+        self._features = []
+        self._late = {}
+        if not self.packs_root.is_dir():
+            raise IngestError(
+                f"The Foundry PF2e data has no `pf2e` packs folder: {self.packs_root} is "
+                f"missing. {self._layout_advice()}"
+            )
+        files = 0
+        ids: set[str] = set()
         paths = (
             path for path in sorted(self.packs_root.rglob("*.json")) if path.name != "_folders.json"
         )
         for path, raw in read_files(paths):
-            entry = self._load(path, raw)
-            if entry is not None:
-                self._read.append((entry.id, entry.category, _slug(entry.name)))
+            files += 1
+            for entry in self._load(path, raw):
+                if entry.id in ids:
+                    entry = replace(entry, id=self._id_of_its_own(entry, path, ids))
+                ids.add(entry.id)
+                slug = _slug(entry.name)
+                self._seen.append((entry.id, entry.category, slug))
+                if entry.category == "class-feature":
+                    self._features.append((entry.id, slug, entry.traits, entry.license))
                 yield entry
+        if not self._seen:
+            raise IngestError(self._nothing_indexed(files))
+        self._settle()
 
-    def late_former_names(self) -> dict[str, tuple[str, ...]]:
-        by_name = self._former_names([(category, slug) for _, category, slug in self._read])
-        return {
-            entry_id: by_name[(category, slug)]
-            for entry_id, category, slug in self._read
-            if (category, slug) in by_name
-        }
+    def _id_of_its_own(self, entry: Entry, path: Path, ids: set[str]) -> str:
+        """An id for an entry whose usual id an earlier entry already has.
+
+        A Foundry `_id` is unique within a pack, not across the compendium: an
+        adventure's bestiary may carry its own version of a creature under the
+        `_id` and name the rulebook's version has. Both are entries, and an
+        index keyed on the shared id would keep only the one read last.
+        """
+        self.shared_ids[entry.category] += 1
+        pack = _slug(path.parent.relative_to(self.packs_root).as_posix())
+        candidate = f"{entry.id}-{pack}"
+        n = 2
+        while candidate in ids:
+            candidate = f"{entry.id}-{pack}-{n}"
+            n += 1
+        return candidate
+
+    def late_updates(self) -> dict[str, dict[str, object]]:
+        return self._late
+
+    def _settle(self) -> None:
+        """Work out what depended on the whole pass, from what was kept of each entry."""
+        granted_by: dict[str, set[str]] = {}
+        for class_slug, names in self._grants.items():
+            for name in names:
+                granted_by.setdefault(name, set()).add(class_slug)
+        former_names = self._former_names([(category, slug) for _, category, slug in self._seen])
+        late: dict[str, dict[str, object]] = {}
+        for entry_id, category, slug in self._seen:
+            names = former_names.get((category, slug))
+            if names:
+                late[entry_id] = {"former_names": names}
+        current: set[tuple[str, str]] = set()
+        for entry_id, slug, traits, license in self._features:
+            classes = set(traits) | granted_by.get(slug, set())
+            if license != LICENSE_OGL:
+                current.update((_slug(c), slug) for c in classes)
+            url = self._class_page(classes)
+            if url:
+                late.setdefault(entry_id, {})["source_url"] = url
+        self._class_features = frozenset(current)
+        self._late = late
+
+    def _nothing_indexed(self, files: int) -> str:
+        if not files:
+            found = f"Found no pack files under {self.packs_root}."
+        else:
+            seen = self.skipped_files + self.skipped_documents
+            seen.update({f"type {t}": n for t, n in self.skipped_types.items()})
+            listed = ", ".join(f"{reason}: {n}" for reason, n in seen.most_common(8))
+            found = (
+                f"Read {files} file{'s' if files != 1 else ''} under {self.packs_root} and "
+                f"none of them is a document this version indexes ({listed})."
+            )
+        return f"{found} {self._layout_advice()}"
+
+    def _layout_advice(self) -> str:
+        return (
+            "Either the download is incomplete or the layout of the Foundry repository has "
+            f"changed. Delete the Foundry PF2e download that {self.packs_root.parent} is "
+            "part of and run this again to fetch it afresh; if this message comes back, "
+            "pf-helper needs an update for the new layout. The index was not changed."
+        )
+
+    def _class_page(self, classes: set[str]) -> str | None:
+        """The AON page of a class feature's class, when it has exactly one class.
+
+        AON has no page per class feature: its own link for one is the page of
+        the class. A feature several classes share has no single such page.
+        """
+        if self._link_index is None:
+            return None
+        urls = {self._link_index.url_for("class", name) for name in classes} - {None}
+        return next(iter(urls)) if len(urls) == 1 else None
 
     def _former_names(self, names: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[str, ...]]:
         self.former_names = Counter()
@@ -232,8 +463,8 @@ class FoundrySource(Source):
                 self.former_names[category] += len(usable)
         return attached
 
-    def _load(self, path: Path, raw: bytes | OSError | None = None) -> Entry | None:
-        """Turn one compendium file into an entry, or None if it is not one.
+    def _load(self, path: Path, raw: bytes | OSError | None = None) -> list[Entry]:
+        """Turn one compendium file into its entries; none if it is not indexed.
 
         Args:
             path: The file.
@@ -247,38 +478,125 @@ class FoundrySource(Source):
                 raise raw
             doc = json.loads(raw.decode("utf-8"))
         except OSError:
-            return None
-        except json.JSONDecodeError:
-            return None
+            self.skipped_files["could not be read"] += 1
+            return []
+        except ValueError:
+            # JSONDecodeError, and UnicodeDecodeError from a file that is not UTF-8.
+            self.skipped_files["not valid JSON"] += 1
+            return []
         if not isinstance(doc, dict):
-            return None  # skip top-level JSON arrays (not Foundry documents)
+            self.skipped_documents["not a single document"] += 1
+            return []
         doc_type = doc.get("type")
-        category = CATEGORY_MAP.get(doc_type)
-        if category is None or "name" not in doc or "_id" not in doc:
-            return None
-        system = doc.get("system", {})
+        if not isinstance(doc_type, str):
+            # Journals and roll tables are the two kinds of document without a type.
+            if isinstance(doc.get("pages"), list):
+                return self._journal_entries(doc)
+            reason = "roll table" if isinstance(doc.get("results"), list) else "no document type"
+            self.skipped_documents[reason] += 1
+            return []
+        base_category = CATEGORY_MAP.get(doc_type)
+        if base_category is None:
+            self.skipped_types[doc_type] += 1
+            return []
+        if not isinstance(doc.get("name"), str) or not isinstance(doc.get("_id"), str):
+            self.skipped_documents["no name or no id"] += 1
+            return []
+        system = doc.get("system") or {}
+        category = base_category
+        if doc_type == "feat":
+            category = FEAT_KIND_CATEGORY.get(system.get("category"), base_category)
+        elif doc_type == "class":
+            granted = (system.get("items") or {}).values()
+            self._grants[_slug(doc["name"])] = {
+                _slug(item["name"])
+                for item in granted
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
         html = (system.get("description") or {}).get("value", "")
         name = doc["name"]
         self.missing_translations.update(missing_localize_keys(html, self._translations))
+        text = clean_text(html, self._translations)
+        if not text:
+            self.no_description[category] += 1
         exact = self._link_index.url_for(category, name) if self._link_index else None
         source_url = exact or f"https://2e.aonprd.com/Search.aspx?q={quote_plus(name)}"
-        return Entry(
-            # Human-readable slug plus the Foundry _id, which is unique within the
-            # compendium. The _id suffix prevents same-name/same-category documents
-            # (e.g. creature variants across books) from colliding on the primary
-            # key and being silently dropped at build time. Lookups are by name.
-            id=f"{category}:{_slug(doc['name'])}-{doc['_id']}",
-            name=doc["name"],
-            category=category,
-            traits=tuple((system.get("traits") or {}).get("value") or []),
-            level=_extract_level(system),
-            source_book=_extract_source(system),
-            license=_extract_license(system),
-            text=clean_text(html, self._translations),
-            raw_json=json.dumps(doc, separators=(",", ":")),
-            stats=extract_stats(category, system),
-            source_url=source_url,
-        )
+        return [
+            Entry(
+                # Human-readable slug plus the Foundry _id, which is unique within the
+                # compendium. The _id suffix prevents same-name/same-category documents
+                # (e.g. creature variants across books) from colliding on the primary
+                # key and being silently dropped at build time. Lookups are by name.
+                id=f"{category}:{_slug(doc['name'])}-{doc['_id']}",
+                name=doc["name"],
+                category=category,
+                traits=tuple((system.get("traits") or {}).get("value") or []),
+                level=_extract_level(system),
+                source_book=_extract_source(system),
+                license=_extract_license(system),
+                text=text,
+                raw_json=json.dumps(doc, separators=(",", ":")),
+                # By the document's type, not its category: a class feature is
+                # laid out as a feat and keeps a feat's header.
+                stats=extract_stats(base_category, system),
+                source_url=source_url,
+            )
+        ]
+
+    def _journal_entries(self, doc: dict) -> list[Entry]:
+        journal = doc.get("name")
+        selection = JOURNALS.get(journal) if isinstance(journal, str) else None
+        if selection is None:
+            self.skipped_documents["journal not selected"] += 1
+            return []
+        entries: list[Entry] = []
+        for page in doc["pages"]:
+            if not (
+                isinstance(page, dict)
+                and isinstance(page.get("name"), str)
+                and isinstance(page.get("_id"), str)
+            ):
+                self.skipped_documents["journal page with no name or no id"] += 1
+                continue
+            page_name = page["name"]
+            if not selection.selects(page_name):
+                self.skipped_documents["journal page not selected"] += 1
+                continue
+            content = page.get("text")
+            html = content.get("content") if isinstance(content, dict) else None
+            html = html if isinstance(html, str) else ""
+            text = clean_text(html, self._translations)
+            if not text:
+                # Heading pages and image pages: a name with nothing under it.
+                self.skipped_documents["journal page with no text"] += 1
+                continue
+            self.missing_translations.update(missing_localize_keys(html, self._translations))
+            # A page name alone ("Feats", "Conditions") says too little and would
+            # collide with the AON rules section of the same name.
+            name = journal if page_name == journal else f"{journal}: {page_name}"
+            url = None
+            if self._link_index and selection.link_category:
+                url = self._link_index.url_for(selection.link_category, page_name)
+            self.journal_pages[journal] += 1
+            entries.append(
+                Entry(
+                    id=f"rules:{_slug(name)}-{page['_id']}",
+                    name=name,
+                    category="rules",
+                    traits=(),
+                    level=None,
+                    # A journal is Foundry's own compilation: it names no book
+                    # and carries no licence field.
+                    source_book=None,
+                    license=None,
+                    text=text,
+                    raw_json=json.dumps({"journal": journal, **page}, separators=(",", ":")),
+                    # No search link as a fallback: a search of AON for "Feats"
+                    # does not lead to this text.
+                    source_url=url or "",
+                )
+            )
+        return entries
 
 
 # AON pairs legacy and remastered `rules` pages section by section, and the
@@ -301,6 +619,12 @@ class AonReport:
         pointer_unresolved: Kept legacy documents given no pointer to a
             remastered entry, by reason. The build drops further pointers whose
             target is not in the index; those are counted there.
+        foundry_duplicates: Skipped; the Foundry source supplies the same
+            class feature for the same class.
+        skipped_files: Cache files that could not be used, with the reason.
+            Every entry of such a file's category is missing from the index.
+        malformed: Documents in a cache file that are not usable AON
+            documents, by the file's category.
     """
 
     duplicates: Counter[str] = field(default_factory=Counter)
@@ -308,6 +632,9 @@ class AonReport:
     kept_legacy: Counter[str] = field(default_factory=Counter)
     former_names: Counter[str] = field(default_factory=Counter)
     pointer_unresolved: Counter[str] = field(default_factory=Counter)
+    foundry_duplicates: Counter[str] = field(default_factory=Counter)
+    skipped_files: dict[str, str] = field(default_factory=dict)
+    malformed: Counter[str] = field(default_factory=Counter)
 
     @property
     def skipped(self) -> Counter[str]:
@@ -333,18 +660,30 @@ class AonSource(Source):
     under its own name and says where the current rules are. The build keeps
     the pointer only if its target is in the index.
 
+    Class features also come from Foundry. Given the Foundry source, a current
+    AON class feature is left out when Foundry supplies a feature of that name
+    for the same class, as Foundry's copy is the one indexed in every category
+    the two share. AON's copy stays when Foundry's is marked OGL, and a kept
+    legacy document always stays: it is the only copy of that text.
+
     Attributes:
         report: Counts from the most recent `iter_entries` pass.
     """
 
-    def __init__(self, aon_dir: str | Path, link_index: AonLinkIndex | None = None):
+    def __init__(
+        self,
+        aon_dir: str | Path,
+        link_index: AonLinkIndex | None = None,
+        foundry: FoundrySource | None = None,
+    ):
         self.aon_dir = Path(aon_dir)
         self._link_index = link_index
+        self._foundry = foundry
         self.report = AonReport()
 
     def iter_entries(self) -> Iterator[Entry]:
-        docs = list(self._iter_docs())
         self.report = AonReport()
+        docs = list(self._iter_docs())
         skip, former_names, pointers = self._plan(docs)
         for position, doc in enumerate(docs):
             if position in skip:
@@ -361,18 +700,23 @@ class AonSource(Source):
             try:
                 docs = json.loads(path.read_text(encoding="utf-8"))
             except OSError:
+                self.report.skipped_files[path.name] = "could not be read"
                 continue
             except ValueError:
                 # Covers JSONDecodeError and UnicodeDecodeError from a corrupt
                 # or partially-written cache file -- skip it rather than crash.
+                self.report.skipped_files[path.name] = "not valid JSON"
                 continue
             if not isinstance(docs, list):
+                self.report.skipped_files[path.name] = "not a list of documents"
                 continue
             for doc in docs:
                 if isinstance(doc, dict) and all(
                     isinstance(doc.get(key), str) and doc[key] for key in ("name", "category", "id")
                 ):
                     yield doc
+                else:
+                    self.report.malformed[category] += 1
 
     def _pointer(self, targets: tuple[str, ...]) -> RemasteredIn | None:
         """Where a kept legacy document's `remaster_id` leads, if to one place."""
@@ -408,15 +752,24 @@ class AonSource(Source):
             if isinstance(doc.get("class"), str):
                 live_class_features.add((doc["category"], doc["class"], _slug(doc["name"])))
 
+        in_foundry = self._foundry.class_features() if self._foundry else frozenset()
         skip: set[int] = set()
         pointers: dict[int, RemasteredIn] = {}
         # (category, old name slug) -> {replacement id: old name as written}
         claims: dict[tuple[str, str], dict[str, str]] = {}
         for position, doc in enumerate(docs):
             targets = remaster_targets(doc)
-            if not targets:
-                continue
             category, old = doc["category"], _slug(doc["name"])
+            if not targets:
+                of_class = doc.get("class")
+                if (
+                    category == "class-feature"
+                    and isinstance(of_class, str)
+                    and (_slug(of_class), old) in in_foundry
+                ):
+                    skip.add(position)
+                    self.report.foundry_duplicates[category] += 1
+                continue
             replacements = [live[t] for t in targets if t in live]
             if replacements:
                 skip.add(position)
