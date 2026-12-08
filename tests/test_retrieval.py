@@ -214,3 +214,140 @@ def test_retriever_serves_an_index_built_before_remastered_in(tmp_path):
         assert (hit.name, hit.license, hit.remastered_in) == ("Divine Ally", "OGL", None)
     finally:
         r.close()
+
+
+# --- fetching the hit a search found, and saying when a name is shared (#9) ---
+
+
+def _namesake_retriever(tmp_path, extra: int = 0) -> Fts5Retriever:
+    from pf_helper.models import Entry
+    from pf_helper.store import db
+
+    def entry(entry_id: str, name: str, category: str, license: str | None, **kw) -> Entry:
+        return Entry(
+            id=entry_id,
+            name=name,
+            category=category,
+            traits=(),
+            level=kw.pop("level", None),
+            source_book=kw.pop("source_book", None),
+            text=f"Text of {entry_id}.",
+            raw_json="{}",
+            license=license,
+            **kw,
+        )
+
+    entries = [
+        entry(
+            "feat:swim-old",
+            "Swim",
+            "feat",
+            "OGL",
+            level=1,
+            source_book="Absalom",
+            source_url="https://x/feat",
+        ),
+        entry("action:swim", "Swim", "action", "ORC", source_book="Player Core"),
+        entry("rules:swim-a", "Swim", "rules", None),
+        entry("rules:swim-b", "Swim", "rules", "ORC"),
+        entry("spell:heal", "Heal", "spell", "ORC"),
+    ]
+    entries += [entry(f"rules:crowd-{i}", "Crowd", "rules", "ORC") for i in range(extra)]
+    path = tmp_path / "pf2e.db"
+    conn = db.connect(path)
+    try:
+        db.create_schema(conn)
+        db.insert_entries(conn, entries)
+    finally:
+        conn.close()
+    return Fts5Retriever(path)
+
+
+def test_every_search_hit_can_be_fetched_by_its_id(tmp_path):
+    r = _namesake_retriever(tmp_path)
+    try:
+        hits = r.search("swim", category=None, limit=10)
+        assert len(hits) == 4
+        for hit in hits:
+            detail = r.get_by_id(hit.id)
+            assert (detail.id, detail.category) == (hit.id, hit.category)
+            assert detail.text == f"Text of {hit.id}."
+            # The caller named one entry, so there is nothing to disambiguate.
+            assert detail.other_matches == [] and detail.other_match_count == 0
+        assert r.get_by_id("rules:no-such-entry") is None
+    finally:
+        r.close()
+
+
+def test_get_by_name_says_which_other_entries_share_the_name(tmp_path):
+    r = _namesake_retriever(tmp_path)
+    try:
+        detail = r.get("Swim", category=None)
+        assert detail.id == "action:swim"
+        assert [(m.id, m.category) for m in detail.other_matches] == [
+            ("rules:swim-b", "rules"),
+            ("rules:swim-a", "rules"),
+            ("feat:swim-old", "feat"),
+        ]
+        assert detail.other_match_count == 3
+        legacy = detail.other_matches[-1]
+        assert (legacy.name, legacy.level, legacy.source_book, legacy.license) == (
+            "Swim",
+            1,
+            "Absalom",
+            "OGL",
+        )
+        assert legacy.source_url == "https://x/feat"
+        # Following a candidate's id lands on that candidate.
+        assert r.get_by_id(legacy.id).id == "feat:swim-old"
+    finally:
+        r.close()
+
+
+def test_a_category_narrows_the_candidates_and_can_still_leave_several(tmp_path):
+    r = _namesake_retriever(tmp_path)
+    try:
+        detail = r.get("swim", category="rules")
+        assert detail.id == "rules:swim-b"
+        assert [m.id for m in detail.other_matches] == ["rules:swim-a"]
+        alone = r.get("Swim", category="feat")
+        assert alone.id == "feat:swim-old" and alone.other_matches == []
+    finally:
+        r.close()
+
+
+def test_an_unambiguous_name_carries_no_candidates(tmp_path):
+    r = _namesake_retriever(tmp_path)
+    try:
+        detail = r.get("Heal", category=None)
+        assert (detail.id, detail.other_matches, detail.other_match_count) == ("spell:heal", [], 0)
+    finally:
+        r.close()
+
+
+def test_a_crowded_name_lists_a_bounded_number_and_counts_the_rest(tmp_path):
+    from pf_helper.retrieval.base import MAX_OTHER_MATCHES
+
+    r = _namesake_retriever(tmp_path, extra=MAX_OTHER_MATCHES + 6)
+    try:
+        detail = r.get("Crowd", category=None)
+        assert len(detail.other_matches) == MAX_OTHER_MATCHES
+        assert detail.other_match_count == MAX_OTHER_MATCHES + 5
+        # Search puts entries the query names first, so it reaches the rest.
+        hits = r.search("Crowd", category="rules", limit=50)
+        assert {h.id for h in hits} >= {m.id for m in detail.other_matches} | {detail.id}
+        assert len(hits) == MAX_OTHER_MATCHES + 6
+    finally:
+        r.close()
+
+
+def test_old_index_serves_by_id_and_by_name(tmp_path):
+    from tests.test_db import _index_without_new_columns
+
+    r = Fts5Retriever(_index_without_new_columns(tmp_path / "pf2e.db"))
+    try:
+        (hit,) = r.search("fear", category=None, limit=5)
+        assert r.get_by_id(hit.id).name == "Frightened"
+        assert r.get("Frightened", category=None).other_matches == []
+    finally:
+        r.close()
