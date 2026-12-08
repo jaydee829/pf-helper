@@ -367,6 +367,76 @@ def test_pointer_report_lines_stay_quiet_when_there_is_nothing_to_say():
     assert build_mod.pointer_report_lines(build_mod.PointerReport()) == []
 
 
+def _foundry_checkout(cfg: Config, *, with_lang: bool) -> None:
+    """A minimal clone: one glossary action whose description is a translation key."""
+    pack = cfg.foundry_packs_root / "pf2e" / "bestiary-ability-glossary-srd"
+    pack.mkdir(parents=True)
+    doc = {
+        "_id": "9qV49KjZujZnSp6w",
+        "name": "All-Around Vision",
+        "type": "action",
+        "system": {
+            "description": {
+                "value": "<p>@Localize[PF2E.NPC.Abilities.Glossary.AllAroundVision]</p>"
+            }
+        },
+    }
+    (pack / "all-around-vision.json").write_text(json.dumps(doc), encoding="utf-8")
+    if not with_lang:
+        return
+    manifest = {"languages": [{"lang": "en", "path": "lang/en.json"}]}
+    (cfg.foundry_dir / "system.pf2e.json").write_text(json.dumps(manifest), encoding="utf-8")
+    lang = cfg.foundry_dir / "static" / "lang"
+    lang.mkdir(parents=True)
+    glossary = {"AllAroundVision": "<p>This monster can't be flanked.</p>"}
+    table = {"PF2E": {"NPC": {"Abilities": {"Glossary": glossary}}}}
+    (lang / "en.json").write_text(json.dumps(table), encoding="utf-8")
+
+
+def _run_ingest_offline(cfg: Config, monkeypatch) -> None:
+    for fetch in ("_ensure_foundry_repo", "_ensure_aon_cache", "_ensure_aon_link_cache"):
+        monkeypatch.setattr(build_mod, fetch, lambda *args, **kwargs: None)
+    build_mod.run_ingest(cfg)
+
+
+def _indexed_text(cfg: Config, name: str) -> str:
+    conn = db.connect(cfg.db_path)
+    try:
+        return db.get_by_name(conn, name, category="action")["text"]
+    finally:
+        conn.close()
+
+
+def test_ingest_fills_translation_references_from_the_clone(tmp_path, monkeypatch, capsys):
+    cfg = Config(data_dir=tmp_path)
+    _foundry_checkout(cfg, with_lang=True)
+    _run_ingest_offline(cfg, monkeypatch)
+    assert _indexed_text(cfg, "All-Around Vision") == "This monster can't be flanked."
+    out = capsys.readouterr().out
+    assert "No Foundry translation files" not in out
+    assert "translation reference" not in out
+
+
+def test_ingest_of_a_clone_without_translation_files_falls_back_and_says_so(
+    tmp_path, monkeypatch, capsys
+):
+    cfg = Config(data_dir=tmp_path)
+    _foundry_checkout(cfg, with_lang=False)
+    _run_ingest_offline(cfg, monkeypatch)
+    assert _indexed_text(cfg, "All-Around Vision") == "All Around Vision"
+    out = capsys.readouterr().out
+    assert "No Foundry translation files" in out
+    assert "1 translation reference" in out
+
+
+def test_missing_translations_report_counts_all_and_lists_a_sample(tmp_path):
+    source = FoundrySource(tmp_path)
+    source.missing_translations.update({f"PF2E.Key{n:02}": 2 for n in range(12)})
+    lines = build_mod.foundry_report_lines(source)
+    assert lines[0].startswith("Found no text for 24 translation references")
+    assert lines[1:] == [f"  PF2E.Key{n:02}" for n in range(10)] + ["  ... and 2 more"]
+
+
 # --- a build that cannot finish says why in one message (#39) ---
 
 
