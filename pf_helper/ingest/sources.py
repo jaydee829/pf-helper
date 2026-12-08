@@ -21,6 +21,7 @@ from pf_helper.ingest.errors import IngestError
 from pf_helper.ingest.extract import extract_stats
 from pf_helper.ingest.foundry_docs import FoundryDocuments
 from pf_helper.ingest.readahead import read_files
+from pf_helper.ingest.statblock import creature_text, glossary_keys, hazard_text
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
@@ -149,6 +150,10 @@ AON_CATEGORIES: tuple[str, ...] = (
     "vehicle",
 )
 
+# The pack whose documents are the abilities every monster shares (Grab,
+# Knockdown), each of them an `action` entry here.
+GLOSSARY_PACK = "bestiary-ability-glossary-srd"
+
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 # An AON document id, e.g. "class-feature-12". AON also writes "0" into
@@ -233,6 +238,10 @@ class FoundrySource(Source):
     by the text it names. Others pull in another document's text
     (`@Embed[UUID]`); given the document lookup, that text is put in its place.
 
+    A creature or a hazard has no description of that kind. Its text is built
+    from its notes and from the abilities, attacks and spell lists embedded in
+    it (see `statblock`).
+
     Attributes:
         former_names: Former names attached in the most recent pass, per category.
         former_names_skipped: Old names AON offered that were not attached, by reason.
@@ -248,9 +257,9 @@ class FoundrySource(Source):
             by type.
         skipped_documents: Documents and journal pages left out for any other
             reason, by reason.
-        no_description: Entries indexed although their description is empty,
-            per category. Creatures and hazards are all here: what they have
-            is a statblock.
+        no_description: Entries indexed with no text at all, per category:
+            the document has none in any field read here, and what the entry
+            serves is its name and its stat header.
         journal_pages: Journal pages indexed, by journal name.
         shared_ids: Entries given an id of their own because an earlier entry
             of the most recent pass had the id they would have had, per category.
@@ -281,6 +290,7 @@ class FoundrySource(Source):
         # Class slug -> slugs of the item names its class document grants.
         self._grants: dict[str, set[str]] = {}
         self._class_features: frozenset[tuple[str, str]] | None = None
+        self._glossary: frozenset[str] | None = None
         # What the most recent pass keeps of each entry in place of the entry:
         # (id, category, name slug), and for a class feature its traits and licence.
         self._seen: list[tuple[str, str, str]] = []
@@ -343,6 +353,7 @@ class FoundrySource(Source):
         self.journal_pages = Counter()
         self.shared_ids = Counter()
         self._grants = {}
+        self._glossary = None
         self._seen = []
         self._features = []
         self._late = {}
@@ -484,6 +495,29 @@ class FoundrySource(Source):
         )
         return text
 
+    def _glossary_keys(self) -> frozenset[str]:
+        """The translation keys of the glossary abilities that are entries here.
+
+        A creature's Grab refers to the glossary's text by such a key. Only
+        where the glossary ability itself is indexed can the creature give it
+        by name alone; the pack is small, and is read here ahead of its turn
+        because most bestiaries sort before it or after it without order.
+        """
+        if self._glossary is None:
+            keys: set[str] = set()
+            folder = self.packs_root / GLOSSARY_PACK
+            for path in sorted(folder.rglob("*.json")) if folder.is_dir() else []:
+                try:
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(doc, dict) and doc.get("type") in CATEGORY_MAP:
+                    html = (doc.get("system") or {}).get("description") or {}
+                    value = html.get("value") if isinstance(html, dict) else None
+                    keys.update(glossary_keys(value if isinstance(value, str) else ""))
+            self._glossary = frozenset(keys)
+        return self._glossary
+
     def _load(self, path: Path, raw: bytes | OSError | None = None) -> list[Entry]:
         """Turn one compendium file into its entries; none if it is not indexed.
 
@@ -537,9 +571,18 @@ class FoundrySource(Source):
                 for item in granted
                 if isinstance(item, dict) and isinstance(item.get("name"), str)
             }
-        html = (system.get("description") or {}).get("value", "")
         name = doc["name"]
-        text = self._clean(html)
+        embedded = doc.get("items")
+        embedded = embedded if isinstance(embedded, list) else []
+        # By the document's type, not its category: a class feature is laid
+        # out as a feat and keeps a feat's header.
+        stats = extract_stats(base_category, system, embedded)
+        if doc_type == "npc":
+            text = creature_text(doc, self._clean, stats, self._glossary_keys())
+        elif doc_type == "hazard":
+            text = hazard_text(doc, self._clean, self._glossary_keys())
+        else:
+            text = self._clean((system.get("description") or {}).get("value", ""))
         if not text:
             self.no_description[category] += 1
         exact = self._link_index.url_for(category, name) if self._link_index else None
@@ -559,9 +602,7 @@ class FoundrySource(Source):
                 license=_extract_license(system),
                 text=text,
                 raw_json=json.dumps(doc, separators=(",", ":")),
-                # By the document's type, not its category: a class feature is
-                # laid out as a feat and keeps a feat's header.
-                stats=extract_stats(base_category, system),
+                stats=stats,
                 source_url=source_url,
             )
         ]

@@ -738,3 +738,141 @@ def test_foundry_embed_of_a_document_in_a_later_pack_is_resolved(tmp_path):
     (tmp_path / "pf2e" / "class-features" / "M0UnQTqofeg1npcl.json").unlink()
     entries = {e.name: e for e in source.iter_entries()}
     assert entries["Ring It"].text == "M0UnQTqofeg1npcl"
+
+
+# --- Creatures and hazards keep their text outside `system.description` (issue #87) ---
+
+GRAB_KEY = "PF2E.NPC.Abilities.Glossary.Grab"
+ANTIMAGIC_KEY = "PF2E.NPC.Abilities.Glossary.GolemAntimagic"
+GLOSSARY_TEXT = {
+    GRAB_KEY: "<p>The monster automatically Grabs the target.</p>",
+    ANTIMAGIC_KEY: "<p>A golem is immune to spells and magical abilities.</p>",
+}
+
+
+def _ability(name: str, html: str, cost: int | None = None) -> dict:
+    return {
+        "_id": f"id{name}",
+        "name": name,
+        "type": "action",
+        "system": {
+            "actionType": {"value": "action" if cost else "passive"},
+            "actions": {"value": cost},
+            "category": "offensive",
+            "description": {"value": html},
+            "traits": {"value": []},
+        },
+    }
+
+
+# pathfinder-monster-core/giant-octopus.json, cut down; the golem's ability is
+# from pathfinder-bestiary/stone-golem.json.
+OCTOPUS = {
+    "_id": "octopus1",
+    "name": "Giant Octopus",
+    "type": "npc",
+    "items": [
+        {
+            "_id": "arm",
+            "name": "Arm",
+            "type": "melee",
+            "system": {
+                "attackEffects": {"value": ["grab"]},
+                "bonus": {"value": 18},
+                "damageRolls": {"a": {"damage": "2d8+7", "damageType": "bludgeoning"}},
+                "description": {"value": ""},
+                "traits": {"value": ["agile", "reach-15"]},
+            },
+        },
+        _ability("Grab", f"<p>@Localize[{GRAB_KEY}]</p>", 1),
+        _ability("Antimagic", f"<p>harmed by cold</p><p>@Localize[{ANTIMAGIC_KEY}]</p>"),
+        {"_id": "lore", "name": "Ocean Lore", "type": "lore", "system": {"mod": {"value": 12}}},
+    ],
+    "system": {
+        "attributes": {"ac": {"value": 27}, "hp": {"max": 135}},
+        "details": {
+            "level": {"value": 8},
+            "privateNotes": "<p>Corrected per the org play server.</p>",
+            "publicNotes": "<p>Giant octopuses are crafty hunters.</p>",
+        },
+        "skills": {"athletics": {"base": 20}},
+    },
+}
+
+
+def test_creature_text_is_its_notes_and_what_its_items_say_it_can_do(tmp_path):
+    write_doc(tmp_path, "pathfinder-monster-core", OCTOPUS)
+    _glossary_pack(tmp_path, "Grab", GRAB_KEY)
+    source = FoundrySource(tmp_path, translations=GLOSSARY_TEXT)
+    octopus = next(e for e in source.iter_entries() if e.category == "creature")
+    # Grab is an entry of its own (the glossary pack has it), so the octopus
+    # names it; nothing else in the index has the golem's rule, so that stays.
+    assert octopus.text == (
+        "Giant octopuses are crafty hunters.\n\n"
+        "Melee [Single Action] Arm +18 (agile, reach 15 feet), "
+        "Damage 2d8+7 bludgeoning plus Grab\n\n"
+        "Grab [Single Action]\n\n"
+        "Antimagic\nharmed by cold\nA golem is immune to spells and magical abilities."
+    )
+    assert dict(octopus.stats)["Skills"] == "Athletics +20, Ocean Lore +12"
+    assert source.no_description == {}
+
+
+def test_creature_glossary_ability_keeps_its_text_when_the_glossary_is_not_indexed(tmp_path):
+    write_doc(tmp_path, "pathfinder-monster-core", OCTOPUS)
+    source = FoundrySource(tmp_path, translations=GLOSSARY_TEXT)
+    (octopus,) = source.iter_entries()
+    assert "Grab [Single Action]\nThe monster automatically Grabs the target." in octopus.text
+
+
+def test_hazard_text_is_its_details_and_its_items(tmp_path):
+    # hazards/hidden-pit.json
+    pit = {
+        "_id": "BHq5wpQU8hQEke8D",
+        "name": "Hidden Pit",
+        "type": "hazard",
+        "items": [
+            _ability(
+                "Pitfall",
+                "<p><strong>Trigger</strong> A creature walks onto the trapdoor.</p>\n<hr />\n"
+                "<p><strong>Effect</strong> The triggering creature falls in and takes falling "
+                "damage (typically @Damage[10[bludgeoning]|options:fall-damage] damage).</p>",
+            )
+        ],
+        "system": {
+            "attributes": {"stealth": {"value": 8}},
+            "details": {
+                "description": "<p>A wooden trapdoor covers a pit.</p>",
+                "disable": "@Check[thievery|dc:12|name:Remove the Trapdoor] to remove the trapdoor",
+                "isComplex": False,
+                "reset": "<p>The trapdoor must be reset manually.</p>",
+                "routine": "",
+            },
+        },
+    }
+    write_doc(tmp_path, "hazards", pit)
+    source = FoundrySource(tmp_path)
+    (entry,) = source.iter_entries()
+    assert entry.text == (
+        "A wooden trapdoor covers a pit.\n\n"
+        "Disable DC 12 Thievery to remove the trapdoor\n\n"
+        "Pitfall\n"
+        "Trigger A creature walks onto the trapdoor.\n"
+        "Effect The triggering creature falls in and takes falling damage (typically 10 "
+        "bludgeoning damage).\n\n"
+        "Reset The trapdoor must be reset manually."
+    )
+    assert dict(entry.stats)["Stealth"] == "DC 18"
+    assert source.no_description == {}
+
+
+def test_only_an_entry_with_no_text_at_all_counts_as_having_no_description(tmp_path):
+    # equipment/agate.json: a gem is a name and a price.
+    agate = item("agate1", "Agate", "", "treasure", price={"value": {"sp": 5}})
+    write_doc(tmp_path, "equipment", agate)
+    write_doc(tmp_path, "pathfinder-monster-core", OCTOPUS)
+    source = FoundrySource(tmp_path)
+    entries = {e.name: e for e in source.iter_entries()}
+    assert entries["Agate"].text == ""
+    assert dict(entries["Agate"].stats) == {"Price": "5 sp"}
+    assert source.no_description == {"equipment": 1}
