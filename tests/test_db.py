@@ -582,3 +582,29 @@ def test_old_indexes_fetch_by_id_and_list_namesakes(tmp_path):
         ]
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("category", [None, "trait"])
+def test_a_name_nothing_has_is_looked_up_without_reading_every_entry(tmp_path, category):
+    # A misspelt name reaches the former-name lookup. Read from the whole table,
+    # that took seconds on a small host and Discord gave up on the bot's reply.
+    conn = _renamed_index(tmp_path)
+    plans: list[str] = []
+    try:
+        conn.set_trace_callback(
+            lambda sql: (
+                plans.extend(
+                    row["detail"]
+                    for row in conn.execute(
+                        "EXPLAIN QUERY PLAN " + sql, ("x", "trait")[: sql.count("?")]
+                    )
+                )
+                if sql.startswith("SELECT") and "former_names" in sql
+                else None
+            )
+        )
+        assert db.find_by_name(conn, "Metamagick", category) == []
+    finally:
+        conn.set_trace_callback(None)
+        conn.close()
+    assert plans and all("idx_entries_former_names" in plan for plan in plans)

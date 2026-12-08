@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import logging
 import math
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import discord
@@ -120,6 +122,23 @@ class BotResources:
             self.retriever.close()
 
 
+async def _query[T](interaction: discord.Interaction, call: Callable[..., T], *args, **kwargs) -> T:
+    """Run an index query for a deferred command, off the event loop.
+
+    Index queries are blocking; on the event loop they would hold up every other
+    command. If the query fails, the public "thinking" placeholder is removed
+    before the error goes on to `on_tree_error`: its apology is for the asker
+    alone, and the first follow-up would otherwise take the placeholder's place
+    in the channel.
+    """
+    try:
+        return await asyncio.to_thread(call, *args, **kwargs)
+    except Exception:
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.delete_original_response()
+        raise
+
+
 async def run_lookup(
     interaction: discord.Interaction,
     resources: BotResources,
@@ -131,16 +150,27 @@ async def run_lookup(
     if r is None:
         await interaction.response.send_message(_NO_INDEX, ephemeral=True)
         return
-    # Index queries are blocking; on the event loop they would hold up every other command.
-    detail = await asyncio.to_thread(r.get, name, category=_category_filter(category))
+    # Acknowledged before the index is read: Discord drops a command that has had no
+    # reply within three seconds, and a query on a small host with a cold disk can
+    # take longer than that.
+    await interaction.response.defer()
+    detail = await _query(interaction, r.get, name, category=_category_filter(category))
     if detail is None:
-        hits = await asyncio.to_thread(r.search, name, category=_category_filter(category), limit=6)
+        hits = await _query(
+            interaction, r.search, name, category=_category_filter(category), limit=6
+        )
         suggestions = _close_names(name, [h.name for h in hits])
-        await interaction.response.send_message(
+        # A miss is for the asker alone, but the first follow-up takes the visibility
+        # of the deferral, which had to be public for a hit. With the placeholder
+        # deleted the follow-up is a message of its own and can be private. If the
+        # delete fails the suggestions still go out, in the placeholder's place.
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.delete_original_response()
+        await interaction.followup.send(
             embed=lookup_miss_embed(name, suggestions, hits), ephemeral=True
         )
         return
-    await interaction.response.send_message(embed=lookup_embed(detail))
+    await interaction.followup.send(embed=lookup_embed(detail))
 
 
 async def run_search(
@@ -154,8 +184,10 @@ async def run_search(
     if r is None:
         await interaction.response.send_message(_NO_INDEX, ephemeral=True)
         return
-    hits = await asyncio.to_thread(r.search, query, category=_category_filter(category), limit=6)
-    await interaction.response.send_message(embed=search_embeds(hits))
+    # Deferred for the same reason as /lookup.
+    await interaction.response.defer()
+    hits = await _query(interaction, r.search, query, category=_category_filter(category), limit=6)
+    await interaction.followup.send(embed=search_embeds(hits))
 
 
 async def run_ask(

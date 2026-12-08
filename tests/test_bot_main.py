@@ -89,6 +89,7 @@ class FakeInteraction:
     def __init__(self, user_id=1, manage_guild=False):
         self.sent = []
         self.deferred = False
+        self.deleted_original = False
         self.user = SimpleNamespace(id=user_id)
         self.permissions = SimpleNamespace(manage_guild=manage_guild)
         self.command = SimpleNamespace(name="test")
@@ -110,6 +111,9 @@ class FakeInteraction:
 
         self.response = Response()
         self.followup = Followup()
+
+    async def delete_original_response(self):
+        self.deleted_original = True
 
     @property
     def last(self):
@@ -138,8 +142,10 @@ async def test_lookup_hit_sends_the_entry_and_queries_off_the_event_loop():
     interaction = FakeInteraction()
     await run_lookup(interaction, resources, "Heal")
     kind, _, kwargs = interaction.last
-    assert kind == "response" and kwargs["embed"].title == "Heal"
-    assert not kwargs.get("ephemeral")
+    # Deferred first: Discord drops a command not acknowledged within three seconds,
+    # and a query on a small host with a cold disk can take longer.
+    assert interaction.deferred and kind == "followup" and kwargs["embed"].title == "Heal"
+    assert not kwargs.get("ephemeral") and not interaction.deleted_original
     assert resources.retriever.threads and threading.get_ident() not in resources.retriever.threads
 
 
@@ -147,8 +153,12 @@ async def test_lookup_miss_suggests_privately():
     resources = _resources(FakeRetriever(details={}))
     interaction = FakeInteraction()
     await run_lookup(interaction, resources, "Heel")
-    _, _, kwargs = interaction.last
+    kind, _, kwargs = interaction.last
+    assert interaction.deferred and kind == "followup"
     assert kwargs["ephemeral"] is True and "Heel" in kwargs["embed"].title
+    # The deferral was public, and the first follow-up takes its visibility; only
+    # with the placeholder gone is the follow-up a message of its own, and private.
+    assert interaction.deleted_original
     assert threading.get_ident() not in resources.retriever.threads
 
 
@@ -166,7 +176,7 @@ async def test_lookup_of_a_shared_name_answers_with_the_pick_and_names_the_other
     await run_lookup(interaction, resources, "Heal")
     kind, _, kwargs = interaction.last
     # One public reply with the entry, as for any hit: a shared name is not a miss.
-    assert kind == "response" and not kwargs.get("ephemeral")
+    assert kind == "followup" and not kwargs.get("ephemeral")
     embed = kwargs["embed"]
     assert embed.title == "Heal" and len(interaction.sent) == 1
     (field,) = [f for f in embed.fields if f.name == "Other entries named Heal"]
@@ -178,7 +188,8 @@ async def test_search_sends_hits_and_queries_off_the_event_loop():
     interaction = FakeInteraction()
     await run_search(interaction, resources, "heal")
     kind, _, kwargs = interaction.last
-    assert kind == "response" and "Heal" in kwargs["embed"].description
+    assert interaction.deferred and kind == "followup"
+    assert "Heal" in kwargs["embed"].description
     assert threading.get_ident() not in resources.retriever.threads
 
 
@@ -535,7 +546,10 @@ async def test_a_broken_index_gets_a_private_apology_not_silence(handler, caplog
         await botmain.on_tree_error(interaction, error)
 
     kind, args, kwargs = interaction.last
-    assert kind == "response" and kwargs["ephemeral"] is True
+    # The command was deferred publicly before the index was read; the placeholder
+    # is gone, so the apology is a private message and not the public reply.
+    assert interaction.deleted_original
+    assert kind == "followup" and kwargs["ephemeral"] is True
     assert "went wrong" in args[0] and "database" not in args[0]
     assert "file is not a database" in caplog.text
 
