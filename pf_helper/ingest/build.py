@@ -225,8 +225,9 @@ def _ensure_foundry_repo(cfg: Config) -> None:
     """Clone the Foundry PF2e repository, or bring an existing checkout up to date.
 
     A new clone downloads and checks out only `_FOUNDRY_PATHS` and the
-    top-level files, at the latest commit: about a quarter of the download and
-    a third of the disk of the whole repository. A full clone made by an
+    top-level files, at the latest commit: about half the download and three
+    quarters of the disk of a shallow clone of everything (README, "Disk and
+    download"). A full clone made by an
     earlier version is narrowed where it stands, which deletes the checked-out
     files nothing reads and downloads nothing. With a git older than 2.25 the
     whole repository is cloned as before.
