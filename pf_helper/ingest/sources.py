@@ -16,9 +16,10 @@ if TYPE_CHECKING:
     from pf_helper.ingest.aon_links import AonLinkIndex
 
 from pf_helper.ingest.aon_clean import clean_aon
-from pf_helper.ingest.clean import clean_text, missing_localize_keys
+from pf_helper.ingest.clean import CleaningNotes, clean_text
 from pf_helper.ingest.errors import IngestError
 from pf_helper.ingest.extract import extract_stats
+from pf_helper.ingest.foundry_docs import FoundryDocuments
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
@@ -209,7 +210,8 @@ class FoundrySource(Source):
 
     Some descriptions are only a reference into Foundry's translation files
     (`@Localize[KEY]`). Given the translation table, the reference is replaced
-    by the text it names.
+    by the text it names. Others pull in another document's text
+    (`@Embed[UUID]`); given the document lookup, that text is put in its place.
 
     Attributes:
         former_names: Former names attached in the most recent pass, per category.
@@ -218,6 +220,9 @@ class FoundrySource(Source):
             entries needed in the most recent pass (directly, or through
             another translation) and the table did not have, with how many
             entries needed each.
+        unresolved_documents: Embedded or id-only linked documents that could
+            not be resolved in the most recent pass, as "UUID (reason)", with
+            how many entries referred to each.
         skipped_files: Pack files the most recent pass could not parse, by reason.
         skipped_types: Documents left out because their `type` is not indexed,
             by type.
@@ -234,14 +239,17 @@ class FoundrySource(Source):
         root: str | Path,
         link_index: AonLinkIndex | None = None,
         translations: Mapping[str, str] | None = None,
+        documents: FoundryDocuments | None = None,
     ):
         # root is the directory that contains the `pf2e/` packs tree.
         self.packs_root = Path(root) / "pf2e"
         self._link_index = link_index
         self._translations = translations or {}
+        self._documents = documents
         self.former_names: Counter[str] = Counter()
         self.former_names_skipped: Counter[str] = Counter()
         self.missing_translations: Counter[str] = Counter()
+        self.unresolved_documents: Counter[str] = Counter()
         self.skipped_files: Counter[str] = Counter()
         self.skipped_types: Counter[str] = Counter()
         self.skipped_documents: Counter[str] = Counter()
@@ -281,12 +289,15 @@ class FoundrySource(Source):
 
     def _read(self) -> list[Entry]:
         self.missing_translations = Counter()
+        self.unresolved_documents = Counter()
         self.skipped_files = Counter()
         self.skipped_types = Counter()
         self.skipped_documents = Counter()
         self.no_description = Counter()
         self.journal_pages = Counter()
         self._grants = {}
+        if self._documents is not None:
+            self._documents.forget()
         if not self.packs_root.is_dir():
             raise IngestError(
                 f"The Foundry PF2e data has no `pf2e` packs folder: {self.packs_root} is "
@@ -381,6 +392,16 @@ class FoundrySource(Source):
                 self.former_names[category] += len(usable)
         return attached
 
+    def _clean(self, html: str, *, embed_names: bool = False) -> str:
+        """Clean one description, counting what it refers to and could not get."""
+        notes = CleaningNotes()
+        text = clean_text(html, self._translations, self._documents, notes, embed_names=embed_names)
+        self.missing_translations.update(notes.missing_translations)
+        self.unresolved_documents.update(
+            f"{uuid} ({reason})" for uuid, reason in notes.unresolved_documents.items()
+        )
+        return text
+
     def _load(self, path: Path) -> list[Entry]:
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
@@ -391,6 +412,9 @@ class FoundrySource(Source):
             # JSONDecodeError, and UnicodeDecodeError from a file that is not UTF-8.
             self.skipped_files["not valid JSON"] += 1
             return []
+        if self._documents is not None:
+            # So that an embed of this document does not read the file again.
+            self._documents.add(path, doc)
         if not isinstance(doc, dict):
             self.skipped_documents["not a single document"] += 1
             return []
@@ -422,8 +446,7 @@ class FoundrySource(Source):
             }
         html = (system.get("description") or {}).get("value", "")
         name = doc["name"]
-        self.missing_translations.update(missing_localize_keys(html, self._translations))
-        text = clean_text(html, self._translations)
+        text = self._clean(html)
         if not text:
             self.no_description[category] += 1
         exact = self._link_index.url_for(category, name) if self._link_index else None
@@ -472,12 +495,15 @@ class FoundrySource(Source):
             content = page.get("text")
             html = content.get("content") if isinstance(content, dict) else None
             html = html if isinstance(html, str) else ""
-            text = clean_text(html, self._translations)
+            # A class page embeds every feature of the class, and each of those
+            # is an entry of its own. With their text the page would hold the
+            # same rules twice, match any search for one of its features and
+            # run to 60,000 characters, so it names them instead.
+            text = self._clean(html, embed_names=True)
             if not text:
                 # Heading pages and image pages: a name with nothing under it.
                 self.skipped_documents["journal page with no text"] += 1
                 continue
-            self.missing_translations.update(missing_localize_keys(html, self._translations))
             # A page name alone ("Feats", "Conditions") says too little and would
             # collide with the AON rules section of the same name.
             name = journal if page_name == journal else f"{journal}: {page_name}"

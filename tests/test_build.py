@@ -437,6 +437,58 @@ def test_missing_translations_report_counts_all_and_lists_a_sample(tmp_path):
     assert lines[1:] == [f"  PF2E.Key{n:02}" for n in range(10)] + ["  ... and 2 more"]
 
 
+def test_unresolved_documents_report_counts_all_and_lists_a_sample(tmp_path):
+    source = FoundrySource(tmp_path)
+    source.unresolved_documents.update(
+        {f"Compendium.pf2e.x.Item.Doc{n:02} (no pack named x)": 2 for n in range(12)}
+    )
+    lines = build_mod.foundry_report_lines(source)
+    assert lines[0].startswith("Could not resolve 24 references to other Foundry documents")
+    assert lines[1] == "  Compendium.pf2e.x.Item.Doc00 (no pack named x)"
+    assert lines[-1] == "  ... and 2 more"
+    assert len(lines) == 12
+
+
+def test_ingest_fills_embeds_from_the_clone(tmp_path, monkeypatch, capsys):
+    cfg = Config(data_dir=tmp_path)
+    _foundry_checkout(cfg, with_lang=True)
+    # The manifest's name for the pack is not its directory, as in the real clone.
+    manifest_path = cfg.foundry_dir / "system.pf2e.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["packs"] = [{"name": "actionspf2e", "path": "packs/actions"}]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    packs = cfg.foundry_packs_root / "pf2e"
+    (packs / "actions").mkdir(parents=True)
+    target = {
+        "_id": "ZL5o9c4jV5fRwTGR",
+        "name": "Break Free",
+        "type": "action",
+        "system": {"description": {"value": "<p>You attempt to Escape.</p>"}},
+    }
+    (packs / "actions" / "break-free.json").write_text(json.dumps(target), encoding="utf-8")
+    for name, uuid in (
+        ("Bands", "Compendium.pf2e.actionspf2e.Item.ZL5o9c4jV5fRwTGR"),
+        ("Broken", "Compendium.pf2e.actionspf2e.Item.gonegonegonegone"),
+    ):
+        holder = {
+            "_id": f"id{name}",
+            "name": name,
+            "type": "action",
+            "system": {"description": {"value": f"<p>@Embed[{uuid} inline]</p>"}},
+        }
+        (packs / "actions" / f"{name.lower()}.json").write_text(
+            json.dumps(holder), encoding="utf-8"
+        )
+    _run_ingest_offline(cfg, monkeypatch)
+    assert _indexed_text(cfg, "Bands") == "You attempt to Escape."
+    assert _indexed_text(cfg, "Broken") == "gonegonegonegone"
+    out = capsys.readouterr().out
+    assert "Could not resolve 1 reference to other Foundry documents" in out
+    assert (
+        "  Compendium.pf2e.actionspf2e.Item.gonegonegonegone (no such document in pack actionspf2e)"
+    ) in out
+
+
 # --- a build that cannot finish says why in one message (#39) ---
 
 
