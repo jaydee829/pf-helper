@@ -662,3 +662,31 @@ def test_foundry_translation_missing_inside_an_embedded_document_is_counted(tmp_
     (entry,) = source.iter_entries()
     assert entry.text == "Gone"
     assert source.missing_translations == {"PF2E.Gone": 1}
+
+
+def test_foundry_journal_page_gets_the_text_of_the_features_it_embeds(tmp_path):
+    # journals/classes.json: a class page lists its features as embeds.
+    journal = {
+        "_id": "kiG1ICrzPzjHzlpW",
+        "name": "Classes",
+        "pages": [
+            {
+                "_id": "4VwiBOmKO5CEz1zv",
+                "name": "Thaumaturge",
+                "type": "text",
+                "text": {
+                    "content": "<h2>Implements</h2>"
+                    f"<p>@Embed[{BELL_UUID} inline hr=false]</p><p>@Embed[{BELL_UUID}x inline]</p>"
+                },
+            }
+        ],
+    }
+    write_doc(tmp_path, "journals", journal)
+    write_doc(tmp_path, "class-features", INITIATE_BELL)
+    source = FoundrySource(tmp_path, documents=FoundryDocuments(tmp_path / "pf2e"))
+    page = next(e for e in source.iter_entries() if e.category == "rules")
+    assert page.text.startswith("Implements\n\nYou can use your bell implement")
+    assert page.text.endswith("M0UnQTqofeg1npclx")
+    assert source.unresolved_documents == {
+        f"{BELL_UUID}x (no such document in pack class-features)": 1
+    }
