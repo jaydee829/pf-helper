@@ -17,12 +17,23 @@ specifically approved by Paizo. See
 
 ## Install & setup (any OS)
 
-1. Clone, then install the CLI:  `uv tool install .`  (or `pipx install .`)
+1. Clone, then install the CLI from the repository folder. Pick one:
+   - MCP server only:  `uv tool install .`  (or `pipx install .`)
+   - MCP server and the [Discord bot](#discord-bot-optional):
+     `uv tool install ".[bot]"`  (or `pipx install ".[bot]"`)
+
+   The bot's packages are an optional extra, and `pf-helper bot` needs them.
+   To add the bot to an existing install, run the second command (with pipx,
+   add `--force`).
 2. Run setup:  `pf-helper setup`
    - builds the rules index (first run, ~a few minutes),
    - optionally stores your Discord bot token,
    - registers the MCP server with Claude Desktop and/or Claude Code.
-3. Restart Claude Desktop. Run the bot with `pf-helper bot`.
+
+   If a step fails (no git, no network, a client that is not installed), setup
+   says what to do, carries on with the remaining steps, and lists what it
+   could not do at the end.
+3. Restart Claude Desktop. If you installed the bot, run it with `pf-helper bot`.
 
 Manual MCP config (other clients): `pf-helper print-config`.
 Rebuild the index later: `pf-helper ingest --refresh` (quit Claude Desktop and stop the bot first — they hold the index DB open).
@@ -75,6 +86,16 @@ pf-helper register --client claude-code
 ```
 Or run it manually: `pf-helper register --client claude-code --print` to print
 the `claude mcp add` command to run yourself. Verify with `claude mcp list`.
+
+The server is registered at Claude Code's **user** scope
+(`claude mcp add --scope user ...`), so it is available in every project, not
+only in the folder you ran the command from. Earlier versions registered at
+the default local scope. If you used one, that entry is still there and, in
+that folder, Claude Code uses it in preference to the user-scope one; remove
+it by running `claude mcp remove pf-helper --scope local` in that folder.
+
+If registration fails, the command says why, prints the `claude mcp add`
+command to run by hand, and exits with status 1.
 
 ## Serve over HTTP (remote clients)
 
@@ -143,6 +164,15 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 
 ## Troubleshooting
 - **"No rules index" / "cannot be used" tool errors:** run `pf-helper setup` (or `pf-helper ingest`).
+- **`pf-helper ingest` (or setup, or the bot at its first start) stops with one
+  line instead of building the index:** the line names the cause. git missing:
+  install it and open a new terminal. A download failed: check the network and
+  run it again; what was already downloaded is kept. "Could not replace the
+  index": on Windows, quit Claude Desktop fully and stop the bot, because they
+  hold the index open.
+- **`pf-helper bot` says the Discord bot's packages are not installed:** the
+  install did not include the `bot` extra. See
+  [Discord bot → Install](#install).
 - **HTTP mode answers `401`:** the request lacks `Authorization: Bearer <token>`
   or the token differs from the server's `PF_HELPER_MCP_TOKEN`. If you copied the
   token off a terminal, suspect the copy first: a value printed with no line
@@ -186,15 +216,25 @@ shows what the bot is, Paizo's Community Use Policy notice, a contact link and
 a link to the licences and credits.
 
 ### Install
+The bot's packages are the optional `bot` extra. From the repository folder:
 ```bash
-uv sync --extra bot
+uv tool install ".[bot]"        # or: pipx install ".[bot]"  (add --force if pf-helper is already installed)
 ```
+A plain `uv tool install .` leaves them out, and `pf-helper bot` then stops
+with a line telling you to run the command above.
+
+Working from a checkout instead of an installed tool? `uv sync --extra bot`
+puts the packages in the project's own environment, which only `uv run` uses:
+run the bot as `uv run pf-helper bot`. A bare `pf-helper` is the installed
+tool, with whatever extras that was installed with.
 
 ### Choosing the /ask LLM provider
 
 `/ask` defaults to your Claude subscription via the Claude Agent SDK. To use a
 different provider, run `pf-helper setup` or edit `config.toml`, and install
-the extra: `uv sync --extra bot --extra openai`.
+the `openai` extra next to `bot`: `uv tool install ".[bot,openai]"` (from a
+checkout: `uv sync --extra bot --extra openai`). Name both extras every time:
+each of these commands replaces the set that is installed.
 
 ```toml
 [ask]
@@ -252,7 +292,7 @@ and how `auto` picks a number.
 
 ### Run
 ```bash
-pf-helper bot
+pf-helper bot        # from a checkout: uv run pf-helper bot
 ```
 Then in your server: `/lookup Frightened`, `/search status penalty`,
 `/ask How does flanking work?`. `/lookup` and `/search` never use your Claude
