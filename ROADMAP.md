@@ -85,10 +85,10 @@ and can be verified together with a before/after corpus diff.
 | #18 | Resolve `@Localize` from Foundry lang files — 60 monster abilities currently index empty |
 | #19 | Table-cell separators — Earn Income and other core tables are unreadable |
 | #24 | Resolve `@Embed` references instead of deleting them (74 docs) |
-| #23 | Recategorize class features; ingest Foundry journals (Remaster Changes, GM Screen) |
+| #23 | ✅ Done (PR #85). Foundry class features (866) moved from `feat` to `class-feature` and ancestry features (56) to `ancestry`; 456 AON class features that Foundry supplies for the same class dropped; 102 pages of four Foundry journals (Remaster Changes, GM Screen, Classes, Ancestries) indexed as `rules` |
 | #26 | Stat extraction: other speeds, basic-save qualifier, price per-unit |
 | #21 | AON fetch error handling + 10k-cap pagination (feats at 8,390 and growing) |
-| #22 | Warn on zero Foundry entries / count skipped files |
+| #22 | ✅ Done (PR #85). A missing packs folder or zero Foundry entries stops the build; skipped files and documents are counted by reason in the build output |
 | #25 | Build perf: chunked inserts, lxml parser |
 | #42 | Document Foundry clone footprint; blobless/sparse clone |
 

@@ -21,6 +21,7 @@ from tempfile import TemporaryDirectory
 
 from pf_helper.config import Config
 from pf_helper.ingest.aon_links import AON_LINK_CATEGORIES, build_link_index
+from pf_helper.ingest.errors import IngestError
 from pf_helper.ingest.foundry_lang import lang_dir, load_translations
 from pf_helper.ingest.sources import (
     AON_CATEGORIES,
@@ -33,14 +34,6 @@ from pf_helper.ingest.sources import (
 from pf_helper.models import Entry
 from pf_helper.store import db
 from pf_helper.userconfig import ConfigFileError
-
-
-class IngestError(Exception):
-    """The index could not be built.
-
-    ``str()`` of the error is a complete message for the person running the
-    program: what went wrong and what to do about it.
-    """
 
 
 @dataclass
@@ -287,7 +280,7 @@ def _run_ingest(cfg: Config, refresh: bool) -> None:
             "descriptions that refer to them will carry the reference's name, not its text."
         )
     foundry = FoundrySource(cfg.foundry_packs_root, link_index, translations)
-    aon = AonSource(cfg.aon_dir, link_index)
+    aon = AonSource(cfg.aon_dir, link_index, foundry)
     pointers = PointerReport()
     try:
         counts = build_index(cfg, [foundry, aon], pointers=pointers)
@@ -309,6 +302,7 @@ def _run_ingest(cfg: Config, refresh: bool) -> None:
         aon_report_lines(aon.report)
         + pointer_report_lines(pointers, aon.report)
         + foundry_report_lines(foundry)
+        + selection_report_lines(foundry, aon.report)
     ):
         print(line)
 
@@ -359,7 +353,9 @@ def aon_report_lines(report: AonReport) -> list[str]:
         report: The counts `AonSource` gathered while it was read.
 
     Returns:
-        Lines to print after a build; empty when there was nothing superseded.
+        Lines to print after a build: the legacy entries left out or kept, then
+        the class features left out because Foundry supplies them. Empty when
+        there was nothing of either.
     """
     lines: list[str] = []
     skipped = report.skipped
@@ -382,6 +378,76 @@ def aon_report_lines(report: AonReport) -> list[str]:
             "is not in the index (marked OGL):"
         )
         lines += [f"  {cat:18} {n}" for cat, n in sorted(report.kept_legacy.items())]
+    shared = sum(report.foundry_duplicates.values())
+    if shared:
+        lines.append(
+            f"Left out {shared} AON class feature{'s' if shared != 1 else ''} that Foundry "
+            "supplies for the same class"
+        )
+    return lines
+
+
+def selection_report_lines(foundry: FoundrySource, aon: AonReport | None = None) -> list[str]:
+    """Describe what the sources indexed from journals and what they left out.
+
+    Args:
+        foundry: The Foundry source, after it has been read.
+        aon: The AON source's counts, for the cache files it could not use.
+
+    Returns:
+        Lines to print after a build, a line per reason and not per document:
+        journal pages indexed, documents left out, files that could not be
+        parsed, and entries with no description. Empty when there is nothing
+        to say.
+    """
+
+    def count(n: int, one: str, many: str) -> str:
+        return f"{n} {one if n == 1 else many}"
+
+    lines: list[str] = []
+    pages = sum(foundry.journal_pages.values())
+    if pages:
+        lines.append(
+            f"Indexed {count(pages, 'Foundry journal page', 'Foundry journal pages')} "
+            "as rules entries:"
+        )
+        lines += [f"  {name:18} {n}" for name, n in sorted(foundry.journal_pages.items())]
+    reasons = Counter(foundry.skipped_documents)
+    if foundry.skipped_types:
+        types = ", ".join(f"{t} {n}" for t, n in foundry.skipped_types.most_common())
+        reasons[f"of a type that is not indexed ({types})"] = sum(foundry.skipped_types.values())
+    if reasons:
+        lines.append(
+            f"Left out {sum(reasons.values())} Foundry documents and journal pages that are "
+            "not indexed:"
+        )
+        lines += [f"  {n:5} {reason}" for reason, n in reasons.most_common()]
+    unparsed = sum(foundry.skipped_files.values())
+    if unparsed:
+        which = "which is left out" if unparsed == 1 else "which are left out"
+        lines.append(
+            f"Could not use {count(unparsed, 'Foundry pack file', 'Foundry pack files')}, {which}:"
+        )
+        lines += [f"  {n:5} {reason}" for reason, n in foundry.skipped_files.most_common()]
+    if aon and aon.skipped_files:
+        n = len(aon.skipped_files)
+        missing = "its category is" if n == 1 else "their categories are"
+        lines.append(
+            f"Could not use {count(n, 'AON cache file', 'AON cache files')}; {missing} missing "
+            "from the index:"
+        )
+        lines += [f"  {name:18} {reason}" for name, reason in sorted(aon.skipped_files.items())]
+    if aon and aon.malformed:
+        n = sum(aon.malformed.values())
+        lines.append(f"Ignored {count(n, 'malformed AON document', 'malformed AON documents')}:")
+        lines += [f"  {cat:18} {n}" for cat, n in sorted(aon.malformed.items())]
+    bare = sum(foundry.no_description.values())
+    if bare:
+        by_category = ", ".join(f"{cat} {n}" for cat, n in foundry.no_description.most_common())
+        lines.append(
+            f"Indexed {count(bare, 'Foundry entry that has', 'Foundry entries that have')} "
+            f"no description text ({by_category})"
+        )
     return lines
 
 
