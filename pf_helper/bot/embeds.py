@@ -11,16 +11,23 @@ from pf_helper.attribution import (
     NOTICE_LINK,
     footer_text,
 )
-from pf_helper.models import EntryDetail, RemasteredIn, SearchHit
+from pf_helper.models import EntryDetail, EntryRef, RemasteredIn, SearchHit
 
 _DESC_LIMIT = 4096
 _FIELD_LIMIT = 1024
+_FIELD_NAME_LIMIT = 256
+# Discord's cap on the number of fields in one embed.
+_MAX_FIELDS = 25
 _MSG_LIMIT = 2000
 # Discord's cap on title + description + field names and values + footer.
 _EMBED_LIMIT = 6000
 # Room for statblock fields in a lookup embed. With every other part at its
-# largest this still leaves the description some two thousand characters.
+# largest, a full list of same-named entries included, this still leaves the
+# description over a thousand characters.
 _STATS_LIMIT = 1500
+# Room kept in the same-named-entries field for the lines after the list.
+_NAMESAKE_TAIL_ROOM = 120
+_NAMESAKE_CATEGORY_HINT = "`/lookup` with `category:` picks one from another category."
 
 # The notices link closes a description as its own paragraph. It is added after
 # the text above it has been cut to size, never before: a masked link cut in
@@ -73,8 +80,42 @@ def _remastered_note(pointer: RemasteredIn) -> str:
     return f"*{truncate(lead + pointer.name, _NOTE_LIMIT - 2)}*"
 
 
+def _ref_line(ref: EntryRef) -> str:
+    name = f"[{ref.name}]({ref.source_url})" if ref.source_url else f"**{ref.name}**"
+    tags = [ref.category]
+    if ref.level is not None:
+        tags.append(f"level {ref.level}")
+    if ref.license:
+        tags.append(ref.license)
+    if ref.source_book:
+        tags.append(ref.source_book)
+    return f"- {name} · {' · '.join(tags)}"
+
+
+def _namesakes(detail: EntryDetail) -> str:
+    """The other entries that share the looked-up name, for a reader to choose from.
+
+    A Discord user cannot fetch by id, so each line links to the entry's page,
+    and the closing lines say what `/lookup` and `/search` can still do.
+    """
+    listed = _fit_lines(
+        [_ref_line(m) for m in detail.other_matches], _FIELD_LIMIT - _NAMESAKE_TAIL_ROOM
+    )
+    lines = listed.splitlines()
+    unlisted = max(detail.other_match_count, len(detail.other_matches)) - len(lines)
+    if unlisted > 0:
+        lines.append(f"…and {unlisted} more. `/search` lists them.")
+    if any(m.category != detail.category for m in detail.other_matches):
+        lines.append(_NAMESAKE_CATEGORY_HINT)
+    return "\n".join(lines)
+
+
 def lookup_embed(detail: EntryDetail) -> discord.Embed:
-    """Embed for one entry: its text, statblock fields, links and licence."""
+    """Embed for one entry: its text, statblock fields, links and licence.
+
+    When other entries share the name it was looked up by, they are listed in a
+    field under the entry.
+    """
     notes = ""
     if detail.remastered_in:
         notes += _remastered_note(detail.remastered_in) + "\n\n"
@@ -94,16 +135,24 @@ def lookup_embed(detail: EntryDetail) -> discord.Embed:
             name="Traits", value=truncate(", ".join(detail.traits), _FIELD_LIMIT), inline=False
         )
     stats_room = _STATS_LIMIT
+    # Source, the same-named entries and Links come after the statblock.
+    stats_fields_end = _MAX_FIELDS - 3
     for label, value in detail.stats.items():
-        # Stay under Discord's 25-field embed limit, reserving room for the
-        # Source/Links fields below (PF2e stats are few, but the dict is unbounded).
+        # Stay under Discord's field limit, reserving room for the fields
+        # below (PF2e stats are few, but the dict is unbounded).
         value = truncate(value, _FIELD_LIMIT)
         stats_room -= len(label) + len(value)
-        if len(embed.fields) >= 22 or stats_room < 0:
+        if len(embed.fields) >= stats_fields_end or stats_room < 0:
             break
         embed.add_field(name=label, value=value, inline=True)
     if detail.source_book:
         embed.add_field(name="Source", value=detail.source_book, inline=False)
+    if detail.other_matches:
+        embed.add_field(
+            name=truncate(f"Other entries named {detail.name}", _FIELD_NAME_LIMIT),
+            value=_namesakes(detail),
+            inline=False,
+        )
     links = NOTICE_LINK
     if detail.source_url:
         with_entry = f"[Full entry on AON]({detail.source_url}) · {NOTICE_LINK}"

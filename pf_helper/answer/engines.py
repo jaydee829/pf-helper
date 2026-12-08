@@ -20,7 +20,15 @@ from claude_agent_sdk import (
 )
 
 from pf_helper.answer.base import Answer, Answerer, EngineUnavailable
-from pf_helper.answer.tools import get_entry_payload, retrieve_details, search_payload
+from pf_helper.answer.tools import (
+    GET_ENTRY_DESCRIPTION,
+    GET_ENTRY_PARAMETERS,
+    SEARCH_DESCRIPTION,
+    SEARCH_PARAMETERS,
+    get_entry_payload,
+    retrieve_details,
+    search_payload,
+)
 from pf_helper.retrieval.base import Retriever
 
 _ENTRY_TEXT_CAP = 1500  # keep each entry's text bounded in the RAG prompt
@@ -33,7 +41,9 @@ _SYS_RAG = (
 
 _SYS_AGENT = (
     "You are a Pathfinder 2e rules assistant. Use the `search` and `get_entry` tools "
-    "to ground every answer in the rules index. Cite each referenced entry's AON "
+    "to ground every answer in the rules index. To read a search hit in full, pass "
+    "its `id` to `get_entry`, not its name: several entries can share a name. Cite "
+    "each referenced entry's AON "
     "link (its source_url). If nothing matches, say so. Be concise; this is for Discord."
 )
 
@@ -115,7 +125,12 @@ class AgentMcpAnswerer(Answerer):
 
         async def do_get(args):
             payload = await asyncio.to_thread(
-                get_entry_payload, retriever, sources, args["name"], args.get("category")
+                get_entry_payload,
+                retriever,
+                sources,
+                args.get("name"),
+                args.get("category"),
+                args.get("id"),
             )
             text = json.dumps(payload) if payload is not None else "null"
             return {"content": [{"type": "text", "text": text}]}
@@ -124,16 +139,8 @@ class AgentMcpAnswerer(Answerer):
 
     async def answer(self, question: str) -> Answer:
         do_search, do_get, sources = self._build_tools()
-        search_tool = tool(
-            "search",
-            "Search PF2e rules; returns name/category/excerpt/source_url.",
-            {"query": str, "category": str},
-        )(do_search)
-        get_tool = tool(
-            "get_entry",
-            "Get the full PF2e entry by exact name.",
-            {"name": str, "category": str},
-        )(do_get)
+        search_tool = tool("search", SEARCH_DESCRIPTION, SEARCH_PARAMETERS)(do_search)
+        get_tool = tool("get_entry", GET_ENTRY_DESCRIPTION, GET_ENTRY_PARAMETERS)(do_get)
         server = create_sdk_mcp_server(name="pf2e", tools=[search_tool, get_tool])
         options = _locked_down_options(
             system_prompt=_SYS_AGENT,

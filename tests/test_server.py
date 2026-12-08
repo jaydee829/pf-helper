@@ -171,6 +171,9 @@ class _FakeRetriever(Retriever):
     def get(self, name, category):
         return None
 
+    def get_by_id(self, entry_id):
+        return None
+
 
 def test_configure_closes_the_previous_retriever(tmp_path):
     first = tmp_path / "first"
@@ -260,3 +263,124 @@ def _release_server_index():
     """Close the module-level retriever so no test leaves a temp index locked."""
     yield
     srv.configure(Config.from_env())
+
+
+# --- get_entry by id, and name lookups that say when a name is shared (#9) ---
+
+
+def _setup_namesakes(tmp_path) -> None:
+    from pf_helper.models import Entry
+    from pf_helper.store import db
+
+    def entry(entry_id: str, category: str, license: str | None) -> Entry:
+        return Entry(
+            id=entry_id,
+            name="Swim",
+            category=category,
+            traits=(),
+            level=None,
+            source_book=None,
+            text=f"Text of {entry_id}.",
+            raw_json="{}",
+            license=license,
+        )
+
+    cfg = Config(data_dir=tmp_path)
+    conn = db.connect(cfg.db_path)
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                entry("feat:swim-old", "feat", "OGL"),
+                entry("rules:swim-a", "rules", None),
+                entry("rules:swim-b", "rules", "ORC"),
+                entry("action:swim", "action", "ORC"),
+            ],
+        )
+    finally:
+        conn.close()
+    srv.configure(cfg)
+
+
+def test_get_entry_by_id_fetches_each_hit_search_returned(tmp_path):
+    _setup_namesakes(tmp_path)
+    hits = srv.search("swim", category=None, limit=10)
+    assert len(hits) == 4
+    for hit in hits:
+        detail = srv.get_entry(id=hit.id)
+        assert detail.id == hit.id and detail.text == f"Text of {hit.id}."
+        assert detail.other_matches == []
+
+
+def test_get_entry_id_wins_over_a_name_and_category_sent_with_it(tmp_path):
+    # A model holding a hit tends to send everything the hit has.
+    _setup_namesakes(tmp_path)
+    detail = srv.get_entry("Swim", category=Category.ACTION, id="rules:swim-a")
+    assert detail.id == "rules:swim-a"
+
+
+def test_get_entry_unknown_id_is_a_miss_not_a_guess_by_name(tmp_path):
+    _setup_namesakes(tmp_path)
+    assert srv.get_entry("Swim", id="rules:no-such-entry") is None
+
+
+def test_get_entry_by_name_alone_still_works_and_reports_namesakes(tmp_path):
+    _setup_namesakes(tmp_path)
+    detail = srv.get_entry("Swim")
+    assert detail.id == "action:swim"
+    assert [(m.id, m.category) for m in detail.other_matches] == [
+        ("rules:swim-b", "rules"),
+        ("rules:swim-a", "rules"),
+        ("feat:swim-old", "feat"),
+    ]
+    assert srv.get_entry("Swim", category=Category.FEAT).other_matches == []
+
+
+def test_get_entry_treats_a_blank_id_as_no_id(tmp_path):
+    # Some clients fill every optional argument with an empty string.
+    _setup_namesakes(tmp_path)
+    assert srv.get_entry("Swim", id="").id == "action:swim"
+    assert srv.get_entry("Swim", id="  ").id == "action:swim"
+
+
+def test_get_entry_with_neither_id_nor_name_is_a_tool_error(tmp_path):
+    _setup_namesakes(tmp_path)
+    with pytest.raises(ToolError, match="`id`.*`name`"):
+        srv.get_entry()
+    with pytest.raises(ToolError, match="`id`.*`name`"):
+        srv.get_entry(category=Category.FEAT, id=" ")
+
+
+async def test_get_entry_schema_only_adds_an_optional_id():
+    tools = {t.name: t for t in await srv.mcp.list_tools()}
+    schema = tools["get_entry"].input_schema
+    assert set(schema["properties"]) == {"name", "category", "id"}
+    # Nothing is required: a caller sends `id`, or `name` as before.
+    assert schema.get("required", []) == []
+    assert "`id`" in tools["get_entry"].description
+    assert "`other_matches`" in tools["get_entry"].description
+    assert "`id`" in tools["search"].description
+
+
+async def test_get_entry_over_the_sdk_by_name_only_and_by_id(tmp_path):
+    _setup_namesakes(tmp_path)
+    by_name = await srv.mcp.call_tool("get_entry", {"name": "Swim"})
+    picked = by_name.structured_content["result"]
+    assert picked["id"] == "action:swim"
+    assert [m["id"] for m in picked["other_matches"]] == [
+        "rules:swim-b",
+        "rules:swim-a",
+        "feat:swim-old",
+    ]
+    assert picked["other_match_count"] == 3
+    by_id = await srv.mcp.call_tool("get_entry", {"id": "feat:swim-old"})
+    fetched = by_id.structured_content["result"]
+    assert fetched["id"] == "feat:swim-old" and fetched["other_matches"] == []
+    with pytest.raises(ToolError, match="`id`.*`name`"):
+        await srv.mcp.call_tool("get_entry", {})
+
+
+def test_server_instructions_steer_to_fetching_by_id():
+    instructions = srv.mcp.instructions
+    assert "`id`" in instructions and "`other_matches`" in instructions

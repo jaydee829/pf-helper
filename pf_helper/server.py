@@ -1,6 +1,7 @@
 """MCP server (MCPServer, mcp 2.x) exposing PF2e retrieval tools.
 
-Two tools: `search` (lean hits, category enum) and `get_entry` (full detail).
+Two tools: `search` (lean hits, category enum) and `get_entry` (full detail,
+by the id of a hit or by name).
 The server performs no LLM calls — Claude reasons over what these return.
 
 It serves over stdio by default, for a client on the same machine, or over
@@ -110,7 +111,9 @@ def _get_retriever() -> Retriever:
 @mcp.tool()
 def search(query: str, category: Category | None = None, limit: int = 10) -> list[SearchHit]:
     """Search Pathfinder 2e rules. Returns lean ranked hits (name, category,
-    level, excerpt, id). Use `category` to scope; call `get_entry` for full text.
+    level, excerpt, id). Use `category` to scope. For a hit's full text call
+    `get_entry` with that hit's `id`: names are shared between entries, so a
+    name may fetch a different entry from the one found here.
     Fails with an error saying what is wrong if the rules index is missing or
     unusable; pass that message on to the user.
     Each hit includes a `source_url` (its Archives of Nethys / AON page) — cite
@@ -120,15 +123,30 @@ def search(query: str, category: Category | None = None, limit: int = 10) -> lis
     return r.search(query, category=cat, limit=limit)
 
 
+# `name` lost its "required" and `id` is new and optional; a call that sends only
+# `name`, as every client did before `id` existed, is answered as it always was.
 @mcp.tool()
-def get_entry(name: str, category: Category | None = None) -> EntryDetail | None:
-    """Fetch the full cleaned text of one PF2e entry by exact name (optionally
-    scoped by category). Returns None if not found. Fails with an error saying
-    what is wrong if the rules index is missing or unusable; pass that message
-    on to the user.
+def get_entry(
+    name: str | None = None, category: Category | None = None, id: str | None = None
+) -> EntryDetail | None:
+    """Fetch the full cleaned text of one PF2e entry. Give `id` or `name`.
+    After a `search`, pass the hit's `id`: that fetches exactly the entry found,
+    and `name` and `category` are then ignored.
+    Without an id, give the exact `name` (optionally scoped by `category`); an
+    entry's former name works too. Several entries can share a name. You then
+    get the most likely one (current Remaster text before legacy), and its
+    `other_matches` lists the others with their ids and categories: check it,
+    and if another one is the entry meant, call again with that `id`.
+    Returns None if not found. Fails with an error saying what is wrong if the
+    rules index is missing or unusable; pass that message on to the user.
     The result includes a `source_url` (its Archives of Nethys / AON page); cite
     it when you answer."""
+    by_id = bool(id and id.strip())
+    if not by_id and name is None:
+        raise ToolError("Give `id` (from a search hit) or `name`.")
     r = _get_retriever()
+    if by_id:
+        return r.get_by_id(id)
     cat = str(category) if category is not None else None
     return r.get(name, category=cat)
 

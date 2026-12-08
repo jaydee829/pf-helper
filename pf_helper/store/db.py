@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from pydantic import ValidationError
 
-from pf_helper.models import Category, Entry, RemasteredIn
+from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Category, Entry, RemasteredIn
 
 # Columns the read path selects by name. An index built before one of these was
 # added opens cleanly and then fails on the first query, so it is checked up front.
@@ -202,13 +202,86 @@ def insert_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
     return len(rows)
 
 
+def get_by_id(conn: sqlite3.Connection, entry_id: str) -> sqlite3.Row | None:
+    """Find the entry with exactly this id, as a search hit reports it.
+
+    Args:
+        conn: An open index connection.
+        entry_id: The entry's id. Surrounding whitespace is ignored; the match
+            is otherwise exact, including case.
+
+    Returns:
+        The matching row, or None.
+    """
+    return conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id.strip(),)).fetchone()
+
+
+def find_by_name(
+    conn: sqlite3.Connection, name: str, category: str | None = None
+) -> list[sqlite3.Row]:
+    """Find every entry with this exact name, the likeliest one first.
+
+    A current name always wins: former names are only looked at when no entry
+    is called ``name``, so a renamed entry can never hide a live one.
+
+    Entries that share the name come in this order, the same on every call:
+
+    1. Text a remaster has not superseded before text it has.
+    2. Anything before known legacy (OGL) text, whatever its category. Someone
+       asking for "Swim" means the action in the current rules, not a legacy
+       feat that happens to share the name.
+    3. The order categories are declared in `Category`, as `fts_search` uses
+       for entries the query names.
+    4. Within a category, known remaster (ORC) text before text whose licence
+       the index does not record.
+    5. The order entries were indexed in.
+
+    Args:
+        conn: An open index connection.
+        name: The name to look for, matched case-insensitively.
+        category: Restrict the lookup to one category.
+
+    Returns:
+        The matching rows, best first; empty when there are none.
+    """
+    where = "category = ?" if category else "1 = 1"
+    params: tuple[str, ...] = (category,) if category else ()
+    rows = conn.execute(
+        f"SELECT rowid, * FROM entries WHERE name = ? COLLATE NOCASE AND {where}",
+        (name, *params),
+    ).fetchall()
+    if not rows and _has_column(conn, "former_names"):
+        # instr over newline-fenced text rather than LIKE: a name may contain % or _.
+        rows = conn.execute(
+            "SELECT rowid, * FROM entries WHERE former_names != '' "
+            "AND instr(char(10) || lower(former_names) || char(10), "
+            f"char(10) || lower(?) || char(10)) > 0 AND {where}",
+            (name, *params),
+        ).fetchall()
+    return sorted(rows, key=_name_order)
+
+
+def _name_order(row: sqlite3.Row) -> tuple[int, ...]:
+    # An index built before a column existed has nothing to say on that point,
+    # so every row ties there and the later keys decide.
+    license = row_license(row)
+    superseded = "remastered_in" in row.keys() and bool(row["remastered_in"])
+    return (
+        superseded,
+        license == LICENSE_OGL,
+        _CATEGORY_ORDER.get(row["category"], len(_CATEGORY_ORDER)),
+        license != LICENSE_ORC,
+        row["rowid"],
+    )
+
+
 def get_by_name(
     conn: sqlite3.Connection, name: str, category: str | None = None
 ) -> sqlite3.Row | None:
     """Find one entry by exact name, falling back to a former name.
 
-    A current name always wins: the former-name lookup only runs when no entry
-    is called ``name``, so a renamed entry can never hide a live one.
+    When several entries share the name this is the first of `find_by_name`,
+    so it is the same entry on every call.
 
     Args:
         conn: An open index connection.
@@ -218,23 +291,8 @@ def get_by_name(
     Returns:
         The matching row, or None.
     """
-    where = "category = ?" if category else "1 = 1"
-    params: tuple[str, ...] = (category,) if category else ()
-    row = conn.execute(
-        f"SELECT * FROM entries WHERE name = ? COLLATE NOCASE AND {where} LIMIT 1",
-        (name, *params),
-    ).fetchone()
-    if row is not None or not _has_column(conn, "former_names"):
-        return row
-    # instr over newline-fenced text rather than LIKE: a name may contain % or _.
-    # ORDER BY rowid keeps the answer stable should two entries share a former name.
-    return conn.execute(
-        "SELECT * FROM entries WHERE former_names != '' "
-        "AND instr(char(10) || lower(former_names) || char(10), "
-        "char(10) || lower(?) || char(10)) > 0 "
-        f"AND {where} ORDER BY rowid LIMIT 1",
-        (name, *params),
-    ).fetchone()
+    rows = find_by_name(conn, name, category)
+    return rows[0] if rows else None
 
 
 def _has_column(conn: sqlite3.Connection, column: str) -> bool:

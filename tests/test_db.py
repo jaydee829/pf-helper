@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pf_helper.models import Entry
+from pf_helper.models import Entry, RemasteredIn
 from pf_helper.store import db
 
 
@@ -422,5 +422,163 @@ def test_index_built_before_remastered_in_keeps_its_licence_and_former_names(tmp
             ["Metamagic"],
         )
         assert db.row_license(db.get_by_name(conn, "Divine Ally")) == "OGL"
+    finally:
+        conn.close()
+
+
+# --- fetching the exact entry, and the same entry every time (#9) ---
+
+
+def _namesake_index(tmp_path: Path) -> sqlite3.Connection:
+    """Entries that share a name, inserted worst-first so insertion order cannot pass a test."""
+    conn = db.connect(tmp_path / "t.db")
+    db.create_schema(conn)
+    db.insert_entries(
+        conn,
+        [
+            _entry(id="rules:swim-1", name="Swim", category="rules", license=None),
+            _entry(id="feat:swim-old", name="Swim", category="feat", license="OGL"),
+            _entry(id="action:swim", name="Swim", category="action", license="ORC"),
+            _entry(id="rules:checks-old", name="Checks", category="rules", license=None),
+            _entry(id="rules:checks-legacy", name="Checks", category="rules", license="OGL"),
+            _entry(id="rules:checks-new", name="checks", category="rules", license="ORC"),
+            _entry(id="rules:checks-new-2", name="Checks", category="rules", license="ORC"),
+            _entry(
+                id="class-feature:ally-legacy",
+                name="Ally",
+                category="class-feature",
+                license="ORC",
+                remastered_in=RemasteredIn(name="Champion", category="class"),
+            ),
+            _entry(id="trait:ally", name="Ally", category="trait", license="ORC"),
+            _entry(id="spell:heal", name="Heal", category="spell", license="ORC"),
+        ],
+    )
+    return conn
+
+
+def test_get_by_id_returns_exactly_that_entry(tmp_path):
+    conn = _namesake_index(tmp_path)
+    try:
+        for entry_id in ("rules:swim-1", "feat:swim-old", "action:swim", "rules:checks-legacy"):
+            assert db.get_by_id(conn, entry_id)["id"] == entry_id
+        # Padding is a copying slip; anything else is a different id.
+        assert db.get_by_id(conn, "  action:swim\n")["id"] == "action:swim"
+        assert db.get_by_id(conn, "action:SWIM") is None
+        assert db.get_by_id(conn, "Swim") is None
+        assert db.get_by_id(conn, "") is None
+    finally:
+        conn.close()
+
+
+def test_find_by_name_puts_remaster_content_before_legacy_whatever_the_category(tmp_path):
+    conn = _namesake_index(tmp_path)
+    try:
+        # "feat" is declared before "action", but the feat is legacy text.
+        assert [r["id"] for r in db.find_by_name(conn, "swim")] == [
+            "action:swim",
+            "rules:swim-1",
+            "feat:swim-old",
+        ]
+        assert db.get_by_name(conn, "Swim")["id"] == "action:swim"
+    finally:
+        conn.close()
+
+
+def test_find_by_name_orders_namesakes_within_one_category(tmp_path):
+    conn = _namesake_index(tmp_path)
+    try:
+        # Remaster, then unknown, then legacy; entries that tie keep index order.
+        assert [r["id"] for r in db.find_by_name(conn, "Checks", category="rules")] == [
+            "rules:checks-new",
+            "rules:checks-new-2",
+            "rules:checks-old",
+            "rules:checks-legacy",
+        ]
+    finally:
+        conn.close()
+
+
+def test_find_by_name_puts_superseded_text_last(tmp_path):
+    conn = _namesake_index(tmp_path)
+    try:
+        # "class-feature" is declared before "trait", but that text was superseded.
+        assert [r["id"] for r in db.find_by_name(conn, "Ally")] == [
+            "trait:ally",
+            "class-feature:ally-legacy",
+        ]
+    finally:
+        conn.close()
+
+
+def test_find_by_name_is_scoped_by_category_and_empty_on_a_miss(tmp_path):
+    conn = _namesake_index(tmp_path)
+    try:
+        assert [r["id"] for r in db.find_by_name(conn, "Swim", category="feat")] == [
+            "feat:swim-old"
+        ]
+        assert db.find_by_name(conn, "Swim", category="spell") == []
+        assert db.find_by_name(conn, "No Such Entry") == []
+    finally:
+        conn.close()
+
+
+def test_find_by_name_lists_every_entry_that_used_to_have_the_name(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                _entry(
+                    id="rules:b", name="B", category="rules", license="OGL", former_names=("Old",)
+                ),
+                _entry(
+                    id="spell:a", name="A", category="spell", license="ORC", former_names=("Old",)
+                ),
+            ],
+        )
+        assert [r["id"] for r in db.find_by_name(conn, "old")] == ["spell:a", "rules:b"]
+    finally:
+        conn.close()
+
+
+def test_name_order_does_not_depend_on_the_order_entries_were_indexed_in(tmp_path):
+    entries = [
+        _entry(id="rules:swim-1", name="Swim", category="rules", license=None),
+        _entry(id="feat:swim-old", name="Swim", category="feat", license="OGL"),
+        _entry(id="action:swim", name="Swim", category="action", license="ORC"),
+        _entry(id="spell:swim", name="Swim", category="spell", license="ORC"),
+    ]
+    orders = []
+    for i, batch in enumerate((entries, entries[::-1])):
+        conn = db.connect(tmp_path / f"{i}.db")
+        try:
+            db.create_schema(conn)
+            db.insert_entries(conn, batch)
+            orders.append([r["id"] for r in db.find_by_name(conn, "Swim")])
+        finally:
+            conn.close()
+    assert orders[0] == orders[1] == ["spell:swim", "action:swim", "rules:swim-1", "feat:swim-old"]
+
+
+def test_old_indexes_fetch_by_id_and_list_namesakes(tmp_path):
+    path = _index_without_new_columns(tmp_path / "pf2e.db")
+    extra = sqlite3.connect(path)
+    extra.executescript(
+        "INSERT INTO entries VALUES ('trait:frightened', 'Frightened', 'trait', '', NULL,"
+        " 'Player Core', 'A trait.', '[]', '', '{}');"
+        "INSERT INTO entries_fts(entries_fts) VALUES('rebuild');"
+    )
+    extra.commit()
+    extra.close()
+    conn = db.open_index(path)
+    try:
+        assert db.get_by_id(conn, "trait:frightened")["category"] == "trait"
+        # No licence or supersession to go on: category order, as search uses.
+        assert [r["id"] for r in db.find_by_name(conn, "Frightened")] == [
+            "condition:frightened",
+            "trait:frightened",
+        ]
     finally:
         conn.close()

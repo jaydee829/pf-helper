@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 
-from pf_helper.models import EntryDetail, SearchHit
+from pf_helper.models import MAX_OTHER_MATCHES, EntryDetail, EntryRef, SearchHit
 from pf_helper.retrieval.base import MAX_LIMIT, Retriever
 from pf_helper.store import db
 
@@ -65,22 +67,44 @@ class Fts5Retriever(Retriever):
 
     def get(self, name: str, category: str | None) -> EntryDetail | None:
         with self._lock:
-            row = db.get_by_name(self._conn, name, category)
-        if row is None:
+            rows = db.find_by_name(self._conn, name, category)
+        if not rows:
             return None
-        traits = [t for t in (row["traits"] or "").split(",") if t]
-        stats = {label: value for label, value in json.loads(row["stats_json"] or "[]")}
-        return EntryDetail(
-            id=row["id"],
-            name=row["name"],
-            category=row["category"],
-            level=row["level"],
-            traits=traits,
-            source_book=row["source_book"],
-            stats=stats,
-            text=row["text"],
-            source_url=row["source_url"],
-            license=db.row_license(row),
-            former_names=db.row_former_names(row),
-            remastered_in=db.row_remastered_in(row),
-        )
+        return _detail(rows[0], rows[1:])
+
+    def get_by_id(self, entry_id: str) -> EntryDetail | None:
+        with self._lock:
+            row = db.get_by_id(self._conn, entry_id)
+        return None if row is None else _detail(row)
+
+
+def _detail(row: sqlite3.Row, others: Sequence[sqlite3.Row] = ()) -> EntryDetail:
+    traits = [t for t in (row["traits"] or "").split(",") if t]
+    stats = {label: value for label, value in json.loads(row["stats_json"] or "[]")}
+    return EntryDetail(
+        id=row["id"],
+        name=row["name"],
+        category=row["category"],
+        level=row["level"],
+        traits=traits,
+        source_book=row["source_book"],
+        stats=stats,
+        text=row["text"],
+        source_url=row["source_url"],
+        license=db.row_license(row),
+        former_names=db.row_former_names(row),
+        remastered_in=db.row_remastered_in(row),
+        other_matches=[
+            EntryRef(
+                id=other["id"],
+                name=other["name"],
+                category=other["category"],
+                level=other["level"],
+                source_book=other["source_book"],
+                license=db.row_license(other),
+                source_url=other["source_url"],
+            )
+            for other in others[:MAX_OTHER_MATCHES]
+        ],
+        other_match_count=len(others),
+    )
