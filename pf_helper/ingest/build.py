@@ -353,7 +353,9 @@ def aon_report_lines(report: AonReport) -> list[str]:
         report: The counts `AonSource` gathered while it was read.
 
     Returns:
-        Lines to print after a build; empty when there was nothing superseded.
+        Lines to print after a build: the legacy entries left out or kept, then
+        the class features left out because Foundry supplies them. Empty when
+        there was nothing of either.
     """
     lines: list[str] = []
     skipped = report.skipped
