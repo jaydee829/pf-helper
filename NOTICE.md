@@ -41,8 +41,8 @@ Contact for this project: <https://github.com/jaydee829/pf-helper/issues>.
 
 | Source | What PF_Helper takes | Upstream notices |
 |---|---|---|
-| [FoundryVTT pf2e system](https://github.com/foundryvtt/pf2e), by the PF2E for Foundry VTT volunteer development team | The compendium JSON under `packs/` (spells, feats, creatures, equipment, ancestries, classes, backgrounds, conditions, actions, hazards, deities) | [`static/licenses/`](https://github.com/foundryvtt/pf2e/tree/v14-dev/static/licenses) in that repository |
-| [Archives of Nethys](https://2e.aonprd.com) (Rose-Winds LLC / Blake Davis) | The categories Foundry lacks (traits, skills, archetypes, rules text and others), read from the site's search index, and the link to each entry's page | <https://2e.aonprd.com/Licenses.aspx> |
+| [FoundryVTT pf2e system](https://github.com/foundryvtt/pf2e), by the PF2E for Foundry VTT volunteer development team | The compendium JSON under `packs/` (spells, feats, class features, creatures, equipment, ancestries, classes, backgrounds, conditions, actions, hazards, deities) and pages of four of its journals (Remaster Changes, GM Screen, Classes, Ancestries) | [`static/licenses/`](https://github.com/foundryvtt/pf2e/tree/v14-dev/static/licenses) in that repository |
+| [Archives of Nethys](https://2e.aonprd.com) (Rose-Winds LLC / Blake Davis) | The categories Foundry lacks (traits, skills, archetypes, rules text and others) and the class features Foundry does not have, read from the site's search index, and the link to each entry's page | <https://2e.aonprd.com/Licenses.aspx> |
 
 Both sources publish Paizo's rules under two different licences, and the index
 holds content under both:

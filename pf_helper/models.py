@@ -22,7 +22,9 @@ class Category(StrEnum):
     ACTION = "action"
     HAZARD = "hazard"
     DEITY = "deity"
-    # AON Elasticsearch supplement categories (not in the Foundry compendium).
+    # Categories from the AON Elasticsearch supplement. Foundry adds to two of
+    # them: its class features are CLASS_FEATURE entries and its journal pages
+    # (Remaster Changes, GM Screen, Classes, Ancestries) are RULES entries.
     TRAIT = "trait"
     SKILL = "skill"
     ARCHETYPE = "archetype"
