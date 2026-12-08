@@ -252,10 +252,14 @@ def find_by_name(
     ).fetchall()
     if not rows and _has_column(conn, "former_names"):
         # instr over newline-fenced text rather than LIKE: a name may contain % or _.
+        # `former_names != ''` is word for word the condition of the partial index
+        # idx_entries_former_names, which is what lets SQLite use it. The unary plus
+        # keeps the planner off the category index, which would read every entry of
+        # the category where the partial index reads only the renamed ones.
         rows = conn.execute(
             "SELECT rowid, * FROM entries WHERE former_names != '' "
             "AND instr(char(10) || lower(former_names) || char(10), "
-            f"char(10) || lower(?) || char(10)) > 0 AND {where}",
+            f"char(10) || lower(?) || char(10)) > 0 AND {where.replace('category', '+category')}",
             (name, *params),
         ).fetchall()
     return sorted(rows, key=_name_order)

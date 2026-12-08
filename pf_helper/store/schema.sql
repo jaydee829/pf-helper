@@ -18,6 +18,11 @@ CREATE INDEX IF NOT EXISTS idx_entries_category ON entries(category);
 -- COLLATE NOCASE so case-insensitive get_by_name lookups use the index
 -- instead of a full table scan.
 CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name COLLATE NOCASE);
+-- Only the few hundred renamed entries. A name that no entry has falls through to
+-- the former-name lookup, which without this reads the whole table: seconds on a
+-- small host, for every misspelt name.
+CREATE INDEX IF NOT EXISTS idx_entries_former_names ON entries(former_names)
+    WHERE former_names != '';
 
 -- External-content FTS5 table over the searchable fields.
 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
