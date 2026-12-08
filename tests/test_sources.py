@@ -606,3 +606,12 @@ def test_foundry_missing_translations_are_counted_per_pass(tmp_path):
     list(source.iter_entries())
     list(source.iter_entries())
     assert source.missing_translations == {"PF2E.NPC.Abilities.Glossary.Aura": 1}
+
+
+def test_foundry_missing_translations_include_keys_inside_other_translations(tmp_path):
+    _glossary_pack(tmp_path, "Aura", "PF2E.NPC.Abilities.Glossary.Aura")
+    table = {"PF2E.NPC.Abilities.Glossary.Aura": "<p>As @Localize[PF2E.Shared.Emanation].</p>"}
+    source = FoundrySource(tmp_path, translations=table)
+    (entry,) = source.iter_entries()
+    assert entry.text == "As Emanation."
+    assert source.missing_translations == {"PF2E.Shared.Emanation": 1}

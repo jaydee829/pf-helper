@@ -54,6 +54,35 @@ def localize_keys(html: str) -> list[str]:
     return [m.group(1).strip() for m in _LOCALIZE.finditer(html or "")]
 
 
+def missing_localize_keys(html: str, translations: Mapping[str, str] | None = None) -> set[str]:
+    """Find the translation keys a description needs and the table does not have.
+
+    Follows references the way `clean_text` does: a translation may itself
+    refer to another key, and that one can be missing too.
+
+    Args:
+        html: A Foundry description, before cleaning.
+        translations: Foundry's translation table, by dotted key.
+
+    Returns:
+        The keys `clean_text` would have to replace with the words of the key.
+    """
+    table = translations or {}
+    missing: set[str] = set()
+    seen: set[str] = set()
+    pending = localize_keys(html)
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        if key in table:
+            pending.extend(localize_keys(table[key]))
+        else:
+            missing.add(key)
+    return missing
+
+
 def _closing_bracket(text: str, start: int) -> int:
     """Index of the `]` that closes the `[` at `start`, or -1.
 

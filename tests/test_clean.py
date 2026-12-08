@@ -1,4 +1,4 @@
-from pf_helper.ingest.clean import clean_text, localize_keys
+from pf_helper.ingest.clean import clean_text, localize_keys, missing_localize_keys
 
 
 def test_uuid_with_label_keeps_label():
@@ -338,6 +338,17 @@ def test_localize_that_refers_to_itself_terminates():
 def test_localize_keys_lists_references():
     assert localize_keys("<p>@Localize[A.B]</p> x @Localize[C.D]") == ["A.B", "C.D"]
     assert localize_keys("") == []
+
+
+def test_missing_localize_keys_follows_references_inside_translations():
+    table = {"A.Outer": "<p>See @Localize[A.Inner] and @Localize[A.Gone]</p>", "A.Inner": "text"}
+    assert missing_localize_keys("@Localize[A.Outer] @Localize[A.Other]", table) == {
+        "A.Gone",
+        "A.Other",
+    }
+    assert missing_localize_keys("@Localize[A.Inner]", table) == set()
+    assert missing_localize_keys("@Localize[A.Inner]") == {"A.Inner"}
+    assert missing_localize_keys("@Localize[A.Loop]", {"A.Loop": "@Localize[A.Loop]"}) == set()
 
 
 # --- Tables (issue #19) ---

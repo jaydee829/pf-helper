@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from pf_helper.ingest.aon_links import AonLinkIndex
 
 from pf_helper.ingest.aon_clean import clean_aon
-from pf_helper.ingest.clean import clean_text, localize_keys
+from pf_helper.ingest.clean import clean_text, missing_localize_keys
 from pf_helper.ingest.extract import extract_stats
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
@@ -138,8 +138,9 @@ class FoundrySource(Source):
         former_names: Former names attached in the most recent pass, per category.
         former_names_skipped: Old names AON offered that were not attached, by reason.
         missing_translations: Translation keys that descriptions of indexed
-            entries referred to in the most recent pass and the table did not
-            have, with how many entries used each.
+            entries needed in the most recent pass (directly, or through
+            another translation) and the table did not have, with how many
+            entries needed each.
     """
 
     def __init__(
@@ -212,9 +213,7 @@ class FoundrySource(Source):
         system = doc.get("system", {})
         html = (system.get("description") or {}).get("value", "")
         name = doc["name"]
-        for key in set(localize_keys(html)):
-            if key not in self._translations:
-                self.missing_translations[key] += 1
+        self.missing_translations.update(missing_localize_keys(html, self._translations))
         exact = self._link_index.url_for(category, name) if self._link_index else None
         source_url = exact or f"https://2e.aonprd.com/Search.aspx?q={quote_plus(name)}"
         return Entry(
