@@ -690,3 +690,36 @@ def test_foundry_journal_page_gets_the_text_of_the_features_it_embeds(tmp_path):
     assert source.unresolved_documents == {
         f"{BELL_UUID}x (no such document in pack class-features)": 1
     }
+
+
+def test_foundry_reads_each_pack_file_once_when_the_embedded_pack_comes_first(
+    tmp_path, monkeypatch
+):
+    # Packs are read in name order; class-features is before equipment, so by
+    # the time the implement asks for its feature the file has been read.
+    _bell_implement(tmp_path)
+    reads: list[Path] = []
+    original = Path.read_text
+
+    def counting(self, *args, **kwargs):
+        reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    source = FoundrySource(tmp_path, documents=FoundryDocuments(tmp_path / "pf2e"))
+    entries = {e.name: e for e in source.iter_entries()}
+    assert entries["Bell Implement"].text.startswith("You can use your bell implement")
+    assert len(reads) == 2
+
+
+def test_foundry_embed_of_a_document_in_a_later_pack_is_resolved(tmp_path):
+    html = f"<p>@Embed[{BELL_UUID} inline]</p>"
+    write_doc(tmp_path, "actions", item("f0A1zqCFiUJuXc9U", "Ring It", html))
+    write_doc(tmp_path, "class-features", INITIATE_BELL)
+    source = FoundrySource(tmp_path, documents=FoundryDocuments(tmp_path / "pf2e"))
+    entries = {e.name: e for e in source.iter_entries()}
+    assert entries["Ring It"].text.startswith("You can use your bell implement")
+    # A second pass starts from the files again, not from the first pass's documents.
+    (tmp_path / "pf2e" / "class-features" / "M0UnQTqofeg1npcl.json").unlink()
+    entries = {e.name: e for e in source.iter_entries()}
+    assert entries["Ring It"].text == "M0UnQTqofeg1npcl"

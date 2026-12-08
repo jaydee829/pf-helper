@@ -103,7 +103,9 @@ def test_journal_page_is_found_inside_its_entry(tmp_path):
     assert "Kholo are practical hunters." in entry.embed_html({})
 
 
-def test_item_on_an_actor_is_found(tmp_path):
+def test_item_on_an_actor_is_not_kept(tmp_path):
+    # Nothing in the compendium embeds one, and keeping them would hold every
+    # creature's abilities in memory for the length of a build.
     actor = {
         "_id": "actoractoractor1",
         "name": "Beast",
@@ -112,8 +114,9 @@ def test_item_on_an_actor_is_found(tmp_path):
     }
     write_doc(tmp_path, "bestiary", actor)
     documents = FoundryDocuments(tmp_path / "pf2e")
-    found = documents.find("Compendium.pf2e.bestiary.Actor.actoractoractor1.Item.itemitemitemitem")
-    assert found.name == "Bite"
+    assert documents.find("Compendium.pf2e.bestiary.Actor.actoractoractor1").name == "Beast"
+    with pytest.raises(DocumentNotFound):
+        documents.find("Compendium.pf2e.bestiary.Actor.actoractoractor1.Item.itemitemitemitem")
 
 
 @pytest.mark.parametrize(
@@ -245,3 +248,53 @@ def test_load_documents_without_a_manifest_still_finds_packs_by_directory(tmp_pa
     assert load_documents(tmp_path).find("Compendium.pf2e.actions.Item.Break Free").name == (
         "Break Free"
     )
+
+
+# --- Documents handed over by whoever has already read the file ---
+
+
+def _count_reads(monkeypatch) -> list[Path]:
+    reads: list[Path] = []
+    original = Path.read_text
+
+    def counting(self, *args, **kwargs):
+        reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    return reads
+
+
+def test_a_document_that_was_handed_over_is_not_read_again(tmp_path, monkeypatch):
+    doc = item("ZL5o9c4jV5fRwTGR", "Break Free", "<p>Escape.</p>")
+    write_doc(tmp_path, "actions", doc)
+    documents = FoundryDocuments(tmp_path / "pf2e")
+    documents.add(tmp_path / "pf2e" / "actions" / "ZL5o9c4jV5fRwTGR.json", doc)
+    reads = _count_reads(monkeypatch)
+    assert documents.find("Compendium.pf2e.actions.Item.ZL5o9c4jV5fRwTGR").name == "Break Free"
+    assert documents.find("Compendium.pf2e.actions.Item.Break Free").name == "Break Free"
+    assert reads == []
+
+
+def test_the_rest_of_a_pack_is_read_when_something_in_it_is_asked_for(tmp_path, monkeypatch):
+    first = item("aaaaaaaaaaaaaaa1", "First", "<p>1</p>")
+    write_doc(tmp_path, "actions", first)
+    write_doc(tmp_path, "actions", item("bbbbbbbbbbbbbbb2", "Second", "<p>2</p>"), subdir="deep")
+    documents = FoundryDocuments(tmp_path / "pf2e")
+    documents.add(tmp_path / "pf2e" / "actions" / "aaaaaaaaaaaaaaa1.json", first)
+    reads = _count_reads(monkeypatch)
+    assert documents.find("Compendium.pf2e.actions.Item.bbbbbbbbbbbbbbb2").name == "Second"
+    assert documents.find("Compendium.pf2e.actions.Item.aaaaaaaaaaaaaaa1").name == "First"
+    assert [path.name for path in reads] == ["bbbbbbbbbbbbbbb2.json"]
+    # Handing over a file the lookup has read itself changes nothing.
+    documents.add(tmp_path / "pf2e" / "actions" / "deep" / "bbbbbbbbbbbbbbb2.json", {"name": "X"})
+    assert documents.find("Compendium.pf2e.actions.Item.bbbbbbbbbbbbbbb2").name == "Second"
+
+
+def test_handing_over_what_is_not_a_pack_document_is_ignored(tmp_path):
+    documents = FoundryDocuments(tmp_path / "pf2e")
+    documents.add(tmp_path / "elsewhere" / "x.json", item("aaaaaaaaaaaaaaa1", "First", "<p>1</p>"))
+    documents.add(tmp_path / "pf2e" / "loose.json", item("aaaaaaaaaaaaaaa1", "First", "<p>1</p>"))
+    documents.add(tmp_path / "pf2e" / "actions" / "list.json", [1, 2])
+    with pytest.raises(DocumentNotFound):
+        documents.find("Compendium.pf2e.actions.Item.aaaaaaaaaaaaaaa1")

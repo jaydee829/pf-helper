@@ -5,8 +5,11 @@ A description can pull in another document's text with
 to one by id alone. The UUID names a pack and a document in it, but neither
 maps straight to a file: the pack id is the manifest's name for a directory
 (`classfeatures` is `packs/class-features`), and files are named after the
-document's name, not its id. So a pack is read in full, once, the first time
-something in it is asked for.
+document's name, not its id. So the whole of a pack has to be known before
+anything in it can be found. The ingest reads every pack file anyway and hands
+each document over as it goes (`add`); the first time something in a pack is
+asked for, the files of that pack that have not been handed over yet are read
+here, so that no file is read twice for being looked up.
 """
 
 from __future__ import annotations
@@ -28,8 +31,10 @@ _PREFIX = ("Compendium", "pf2e")
 _DOCUMENT_TYPES = frozenset(
     {"Actor", "Item", "JournalEntry", "JournalEntryPage", "Macro", "RollTable"}
 )
-# Where a document keeps the documents inside it.
-_CHILD_COLLECTIONS = ("items", "pages")
+# Where a document keeps the documents inside it that a link can reach. An
+# actor's items are left out: nothing in the compendium refers to one, and
+# keeping them would hold every creature's abilities for the length of a build.
+_CHILD_COLLECTIONS = ("pages",)
 # Foundry's `FEAT_CATEGORIES`; every other category of a `feat` item is a
 # feature, whose header gives a level rather than "Feat N".
 _FEAT_CATEGORIES = frozenset({"ancestry", "bonus", "class", "general", "skill"})
@@ -51,8 +56,8 @@ class Document:
         kind: Foundry's `type` (`feat`, `action`, `text`, ...), if it has one.
         details: For a feat, the fields Foundry prints around its description
             when it is embedded; empty for everything else.
-        children: Documents inside this one (an actor's items, a journal
-            entry's pages), by id and by name.
+        children: Documents inside this one (a journal entry's pages), by id
+            and by name.
     """
 
     name: str
@@ -181,11 +186,36 @@ def _as_list(value: object) -> list[object]:
     return value if isinstance(value, list) else []
 
 
+@dataclass
+class _Pack:
+    """What is known of one pack directory so far."""
+
+    by_id: dict[str, Document] = field(default_factory=dict)
+    by_name: dict[str, Document] = field(default_factory=dict)
+    # Files already taken in, relative to the packs root.
+    seen: set[str] = field(default_factory=set)
+    # Whether every file of the directory has been taken in.
+    complete: bool = False
+
+    def take(self, raw: object) -> None:
+        found = _document(raw)
+        if found is None:
+            return
+        doc_id, document = found
+        self.by_name.setdefault(document.name, document)
+        if isinstance(doc_id, str) and doc_id:
+            self.by_id[doc_id] = document
+
+    def get(self, key: str) -> Document | None:
+        return self.by_id.get(key) or self.by_name.get(key)
+
+
 class FoundryDocuments:
     """The documents of a checkout's packs, found by compendium UUID.
 
     Reading is lazy and per pack, so a build pays only for the packs that
-    descriptions actually point into.
+    descriptions actually point into, and only for the files of those packs
+    that it has not already read and handed over.
     """
 
     def __init__(self, packs_root: str | Path, pack_dirs: Mapping[str, str] | None = None):
@@ -199,14 +229,39 @@ class FoundryDocuments:
         """
         self._root = Path(packs_root)
         self._pack_dirs = dict(pack_dirs or {})
-        self._packs: dict[str, dict[str, Document] | None] = {}
+        self._packs: dict[str, _Pack] = {}
+
+    def forget(self) -> None:
+        """Drop every document taken in so far, as before a fresh pass over the files."""
+        self._packs = {}
+
+    def add(self, path: str | Path, raw: object) -> None:
+        """Take in a pack file that the caller has already read and parsed.
+
+        Args:
+            path: The file, somewhere under a pack directory of this lookup's
+                root. Anything else is ignored.
+            raw: The parsed JSON. What is not a document is remembered as read
+                and otherwise ignored.
+        """
+        try:
+            relative = Path(path).relative_to(self._root)
+        except ValueError:
+            return
+        if len(relative.parts) < 2:
+            return
+        pack = self._packs.setdefault(relative.parts[0], _Pack())
+        key = relative.as_posix()
+        if key not in pack.seen:
+            pack.seen.add(key)
+            pack.take(raw)
 
     def find(self, uuid: str) -> Document:
         """Find the document a compendium UUID names.
 
         Accepts the forms the compendium itself uses: with or without the
-        document-type segment, by id or by name, and reaching into a document
-        (`...JournalEntry.<id>.JournalEntryPage.<id>`, `...Actor.<id>.Item.<id>`).
+        document-type segment, by id or by name, and reaching into a journal
+        entry (`...JournalEntry.<id>.JournalEntryPage.<id>`).
 
         Args:
             uuid: For example `Compendium.pf2e.actionspf2e.Item.ZL5o9c4jV5fRwTGR`.
@@ -234,43 +289,45 @@ class FoundryDocuments:
         return found
 
     @staticmethod
-    def _walk(pack: Mapping[str, Document], path: list[str]) -> Document | None:
-        found: Document | None = None
-        documents = pack
-        for segment in path:
-            if found is not None and segment in _DOCUMENT_TYPES:
-                continue
-            found = documents.get(segment)
+    def _walk(pack: _Pack, path: list[str]) -> Document | None:
+        found = pack.get(path[0]) if path else None
+        for segment in path[1:]:
             if found is None:
                 return None
-            documents = found.children
+            if segment not in _DOCUMENT_TYPES:
+                found = found.children.get(segment)
         return found
 
-    def _pack(self, pack_id: str) -> dict[str, Document] | None:
-        if pack_id not in self._packs:
-            self._packs[pack_id] = self._read_pack(self._pack_dirs.get(pack_id, pack_id))
-        return self._packs[pack_id]
-
-    def _read_pack(self, directory: str) -> dict[str, Document] | None:
+    def _pack(self, pack_id: str) -> _Pack | None:
+        directory = self._pack_dirs.get(pack_id, pack_id)
         # Pack ids come from descriptions and directory names from the
         # manifest; both are downloaded content and must stay inside the tree.
         if not directory or Path(directory).name != directory or directory in (".", ".."):
             return None
-        folder = self._root / directory
+        pack = self._packs.get(directory)
+        if pack is None or not pack.complete:
+            folder = self._root / directory
+            if pack is None and not folder.is_dir():
+                return None
+            pack = self._packs.setdefault(directory, _Pack())
+            self._read_rest(folder, pack)
+        return pack
+
+    def _read_rest(self, folder: Path, pack: _Pack) -> None:
+        """Take in the files of a pack directory that nobody has handed over."""
+        pack.complete = True
         if not folder.is_dir():
-            return None
-        documents: list[tuple[object, Document]] = []
+            return
         for path in sorted(folder.rglob("*.json")):
-            if path.name == "_folders.json":
+            key = path.relative_to(self._root).as_posix()
+            if path.name == "_folders.json" or key in pack.seen:
                 continue
+            pack.seen.add(key)
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            document = _document(raw)
-            if document is not None:
-                documents.append(document)
-        return _index(documents)
+            pack.take(raw)
 
 
 def load_documents(foundry_dir: str | Path) -> FoundryDocuments:

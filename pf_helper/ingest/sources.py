@@ -296,6 +296,8 @@ class FoundrySource(Source):
         self.no_description = Counter()
         self.journal_pages = Counter()
         self._grants = {}
+        if self._documents is not None:
+            self._documents.forget()
         if not self.packs_root.is_dir():
             raise IngestError(
                 f"The Foundry PF2e data has no `pf2e` packs folder: {self.packs_root} is "
@@ -410,6 +412,9 @@ class FoundrySource(Source):
             # JSONDecodeError, and UnicodeDecodeError from a file that is not UTF-8.
             self.skipped_files["not valid JSON"] += 1
             return []
+        if self._documents is not None:
+            # So that an embed of this document does not read the file again.
+            self._documents.add(path, doc)
         if not isinstance(doc, dict):
             self.skipped_documents["not a single document"] += 1
             return []
