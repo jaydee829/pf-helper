@@ -360,3 +360,17 @@ def test_build_without_a_pointer_report_still_resolves_pointers(tmp_path):
 
 def test_pointer_report_lines_stay_quiet_when_there_is_nothing_to_say():
     assert build_mod.pointer_report_lines(build_mod.PointerReport()) == []
+
+
+def test_main_with_a_broken_config_stops_with_one_message(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text("data_dir = D:\\pf\n", encoding="utf-8")  # the quotes were forgotten
+    monkeypatch.setenv("PF_HELPER_CONFIG", str(path))
+    ran = []
+    monkeypatch.setattr(build_mod, "run_ingest", lambda cfg, refresh=False: ran.append(cfg))
+
+    with pytest.raises(SystemExit) as stopped:
+        build_mod.main()
+
+    assert str(path) in str(stopped.value.code) and "line 1" in str(stopped.value.code)
+    assert ran == []  # not built in the default place instead

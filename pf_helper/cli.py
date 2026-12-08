@@ -108,6 +108,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from pf_helper.userconfig import ConfigFileError
+
+    try:
+        _dispatch(argv)
+    except ConfigFileError as exc:
+        # config.toml is broken or unreadable. The message says which file and what to
+        # do; a traceback would bury that, and carrying on would ignore the user's settings.
+        raise SystemExit(f"pf-helper: {exc}") from exc
+
+
+def _dispatch(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     if getattr(args, "func", None) is None:
         _cmd_serve(args)  # bare `pf-helper` -> serve (preserves existing Desktop wiring)

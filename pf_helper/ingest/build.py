@@ -28,6 +28,7 @@ from pf_helper.ingest.sources import (
 )
 from pf_helper.models import Entry
 from pf_helper.store import db
+from pf_helper.userconfig import ConfigFileError
 
 
 @dataclass
@@ -295,7 +296,12 @@ def ensure_index(cfg: Config) -> None:
 
 def main() -> None:
     refresh = "--refresh" in sys.argv[1:]
-    run_ingest(Config.from_env(), refresh=refresh)
+    try:
+        cfg = Config.from_env()
+    except ConfigFileError as exc:
+        # Not the defaults instead: that would build the index where the user did not ask.
+        raise SystemExit(f"pf-helper-ingest: {exc}") from exc
+    run_ingest(cfg, refresh=refresh)
 
 
 if __name__ == "__main__":

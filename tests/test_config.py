@@ -1,3 +1,5 @@
+import pytest
+
 import pf_helper.config as cfgmod
 from pf_helper.config import Config
 
@@ -86,3 +88,14 @@ def test_a_blank_state_dir_means_unset(tmp_path, monkeypatch):
     cfg = cfgmod.Config.from_env()
     assert cfg.state_dir is None
     assert cfg.ask_cache_path == tmp_path / "data" / "ask_cache.db"
+
+
+def test_from_env_does_not_treat_a_broken_config_as_no_config(tmp_path, monkeypatch):
+    # Even with the directory in the environment: the file is broken either way, and a
+    # command that half-works hides that until a write is refused.
+    path = tmp_path / "config.toml"
+    path.write_text("data_dir = \n", encoding="utf-8")
+    monkeypatch.setenv("PF_HELPER_CONFIG", str(path))
+    monkeypatch.setenv("PF_HELPER_DATA_DIR", str(tmp_path))
+    with pytest.raises(cfgmod.userconfig.ConfigParseError):
+        cfgmod.Config.from_env()
