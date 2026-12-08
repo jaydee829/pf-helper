@@ -87,10 +87,10 @@ and can be verified together with a before/after corpus diff.
 | #24 | Resolve `@Embed` references instead of deleting them (74 docs) |
 | #23 | ✅ Done (PR #85). Foundry class features (866) moved from `feat` to `class-feature` and ancestry features (56) to `ancestry`; 456 AON class features that Foundry supplies for the same class dropped; 102 pages of four Foundry journals (Remaster Changes, GM Screen, Classes, Ancestries) indexed as `rules` |
 | #26 | Stat extraction: other speeds, basic-save qualifier, price per-unit |
-| #21 | AON fetch error handling + 10k-cap pagination (feats at 8,390 and growing) |
+| #21 | ✅ Done (PRs #80, #88). Every AON category is read to the end with `search_after` (feat is at 9,081); a count short of the total AON reports stops the build; cache files are written whole or not at all, and a damaged one is reported and fetched again |
 | #22 | ✅ Done (PR #85). A missing packs folder or zero Foundry entries stops the build; skipped files and documents are counted by reason in the build output |
-| #25 | Build perf: chunked inserts, lxml parser |
-| #42 | Document Foundry clone footprint; blobless/sparse clone |
+| #25 | ✅ Done (PR #88), without lxml, which measured slower through Beautiful Soup. Entries stream into the index 1,000 at a time in one transaction; pack files are read eight at a time; descriptions without a table become text without a parse tree. Measured build 281 s to 39 s, peak memory 357 MB to 163 MB, same index |
+| #42 | ✅ Done (PR #88). Shallow, blobless, sparse clone of `packs/` and `static/lang/`: 49 MB to download and 470 MB on disk, from 105 MB and 640 MB; existing clones are narrowed in place; footprint documented in the README |
 
 **Exit criteria:** corpus scan shows zero surviving enricher syntax
 (`@Damage`, `[[/`, `]{`), zero empty-text entries, and every AON entry either
