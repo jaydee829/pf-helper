@@ -162,8 +162,10 @@ async def run_lookup(
         suggestions = _close_names(name, [h.name for h in hits])
         # A miss is for the asker alone, but the first follow-up takes the visibility
         # of the deferral, which had to be public for a hit. With the placeholder
-        # deleted the follow-up is a message of its own and can be private.
-        await interaction.delete_original_response()
+        # deleted the follow-up is a message of its own and can be private. If the
+        # delete fails the suggestions still go out, in the placeholder's place.
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.delete_original_response()
         await interaction.followup.send(
             embed=lookup_miss_embed(name, suggestions, hits), ephemeral=True
         )
