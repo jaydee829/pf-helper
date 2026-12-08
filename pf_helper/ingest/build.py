@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 
 from pf_helper.config import Config
 from pf_helper.ingest.aon_links import AON_LINK_CATEGORIES, build_link_index
+from pf_helper.ingest.foundry_lang import lang_dir, load_translations
 from pf_helper.ingest.sources import (
     AON_CATEGORIES,
     AonReport,
@@ -116,6 +117,8 @@ def build_index(
 
 
 def _ensure_foundry_repo(cfg: Config) -> None:
+    # The ingest reads three parts of the clone: packs/, static/lang/ and
+    # system.pf2e.json (see foundry_lang). A narrower clone must keep all three.
     if (cfg.foundry_dir / ".git").exists():
         subprocess.run(["git", "-C", str(cfg.foundry_dir), "pull", "--ff-only"], check=True)
     else:
@@ -191,7 +194,13 @@ def run_ingest(cfg: Config, refresh: bool = False) -> None:
     _ensure_aon_link_cache(cfg, refresh=refresh)
     link_index = build_link_index(cfg.aon_links_dir)
     print("Building index ...")
-    foundry = FoundrySource(cfg.foundry_packs_root, link_index)
+    translations = load_translations(cfg.foundry_dir)
+    if not translations:
+        print(
+            f"No Foundry translation files found in {lang_dir(cfg.foundry_dir)}; "
+            "descriptions that refer to them will carry the reference's name, not its text."
+        )
+    foundry = FoundrySource(cfg.foundry_packs_root, link_index, translations)
     aon = AonSource(cfg.aon_dir, link_index)
     pointers = PointerReport()
     counts = build_index(cfg, [foundry, aon], pointers=pointers)
@@ -207,16 +216,33 @@ def run_ingest(cfg: Config, refresh: bool = False) -> None:
         print(line)
 
 
+# A clone with no translation files misses every key; the build log needs the
+# count and a sample, not the whole list.
+_MISSING_TRANSLATIONS_SHOWN = 10
+
+
 def foundry_report_lines(source: FoundrySource) -> list[str]:
-    """Describe the former names the build attached to Foundry entries.
+    """Describe what the build could not resolve or renamed in Foundry entries.
 
     Args:
         source: The Foundry source, after it has been read.
 
     Returns:
-        Lines to print after a build; empty when AON offered no renames.
+        Lines to print after a build: translation references with no text,
+        then the former names attached. Empty when there is nothing to say.
     """
     lines: list[str] = []
+    missing = source.missing_translations
+    if missing:
+        uses = sum(missing.values())
+        lines.append(
+            f"Found no text for {uses} translation reference{'s' if uses != 1 else ''} "
+            "in Foundry descriptions (indexed under the reference's name):"
+        )
+        shown = sorted(missing)[:_MISSING_TRANSLATIONS_SHOWN]
+        lines += [f"  {key}" for key in shown]
+        if len(missing) > len(shown):
+            lines.append(f"  ... and {len(missing) - len(shown)} more")
     if source.former_names:
         lines.append(
             f"Attached {sum(source.former_names.values())} former names to Foundry entries:"

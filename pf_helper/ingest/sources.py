@@ -6,7 +6,7 @@ import json
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from pf_helper.ingest.aon_links import AonLinkIndex
 
 from pf_helper.ingest.aon_clean import clean_aon
-from pf_helper.ingest.clean import clean_text
+from pf_helper.ingest.clean import clean_text, localize_keys
 from pf_helper.ingest.extract import extract_stats
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
@@ -130,19 +130,34 @@ class FoundrySource(Source):
     knows that Force Barrage was Magic Missile. Where the AON link index does,
     the old name is attached as a former name.
 
+    Some descriptions are only a reference into Foundry's translation files
+    (`@Localize[KEY]`). Given the translation table, the reference is replaced
+    by the text it names.
+
     Attributes:
         former_names: Former names attached in the most recent pass, per category.
         former_names_skipped: Old names AON offered that were not attached, by reason.
+        missing_translations: Translation keys that descriptions of indexed
+            entries referred to in the most recent pass and the table did not
+            have, with how many entries used each.
     """
 
-    def __init__(self, root: str | Path, link_index: AonLinkIndex | None = None):
+    def __init__(
+        self,
+        root: str | Path,
+        link_index: AonLinkIndex | None = None,
+        translations: Mapping[str, str] | None = None,
+    ):
         # root is the directory that contains the `pf2e/` packs tree.
         self.packs_root = Path(root) / "pf2e"
         self._link_index = link_index
+        self._translations = translations or {}
         self.former_names: Counter[str] = Counter()
         self.former_names_skipped: Counter[str] = Counter()
+        self.missing_translations: Counter[str] = Counter()
 
     def iter_entries(self) -> Iterator[Entry]:
+        self.missing_translations = Counter()
         entries = []
         for path in sorted(self.packs_root.rglob("*.json")):
             if path.name == "_folders.json":
@@ -197,6 +212,9 @@ class FoundrySource(Source):
         system = doc.get("system", {})
         html = (system.get("description") or {}).get("value", "")
         name = doc["name"]
+        for key in set(localize_keys(html)):
+            if key not in self._translations:
+                self.missing_translations[key] += 1
         exact = self._link_index.url_for(category, name) if self._link_index else None
         source_url = exact or f"https://2e.aonprd.com/Search.aspx?q={quote_plus(name)}"
         return Entry(
@@ -211,7 +229,7 @@ class FoundrySource(Source):
             level=_extract_level(system),
             source_book=_extract_source(system),
             license=_extract_license(system),
-            text=clean_text(html),
+            text=clean_text(html, self._translations),
             raw_json=json.dumps(doc, separators=(",", ":")),
             stats=extract_stats(category, system),
             source_url=source_url,

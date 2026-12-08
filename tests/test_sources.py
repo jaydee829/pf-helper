@@ -561,3 +561,48 @@ def test_pointer_needs_exactly_one_live_target(tmp_path):
     assert all(e.remastered_in is None for e in entries.values())
     assert sum(src.report.pointer_unresolved.values()) == 3
     assert len(src.report.pointer_unresolved) == 2
+
+
+def _glossary_pack(root, name: str, key: str) -> None:
+    pack = root / "pf2e" / "bestiary-ability-glossary-srd"
+    pack.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "_id": f"id{name.replace(' ', '')}",
+        "name": name,
+        "type": "action",
+        "system": {"description": {"value": f"<p>@Localize[{key}]</p>"}},
+    }
+    (pack / f"{name.lower().replace(' ', '-')}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_foundry_description_that_is_only_a_translation_key_gets_its_text(tmp_path):
+    # bestiary-ability-glossary-srd/all-around-vision.json
+    key = "PF2E.NPC.Abilities.Glossary.AllAroundVision"
+    _glossary_pack(tmp_path, "All-Around Vision", key)
+    table = {
+        key: "<p>This monster can see in all directions simultaneously and "
+        "therefore can't be flanked.</p>"
+    }
+    source = FoundrySource(tmp_path, translations=table)
+    (entry,) = source.iter_entries()
+    assert entry.text == (
+        "This monster can see in all directions simultaneously and therefore can't be flanked."
+    )
+    assert source.missing_translations == {}
+
+
+def test_foundry_translation_key_without_a_table_is_never_empty_text(tmp_path):
+    key = "PF2E.NPC.Abilities.Glossary.AllAroundVision"
+    _glossary_pack(tmp_path, "All-Around Vision", key)
+    source = FoundrySource(tmp_path)
+    (entry,) = source.iter_entries()
+    assert entry.text == "All Around Vision"
+    assert source.missing_translations == {key: 1}
+
+
+def test_foundry_missing_translations_are_counted_per_pass(tmp_path):
+    _glossary_pack(tmp_path, "Aura", "PF2E.NPC.Abilities.Glossary.Aura")
+    source = FoundrySource(tmp_path, translations={"PF2E.Other": "x"})
+    list(source.iter_entries())
+    list(source.iter_entries())
+    assert source.missing_translations == {"PF2E.NPC.Abilities.Glossary.Aura": 1}
