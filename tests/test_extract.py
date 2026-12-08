@@ -64,12 +64,13 @@ def test_action_reaction():
 
 def test_hazard_stats():
     system = {
-        "details": {"level": {"value": 23}},
+        "details": {"level": {"value": 23}, "isComplex": True},
         "attributes": {"ac": {"value": 45}, "hp": {"value": 300}, "stealth": {"value": 40}},
     }
     stats = dict(extract_stats("hazard", system))
     assert stats["AC"] == "45"
-    assert stats["Stealth"] == "40"
+    assert stats["HP"] == "300"
+    assert stats["Stealth"] == "+40"
 
 
 def test_category_without_statblock_returns_empty():
@@ -187,6 +188,187 @@ def test_price_for_a_batch_says_how_many():
 
 def test_hazard_stealth_keeps_its_proficiency_note():
     system = {"attributes": {"stealth": {"details": "<p>(trained)</p>", "value": 10}}}
-    assert dict(extract_stats("hazard", system))["Stealth"] == "10 (trained)"
+    assert dict(extract_stats("hazard", system))["Stealth"] == "DC 20 (trained)"
     system = {"attributes": {"stealth": {"details": "", "value": 8}}}
-    assert dict(extract_stats("hazard", system))["Stealth"] == "8"
+    assert dict(extract_stats("hazard", system))["Stealth"] == "DC 18"
+
+
+# pathfinder-monster-core/lich.json and wolf.json, cut down.
+LICH = {
+    "abilities": {
+        "str": {"mod": 0},
+        "dex": {"mod": 4},
+        "con": {"mod": 0},
+        "int": {"mod": 6},
+        "wis": {"mod": 4},
+        "cha": {"mod": 3},
+    },
+    "attributes": {
+        "ac": {"details": "", "value": 31},
+        "allSaves": {"value": "+1 status to all saves vs. vitality"},
+        "hp": {"details": "void healing, rejuvenation", "max": 190, "value": 190},
+        "immunities": [
+            {"exceptions": [], "type": "death-effects"},
+            {"exceptions": [], "type": "disease"},
+        ],
+        "resistances": [
+            {"type": "cold", "value": 10},
+            {
+                "doubleVs": [],
+                "exceptions": ["adamantine", "orichalcum"],
+                "type": "physical",
+                "value": 5,
+            },
+            {
+                "doubleVs": ["non-magical"],
+                "exceptions": ["force", "ghost-touch", "vitality"],
+                "type": "all-damage",
+                "value": 10,
+            },
+        ],
+        "weaknesses": [{"type": "cold-iron", "value": 5}],
+        "hardness": {"value": 9},
+        "speed": {"otherSpeeds": [], "value": 25},
+    },
+    "details": {
+        "languages": {"details": "telepathy 100 feet", "value": ["aklo", "common", "sakvroth"]},
+        "level": {"value": 12},
+    },
+    "perception": {
+        "details": "smoke vision",
+        "mod": 20,
+        "senses": [
+            {"type": "low-light-vision"},
+            {"acuity": "imprecise", "range": 30, "type": "scent"},
+        ],
+    },
+    "saves": {"fortitude": {"value": 17}, "reflex": {"value": 21}, "will": {"value": 23}},
+    "skills": {
+        "arcana": {"base": 28},
+        "athletics": {
+            "base": 16,
+            "special": [{"base": 20, "label": "to Climb", "predicate": ["action:climb"]}],
+        },
+        "crafting": {"base": 24, "note": "can craft magic items"},
+    },
+    "traits": {"rarity": "rare", "size": {"value": "med"}, "value": ["undead", "unholy"]},
+}
+LICH_ITEMS = [
+    {"name": "Staff of Fire (Greater)", "type": "weapon", "system": {"quantity": 1}},
+    {"name": "Arrows", "type": "ammo", "system": {"quantity": 20}},
+    {"name": "Warfare Lore", "type": "lore", "system": {"mod": {"value": 10}}},
+    {"name": "Counterspell", "type": "action", "system": {}},
+    {"name": "Fireball", "type": "spell", "system": {}},
+    "not an item",
+]
+
+
+def test_creature_header_is_the_top_of_its_statblock():
+    assert extract_stats("creature", LICH, LICH_ITEMS) == (
+        ("Level", "12"),
+        ("Size", "med"),
+        ("Perception", "+20; low-light vision, scent (imprecise) 30 feet, smoke vision"),
+        ("AC", "31"),
+        ("Saves", "Fort +17, Ref +21, Will +23; +1 status to all saves vs. vitality"),
+        ("HP", "190 (void healing, rejuvenation)"),
+        ("Hardness", "9"),
+        ("Immunities", "death effects, disease"),
+        ("Weaknesses", "cold iron 5"),
+        (
+            "Resistances",
+            "cold 10, physical 5 (except adamantine, orichalcum), all damage 10 (except force, "
+            "ghost touch, vitality; double vs. non-magical)",
+        ),
+        ("Speed", "25 feet"),
+        ("Languages", "Aklo, Common, Sakvroth; telepathy 100 feet"),
+        (
+            "Skills",
+            "Arcana +28, Athletics +16 (+20 to Climb), Crafting +24 (can craft magic items), "
+            "Warfare Lore +10",
+        ),
+        ("Abilities", "Str +0, Dex +4, Con +0, Int +6, Wis +4, Cha +3"),
+        ("Items", "Staff of Fire (Greater), Arrows (×20)"),
+    )
+
+
+def test_creature_header_tolerates_malformed_lists():
+    system = {
+        "attributes": {"immunities": "fire", "resistances": [None, {"type": 3}, {"type": "fire"}]},
+        "details": {"languages": {"value": "common"}},
+        "perception": {"mod": 5, "senses": [None, {"type": None}]},
+        "skills": {"stealth": None, "arcana": {"base": "high"}},
+        "abilities": {"str": {"mod": 2}},
+    }
+    assert dict(extract_stats("creature", system, [{"type": "weapon"}, None])) == {
+        "Perception": "+5",
+        "Resistances": "fire",
+    }
+
+
+# hazards/poisoned-dart-gallery.json and hidden-pit.json, cut down.
+def test_complex_hazard_header():
+    system = {
+        "attributes": {
+            "ac": {"value": 27},
+            "hardness": 14,
+            "hasHealth": True,
+            "hp": {
+                "details": "to destroy the control panel and disable the trap",
+                "max": 56,
+                "value": 56,
+            },
+            "immunities": [{"type": "precision"}, {"type": "critical-hits"}],
+            "stealth": {
+                "details": "<p>(expert) or @Check[perception|dc:31|traits:action:seek] (master) "
+                "to notice the control panel</p>",
+                "value": 16,
+            },
+        },
+        "details": {"isComplex": True, "level": {"value": 8}},
+        "saves": {
+            "fortitude": {"saveDetail": "", "value": 13},
+            "reflex": {"saveDetail": "", "value": 17},
+            "will": {"saveDetail": "", "value": None},
+        },
+    }
+    assert extract_stats("hazard", system) == (
+        ("Level", "8"),
+        ("Complexity", "complex"),
+        ("Stealth", "+16 (expert) or DC 31 Perception (master) to notice the control panel"),
+        ("AC", "27"),
+        ("Saves", "Fort +13, Ref +17"),
+        ("Hardness", "14"),
+        ("HP", "56 (to destroy the control panel and disable the trap)"),
+        ("Immunities", "precision, critical hits"),
+    )
+
+
+def test_simple_hazard_stealth_is_a_dc_and_absent_defences_are_not_zeroes():
+    # hazards/hidden-pit.json has the DC; a haunt has no AC, Hardness or Hit Points.
+    system = {
+        "attributes": {
+            "ac": {"value": 0},
+            "hardness": 0,
+            "hasHealth": False,
+            "hp": {"details": "", "max": 0, "value": 0},
+            "stealth": {
+                "details": "<p>(or 0 if the trapdoor is disabled or broken)</p>",
+                "value": 8,
+            },
+        },
+        "details": {"isComplex": False, "level": {"value": 0}},
+        "saves": {"fortitude": {"value": 0}, "reflex": {"value": 0}, "will": {"value": 0}},
+    }
+    assert extract_stats("hazard", system) == (
+        ("Level", "0"),
+        ("Complexity", "simple"),
+        ("Stealth", "DC 18 (or 0 if the trapdoor is disabled or broken)"),
+    )
+
+
+def test_hazard_without_a_stealth_number_keeps_what_its_note_says():
+    system = {
+        "attributes": {"stealth": {"details": "<p>@Check[stealth|dc:23]</p>", "value": 0}},
+        "details": {"isComplex": True},
+    }
+    assert dict(extract_stats("hazard", system))["Stealth"] == "DC 23 Stealth"
