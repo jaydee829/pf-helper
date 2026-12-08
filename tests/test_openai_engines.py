@@ -36,6 +36,9 @@ class FakeRetriever:
     def get(self, name, category):
         return self._details.get(name)
 
+    def get_by_id(self, entry_id):
+        return next((d for d in self._details.values() if d.id == entry_id), None)
+
 
 class FakeProvider:
     """A local OpenAI-compatible server that replays queued replies and records requests."""
@@ -160,6 +163,27 @@ async def test_agent_runs_tool_loop(provider):
     assert assistant["role"] == "assistant" and assistant["tool_calls"] == [signed]
     assert tool["role"] == "tool" and tool["tool_call_id"] == "c1" and tool["name"] == "search"
     assert "Heal" in tool["content"]
+
+
+@pytest.mark.asyncio
+async def test_agent_fetches_a_search_hit_by_its_id(provider):
+    provider.replies += [
+        _reply(tool_calls=[_tool_call("c1", "search", '{"query": "heal"}')]),
+        _reply(tool_calls=[_tool_call("c2", "get_entry", '{"id": "s:heal"}')]),
+        _reply(tool_calls=[_tool_call("c3", "get_entry", "{}")]),
+        _reply("Heal restores HP."),
+    ]
+    ans = await OpenAiAgentAnswerer(FakeRetriever(), _cfg(provider)).answer("what does heal do?")
+    assert ans.text == "Heal restores HP."
+    first, second, third, fourth = (r["body"] for r in provider.requests)
+    get_entry = first["tools"][1]["function"]
+    assert set(get_entry["parameters"]["properties"]) == {"id", "name", "category"}
+    assert not get_entry["parameters"].get("required")
+    assert "`id`" in get_entry["description"] and "`id`" in first["messages"][0]["content"]
+    assert json.loads(second["messages"][-1]["content"])[0]["id"] == "s:heal"
+    assert json.loads(third["messages"][-1]["content"])["text"] == "restores HP"
+    # Neither an id nor a name: the model is told what to send, not handed a bare null.
+    assert "error" in json.loads(fourth["messages"][-1]["content"])
 
 
 @pytest.mark.asyncio
@@ -320,6 +344,10 @@ class ThreadRecordingRetriever(FakeRetriever):
     def get(self, name, category):
         self.threads.append(threading.get_ident())
         return super().get(name, category)
+
+    def get_by_id(self, entry_id):
+        self.threads.append(threading.get_ident())
+        return super().get_by_id(entry_id)
 
 
 @pytest.mark.asyncio

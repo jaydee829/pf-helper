@@ -104,7 +104,7 @@ PR #8 has landed, so the answer-service items are unblocked.
 
 | Issue | Summary |
 |---|---|
-| #9  | `get_entry` by id; disambiguate duplicate names instead of arbitrary row |
+| #9  | ✅ Done (PR #82). `get_entry` by id; disambiguate duplicate names instead of arbitrary row |
 | #10 | ✅ Done (PR #54). Validate index DB on open; fix `configure()` leak/lock |
 | #27 | ✅ Done (PR #65). Cap total embed size at Discord's 6,000-char limit |
 | #28 | ✅ Done (PR #8). Never cache/serve empty LLM answers |

@@ -203,7 +203,9 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 - Architecture: an offline ingestion pipeline (`pf_helper/ingest/`) cleans the
   Foundry compendium into a SQLite + FTS5 index (`pf_helper/store/`); a
   `Retriever` interface (`pf_helper/retrieval/`) serves it; `pf_helper/server.py`
-  exposes `search` and `get_entry` as MCP tools. See
+  exposes `search` and `get_entry` as MCP tools (`get_entry` takes the `id` of a
+  search hit, or a name; a name that several entries share returns the likeliest
+  one and lists the rest in `other_matches`). See
   `docs/superpowers/specs/` for the full design.
 
 ## Discord bot (optional)

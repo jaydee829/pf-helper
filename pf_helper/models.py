@@ -118,11 +118,32 @@ _REMASTERED_IN_DESCRIPTION = (
     "recorded."
 )
 
+# The live index has names shared by up to 30 entries. Past this many, a list of
+# them costs more than the search that would show them with excerpts.
+MAX_OTHER_MATCHES = 10
+
+_ID_DESCRIPTION = (
+    "Stable id of this entry. Pass it to `get_entry` as `id` to fetch exactly "
+    "this entry; a name alone can be shared by several entries."
+)
+_OTHER_MATCHES_DESCRIPTION = (
+    "Set only when the entry was fetched by `name` and other entries share that "
+    "name (in the category asked for, if one was given). This entry is the "
+    "default pick: current Remaster text before legacy, then by category. The "
+    f"others are listed here best first, at most {MAX_OTHER_MATCHES} of them. If "
+    "one of them is the entry meant, call `get_entry` again with its `id`. Empty "
+    "when the name is unambiguous and when the entry was fetched by `id`."
+)
+_OTHER_MATCH_COUNT_DESCRIPTION = (
+    "How many other entries share the name. When this is more than the length of "
+    "`other_matches`, `search` for the name to see them all."
+)
+
 
 class SearchHit(BaseModel):
     """A lean search result row (token-cheap; for scanning)."""
 
-    id: str = Field(description="Stable entry id, e.g. 'spell:heal'")
+    id: str = Field(description=_ID_DESCRIPTION)
     name: str
     category: str
     level: int | None = Field(default=None, description="Level or spell rank, if any")
@@ -133,10 +154,24 @@ class SearchHit(BaseModel):
     remastered_in: RemasteredIn | None = Field(default=None, description=_REMASTERED_IN_DESCRIPTION)
 
 
+class EntryRef(BaseModel):
+    """Enough of an entry to tell it from others of the same name, and to fetch it."""
+
+    id: str = Field(description="Pass to `get_entry` as `id` to fetch this entry")
+    name: str
+    category: str
+    level: int | None = Field(default=None, description="Level or spell rank, if any")
+    source_book: str | None = None
+    license: str | None = Field(
+        default=None, description="'ORC' (Remaster), 'OGL' (legacy), or null when unknown"
+    )
+    source_url: str = Field(default="", description="AON page link for this entry")
+
+
 class EntryDetail(BaseModel):
     """Full entry payload returned when a specific entry is requested."""
 
-    id: str
+    id: str = Field(description=_ID_DESCRIPTION)
     name: str
     category: str
     level: int | None = None
@@ -153,3 +188,7 @@ class EntryDetail(BaseModel):
     license: str | None = Field(default=None, description=_LICENSE_DESCRIPTION)
     former_names: list[str] = Field(default_factory=list, description=_FORMER_NAMES_DESCRIPTION)
     remastered_in: RemasteredIn | None = Field(default=None, description=_REMASTERED_IN_DESCRIPTION)
+    other_matches: list[EntryRef] = Field(
+        default_factory=list, description=_OTHER_MATCHES_DESCRIPTION
+    )
+    other_match_count: int = Field(default=0, description=_OTHER_MATCH_COUNT_DESCRIPTION)

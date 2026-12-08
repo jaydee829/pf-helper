@@ -4,7 +4,8 @@ A step-by-step guide to get the bot running and verify it, assuming you've
 **never set up a Discord bot before**. Should take ~15 minutes.
 
 The bot has four slash commands:
-- `/lookup <name>` — look up one rules entry (instant, local, no AI).
+- `/lookup <name>` — look up one rules entry (instant, local, no AI). When several
+  entries share the name it shows the likeliest one and lists the others.
 - `/search <query>` — search the rules (instant, local, no AI).
 - `/ask <question>` — natural-language rules answer (uses Claude on your
   subscription).

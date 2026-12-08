@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from pf_helper.models import EntryDetail, SearchHit
+from pf_helper.models import MAX_OTHER_MATCHES, EntryDetail, SearchHit
+
+__all__ = ["MAX_LIMIT", "MAX_OTHER_MATCHES", "Retriever"]
 
 MAX_LIMIT = 50
 
@@ -17,4 +19,28 @@ class Retriever(ABC):
     def search(self, query: str, category: str | None, limit: int) -> list[SearchHit]: ...
 
     @abstractmethod
-    def get(self, name: str, category: str | None) -> EntryDetail | None: ...
+    def get(self, name: str, category: str | None) -> EntryDetail | None:
+        """Fetch the entry with this exact name, or that used to have it.
+
+        Several entries can share a name. The one returned is the same on every
+        call, and its ``other_matches`` lists the rest (at most
+        `MAX_OTHER_MATCHES`; ``other_match_count`` is how many there are).
+
+        Args:
+            name: The entry's name, matched case-insensitively.
+            category: Restrict the lookup to one category.
+
+        Returns:
+            The entry, or None when nothing has that name.
+        """
+
+    @abstractmethod
+    def get_by_id(self, entry_id: str) -> EntryDetail | None:
+        """Fetch exactly the entry a search hit or an ``other_matches`` item names.
+
+        Args:
+            entry_id: The ``id`` of the hit.
+
+        Returns:
+            The entry, with no ``other_matches``, or None when no entry has that id.
+        """
