@@ -155,6 +155,12 @@ ANCESTRIES = {
         _page("XzRv30zY3UXRbBho", "Dwarf", "<p><strong>Speed</strong> 20 feet</p>"),
         # A heading page for the rarity group that follows; it has no text of its own.
         _page("fdJiL2YSVVjXf6cQ", "Common", ""),
+        # The journal's table of contents: links to the other pages and nothing else.
+        _page(
+            "yqgXircyvQ2e56X5",
+            "Index",
+            "<h2>Common</h2><table><tr><td>@UUID[.XzRv30zY3UXRbBho]{Dwarf}</td></tr></table>",
+        ),
     ],
 }
 ARCHETYPES = {
@@ -289,7 +295,10 @@ def test_class_and_ancestry_pages_link_to_their_page_on_aon(tmp_path):
     assert entries["Classes: Fighter"].source_url == _FIGHTER_URL
     assert "Expert in martial weapons" in entries["Classes: Fighter"].text
     assert entries["Ancestries: Dwarf"].source_url == "https://2e.aonprd.com/Ancestries.aspx?ID=59"
-    assert source.skipped_documents["journal page with no text"] == 1
+    assert source.skipped_documents == {
+        "journal page with no text": 1,
+        "journal page not selected": 1,
+    }
     assert source.journal_pages == {"Classes": 1, "Ancestries": 1}
 
 

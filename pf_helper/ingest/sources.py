@@ -63,20 +63,29 @@ class JournalSelection:
 
     Attributes:
         pages: Names of the pages to index. None means every page that has text.
+        skip: Names of pages to leave out when `pages` is None, such as a
+            table of contents.
         link_category: The AON link category in which a page's name is the name
             of its page on Archives of Nethys ("class" for the Classes journal),
             or None when the pages have no counterpart there.
     """
 
     pages: frozenset[str] | None = None
+    skip: frozenset[str] = frozenset()
     link_category: str | None = None
+
+    def selects(self, page_name: str) -> bool:
+        """Whether the page of this name is one to index."""
+        if self.pages is not None:
+            return page_name in self.pages
+        return page_name not in self.skip
 
 
 # Foundry journals to index, by name. A journal is here because most of what its
 # pages say is in no other entry; one that is not here (Archetypes, Domains, the
 # card decks) is counted as left out. Measured against the index, 2026-12:
 # Archetypes and Domains restate the AON `archetype` and `domain` entries, and
-# 43 of the 60 GM Screen pages are navigation or repeat AON `rules` and `trait`
+# 48 of the 61 GM Screen pages are navigation or repeat AON `rules` and `trait`
 # text almost word for word, so only the condensed reference pages are named.
 JOURNALS: dict[str, JournalSelection] = {
     "Remaster Changes": JournalSelection(),
@@ -102,7 +111,7 @@ JOURNALS: dict[str, JournalSelection] = {
     # The only place the index has a class's Hit Points, proficiencies and level
     # table, or an ancestry's Hit Points, Speed, boosts and languages.
     "Classes": JournalSelection(link_category="class"),
-    "Ancestries": JournalSelection(link_category="ancestry"),
+    "Ancestries": JournalSelection(skip=frozenset({"Index"}), link_category="ancestry"),
 }
 
 # AON Elasticsearch categories to ingest (those the Foundry compendium lacks).
@@ -457,7 +466,7 @@ class FoundrySource(Source):
                 self.skipped_documents["journal page with no name or no id"] += 1
                 continue
             page_name = page["name"]
-            if selection.pages is not None and page_name not in selection.pages:
+            if not selection.selects(page_name):
                 self.skipped_documents["journal page not selected"] += 1
                 continue
             content = page.get("text")
