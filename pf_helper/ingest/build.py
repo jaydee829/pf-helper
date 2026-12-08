@@ -15,7 +15,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,7 +31,7 @@ from pf_helper.ingest.sources import (
     Source,
     _slug,
 )
-from pf_helper.models import Entry
+from pf_helper.models import Entry, RemasteredIn
 from pf_helper.store import db
 from pf_helper.userconfig import ConfigFileError
 
@@ -58,42 +58,71 @@ class PointerReport:
     dropped: Counter[str] = field(default_factory=Counter)
 
 
-def _resolve_pointers(entries: list[Entry], report: PointerReport) -> list[Entry]:
-    """Keep each `remastered_in` pointer only if it names exactly one indexed entry.
+class _Pointers:
+    """Settles the `remastered_in` pointers of a build without holding its entries.
 
-    The source that set the pointer knows what AON links to, not what the build
-    ends up holding; a pointer to an entry nobody can look up would mislead.
+    A pointer is kept only if it names exactly one indexed entry: the source
+    that set it knows what AON links to, not what the build ends up holding,
+    and a pointer to an entry nobody can look up would mislead. Whether that is
+    so is known only once every source has been read, by which time the entry
+    that carries the pointer has long been written. So entries pass through
+    `watch` on their way to the index, which remembers a name and a link per
+    entry rather than the entry, and `settle` says afterwards which pointers
+    to write.
     """
-    targets: dict[tuple[str, str], list[Entry]] = {}
+
+    def __init__(self) -> None:
+        # (category, name slug) -> (entries of that name, name and link of the first)
+        self._named: dict[tuple[str, str], tuple[int, str, str]] = {}
+        self._pending: dict[str, RemasteredIn] = {}
+
+    def watch(self, entries: Iterable[Entry]) -> Iterator[Entry]:
+        """Pass entries through, each without its pointer, noting what `settle` needs."""
+        for entry in entries:
+            key = (entry.category, _slug(entry.name))
+            count, name, url = self._named.get(key, (0, entry.name, entry.source_url))
+            self._named[key] = (count + 1, name, url)
+            if entry.remastered_in is None:
+                # A later entry with the same id replaces the earlier one whole.
+                self._pending.pop(entry.id, None)
+                yield entry
+            else:
+                self._pending[entry.id] = entry.remastered_in
+                yield replace(entry, remastered_in=None)
+
+    def settle(self, report: PointerReport) -> dict[str, RemasteredIn]:
+        """The pointers to keep, by the id of the entry that carries each."""
+        kept: dict[str, RemasteredIn] = {}
+        for entry_id, pointer in self._pending.items():
+            target = (pointer.category, _slug(pointer.name))
+            count, name, url = self._named.get(target, (0, "", ""))
+            if count != 1:
+                reason = "target is not in the index" if not count else "target name is not unique"
+                report.dropped[reason] += 1
+                continue
+            # The target's own name and link, so that the pointer matches what a
+            # lookup of that entry returns.
+            kept[entry_id] = pointer.model_copy(
+                update={"name": name, "source_url": url or pointer.source_url}
+            )
+            report.attached[name] += 1
+        return kept
+
+
+def _counted(entries: Iterable[Entry], counts: Counter[str]) -> Iterator[Entry]:
     for entry in entries:
-        targets.setdefault((entry.category, _slug(entry.name)), []).append(entry)
-    resolved: list[Entry] = []
-    for entry in entries:
-        pointer = entry.remastered_in
-        if pointer is None:
-            resolved.append(entry)
-            continue
-        found = targets.get((pointer.category, _slug(pointer.name)), [])
-        if len(found) != 1:
-            reason = "target is not in the index" if not found else "target name is not unique"
-            report.dropped[reason] += 1
-            resolved.append(replace(entry, remastered_in=None))
-            continue
-        (target,) = found
-        # The target's own name and link, so that the pointer matches what a
-        # lookup of that entry returns.
-        pointer = pointer.model_copy(
-            update={"name": target.name, "source_url": target.source_url or pointer.source_url}
-        )
-        report.attached[target.name] += 1
-        resolved.append(replace(entry, remastered_in=pointer))
-    return resolved
+        counts[entry.category] += 1
+        yield entry
 
 
 def build_index(
     cfg: Config, sources: Iterable[Source], pointers: PointerReport | None = None
 ) -> dict[str, int]:
     """Build a fresh DB, then replace the live index.
+
+    Entries go from each source to the database a chunk at a time, in one
+    transaction, so the build's memory does not grow with the corpus; the
+    search table is built once, at the end.
 
     Args:
         cfg: Where the index lives.
@@ -115,12 +144,12 @@ def build_index(
         try:
             db.create_schema(conn)
             counts: Counter[str] = Counter()
-            batch = []
+            tracker = _Pointers()
             for source in sources:
-                for entry in source.iter_entries():
-                    batch.append(entry)
-                    counts[entry.category] += 1
-            db.insert_entries(conn, _resolve_pointers(batch, pointers or PointerReport()))
+                db.add_entries(conn, tracker.watch(_counted(source.stream_entries(), counts)))
+                db.set_former_names(conn, source.late_former_names())
+            db.set_remastered_in(conn, tracker.settle(pointers or PointerReport()))
+            db.finish_entries(conn)
         finally:
             conn.close()
 

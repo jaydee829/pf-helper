@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 from pf_helper.ingest.aon_clean import clean_aon
 from pf_helper.ingest.clean import clean_text, missing_localize_keys
 from pf_helper.ingest.extract import extract_stats
+from pf_helper.ingest.readahead import read_files
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
@@ -122,6 +123,22 @@ class Source(ABC):
     @abstractmethod
     def iter_entries(self) -> Iterable[Entry]: ...
 
+    def stream_entries(self) -> Iterable[Entry]:
+        """Yield the entries one at a time, for a build that must not hold them all.
+
+        The same entries as `iter_entries`, in the same order, except that a
+        source may leave out former names it can only work out once it has
+        read every entry; those are in `late_former_names` afterwards.
+        """
+        return self.iter_entries()
+
+    def late_former_names(self) -> Mapping[str, tuple[str, ...]]:
+        """Former names `stream_entries` could not attach, by entry id.
+
+        Only meaningful once `stream_entries` has been read to the end.
+        """
+        return {}
+
 
 class FoundrySource(Source):
     """Walks `<root>/pf2e/<pack>/**/*.json` and yields cleaned Entries.
@@ -156,26 +173,44 @@ class FoundrySource(Source):
         self.former_names: Counter[str] = Counter()
         self.former_names_skipped: Counter[str] = Counter()
         self.missing_translations: Counter[str] = Counter()
+        # (id, category, name slug) of each entry of the most recent pass.
+        self._read: list[tuple[str, str, str]] = []
 
     def iter_entries(self) -> Iterator[Entry]:
-        self.missing_translations = Counter()
-        entries = []
-        for path in sorted(self.packs_root.rglob("*.json")):
-            if path.name == "_folders.json":
-                continue
-            entry = self._load(path)
-            if entry is not None:
-                entries.append(entry)
-        former_names = self._former_names(entries)
+        entries = list(self.stream_entries())
+        former_names = self.late_former_names()
         for entry in entries:
-            names = former_names.get((entry.category, _slug(entry.name)))
+            names = former_names.get(entry.id)
             yield replace(entry, former_names=names) if names else entry
 
-    def _former_names(self, entries: list[Entry]) -> dict[tuple[str, str], tuple[str, ...]]:
+    def stream_entries(self) -> Iterator[Entry]:
+        # Entries carry their whole document, so holding them all is holding
+        # the compendium. What an entry used to be called depends on every
+        # other entry's name, so it is settled afterwards from these keys.
+        self.missing_translations = Counter()
+        self._read = []
+        paths = (
+            path for path in sorted(self.packs_root.rglob("*.json")) if path.name != "_folders.json"
+        )
+        for path, raw in read_files(paths):
+            entry = self._load(path, raw)
+            if entry is not None:
+                self._read.append((entry.id, entry.category, _slug(entry.name)))
+                yield entry
+
+    def late_former_names(self) -> dict[str, tuple[str, ...]]:
+        by_name = self._former_names([(category, slug) for _, category, slug in self._read])
+        return {
+            entry_id: by_name[(category, slug)]
+            for entry_id, category, slug in self._read
+            if (category, slug) in by_name
+        }
+
+    def _former_names(self, names: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[str, ...]]:
         self.former_names = Counter()
         self.former_names_skipped = Counter()
         renames = self._link_index.renames() if self._link_index else {}
-        in_index = Counter((e.category, _slug(e.name)) for e in entries)
+        in_index = Counter(names)
         attached: dict[tuple[str, str], tuple[str, ...]] = {}
         for (category, current), old_names in renames.items():
             # AON and Foundry are joined by name, so the old name is only safe
@@ -197,9 +232,20 @@ class FoundrySource(Source):
                 self.former_names[category] += len(usable)
         return attached
 
-    def _load(self, path: Path) -> Entry | None:
+    def _load(self, path: Path, raw: bytes | OSError | None = None) -> Entry | None:
+        """Turn one compendium file into an entry, or None if it is not one.
+
+        Args:
+            path: The file.
+            raw: Its contents if they have been read already, or the error
+                that reading it raised. None reads the file here.
+        """
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            if raw is None:
+                raw = path.read_bytes()
+            if isinstance(raw, OSError):
+                raise raw
+            doc = json.loads(raw.decode("utf-8"))
         except OSError:
             return None
         except json.JSONDecodeError:

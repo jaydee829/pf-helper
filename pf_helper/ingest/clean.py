@@ -10,10 +10,13 @@ kind. Their bodies nest brackets (`@Damage[4d6[fire],4d6[cold]]`,
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Mapping
+from html.parser import HTMLParser
 
 from bs4 import BeautifulSoup
+from bs4.builder import HTMLParserTreeBuilder
 
 # The start of anything this module rewrites: a named enricher or an inline roll.
 _OPENER = re.compile(r"@(UUID|Damage|Check|Template|Embed|Localize)\[|\[\[")
@@ -336,7 +339,177 @@ def _resolve_enrichers(text: str, translations: Mapping[str, str] | None, depth:
     return "".join(out)
 
 
+_BLOCK_TAGS = frozenset({"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "caption"})
+# A start tag that only `_soup_to_text` knows how to lay out.
+_TABLE_TAG = re.compile(r"<(?:tr|table)\b", re.IGNORECASE)
+# What Beautiful Soup's html.parser tree builder knows about tags, and
+# `_TextStream` has to know too: which never have contents, and which hold
+# text that `get_text` leaves out or whitespace that it keeps.
+_BUILDER = HTMLParserTreeBuilder()
+_VOID_TAGS = frozenset(_BUILDER.empty_element_tags or ())
+_UNREAD_TEXT_TAGS = frozenset(_BUILDER.string_containers)
+_KEEP_SPACE_TAGS = frozenset(_BUILDER.preserve_whitespace_tags)
+_ASCII_SPACES = "\x20\x0a\x09\x0c\x0d"
+
+
+@functools.cache
+def _reference_text(reference: str) -> str:
+    """The text Beautiful Soup makes of `&reference;` (`amp`, `#160`, `#x2014`).
+
+    Asked of Beautiful Soup itself, once per distinct reference: it has rules
+    of its own here (Windows-1252 for `&#150;`, `&T` left as written in
+    "AT&T") and they are not the same in every version.
+    """
+    # The letters keep a reference to a space or a tab from being collapsed
+    # as whitespace-only text; the tag keeps the markup from looking like a
+    # file name, which Beautiful Soup warns about.
+    return BeautifulSoup(f"<b>x&{reference};x</b>", "html.parser").get_text()[1:-1]
+
+
+class _NeedsSoup(Exception):
+    """The markup has a table, which `_TextStream` does not lay out."""
+
+
+class _TextStream(HTMLParser):
+    """`_soup_to_text` for markup without tables, without building the tree.
+
+    Most of what Beautiful Soup costs is the tree of objects it builds, and
+    all that is wanted here is the text, with a marker before each list item
+    and a break after each block. This reads the same parser events Beautiful
+    Soup reads and keeps only the stack of open tags, which is enough to know
+    where each element ends, and so to write the text straight out.
+
+    It follows Beautiful Soup's html.parser tree builder decision for
+    decision (how an end tag closes the elements still open inside it, which
+    text is whitespace to be collapsed, which text is not for reading), so
+    that its output is the same character for character; tests hold the two
+    side by side.
+    """
+
+    def __init__(self) -> None:
+        # Beautiful Soup resolves character references itself, in its own way.
+        super().__init__(convert_charrefs=False)
+        self._out: list[str] = []
+        self._data: list[str] = []
+        self._open: list[str] = []
+        # Void tags seen, each of which swallows one later end tag of its name.
+        self._closed_void: list[str] = []
+        self._unread = 0
+        self._keep_space = 0
+
+    def text(self) -> str:
+        """The text of everything fed in. Call after `close`."""
+        self._end_text()
+        while self._open:
+            self._pop()
+        return "".join(self._out)
+
+    def _end_data(self, read: bool) -> None:
+        # Text arrives in pieces (around each character reference); what
+        # counts as "only whitespace" is decided on the pieces joined.
+        if not self._data:
+            return
+        data = "".join(self._data)
+        self._data = []
+        if not self._keep_space and not data.strip(_ASCII_SPACES):
+            data = "\n" if "\n" in data else " "
+        if read:
+            self._out.append(data)
+
+    def _end_text(self) -> None:
+        self._end_data(read=not self._unread)
+
+    def _push(self, tag: str) -> None:
+        if tag == "li":
+            self._out.append("- ")
+        self._open.append(tag)
+        if tag in _UNREAD_TEXT_TAGS:
+            self._unread += 1
+        if tag in _KEEP_SPACE_TAGS:
+            self._keep_space += 1
+
+    def _pop(self) -> str:
+        tag = self._open.pop()
+        if tag in _UNREAD_TEXT_TAGS:
+            self._unread -= 1
+        if tag in _KEEP_SPACE_TAGS:
+            self._keep_space -= 1
+        if tag == "li":
+            self._out.append("\n")
+        elif tag in _BLOCK_TAGS:
+            self._out.append("\n\n")
+        return tag
+
+    def _close(self, tag: str) -> None:
+        self._end_text()
+        # An end tag closes its element and every element still open inside
+        # it; one that matches nothing open is ignored.
+        if tag in self._open:
+            while self._pop() != tag:
+                pass
+
+    def _start(self, tag: str) -> None:
+        if tag in ("tr", "table"):
+            raise _NeedsSoup
+        self._end_text()
+        self._push(tag)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag)
+        if tag in _VOID_TAGS:
+            self._close(tag)
+            self._closed_void.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag)
+        self._close(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._closed_void:
+            self._closed_void.remove(tag)
+        else:
+            self._close(tag)
+
+    def handle_data(self, data: str) -> None:
+        self._data.append(data)
+
+    def handle_charref(self, name: str) -> None:
+        self._data.append(_reference_text(f"#{name}"))
+
+    def handle_entityref(self, name: str) -> None:
+        self._data.append(_reference_text(name))
+
+    def _not_text(self, data: str) -> None:
+        self._end_text()
+        self._data.append(data)
+        self._end_data(read=False)
+
+    handle_comment = handle_decl = handle_pi = _not_text
+
+    def unknown_decl(self, data: str) -> None:
+        if not data.upper().startswith("CDATA["):
+            self._not_text(data)
+            return
+        self._end_text()
+        self._data.append(data[len("CDATA[") :])
+        self._end_data(read=True)
+
+
 def _html_to_text(html: str) -> str:
+    if _TABLE_TAG.search(html) is None:
+        stream = _TextStream()
+        try:
+            stream.feed(html)
+            stream.close()
+            return stream.text()
+        # AssertionError is how html.parser gives up on markup; Beautiful Soup
+        # then has its own way of going on.
+        except (_NeedsSoup, AssertionError):
+            pass
+    return _soup_to_text(html)
+
+
+def _soup_to_text(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     # Convert list items to "- item" lines.
     for li in soup.find_all("li"):
