@@ -67,6 +67,10 @@ class FakeRetriever:
         self._called()
         return self._details.get(name)
 
+    def get_by_id(self, entry_id):
+        self._called()
+        return next((d for d in self._details.values() if d.id == entry_id), None)
+
     def close(self):
         self.closed += 1
 
@@ -146,6 +150,27 @@ async def test_lookup_miss_suggests_privately():
     _, _, kwargs = interaction.last
     assert kwargs["ephemeral"] is True and "Heel" in kwargs["embed"].title
     assert threading.get_ident() not in resources.retriever.threads
+
+
+async def test_lookup_of_a_shared_name_answers_with_the_pick_and_names_the_others():
+    from pf_helper.models import EntryRef
+
+    shared = DETAIL.model_copy(
+        update={
+            "other_matches": [EntryRef(id="t:heal", name="Heal", category="trait")],
+            "other_match_count": 1,
+        }
+    )
+    resources = _resources(FakeRetriever(details={"Heal": shared}))
+    interaction = FakeInteraction()
+    await run_lookup(interaction, resources, "Heal")
+    kind, _, kwargs = interaction.last
+    # One public reply with the entry, as for any hit: a shared name is not a miss.
+    assert kind == "response" and not kwargs.get("ephemeral")
+    embed = kwargs["embed"]
+    assert embed.title == "Heal" and len(interaction.sent) == 1
+    (field,) = [f for f in embed.fields if f.name == "Other entries named Heal"]
+    assert "**Heal** · trait" in field.value
 
 
 async def test_search_sends_hits_and_queries_off_the_event_loop():

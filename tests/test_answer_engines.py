@@ -1,3 +1,4 @@
+import json
 import threading
 
 import pytest
@@ -19,6 +20,9 @@ class FakeRetriever:
 
     def get(self, name, category):
         return self._details.get(name)
+
+    def get_by_id(self, entry_id):
+        return next((d for d in self._details.values() if d.id == entry_id), None)
 
 
 def _patch_query(monkeypatch, captured, reply="ANSWER"):
@@ -113,6 +117,36 @@ async def test_agent_tool_functions_record_sources(monkeypatch):
     assert ("Heal", hit.source_url) in sources.items()
     out2 = await get_fn({"name": "Heal", "category": "spell"})
     assert "Heal a creature." in out2["content"][0]["text"]
+    # The search result carries the id, and the id alone fetches the entry.
+    assert json.loads(out["content"][0]["text"])[0]["id"] == "spell:heal"
+    out3 = await get_fn({"id": "spell:heal"})
+    assert json.loads(out3["content"][0]["text"])["text"] == "Heal a creature."
+    assert (await get_fn({"id": "spell:nope"}))["content"][0]["text"] == "null"
+    assert "error" in json.loads((await get_fn({}))["content"][0]["text"])
+
+
+@pytest.mark.asyncio
+async def test_agent_tools_take_an_id_and_require_no_name(monkeypatch):
+    from pf_helper.answer import engines
+
+    registered = {}
+
+    def fake_server(name, tools):
+        registered.update({t.name: t for t in tools})
+        return object()
+
+    monkeypatch.setattr(engines, "create_sdk_mcp_server", fake_server)
+    _patch_query(monkeypatch, {})
+    await engines.AgentMcpAnswerer(FakeRetriever([], {})).answer("x")
+    # A whole JSON Schema, which the SDK sends as given. Its `{"name": str}`
+    # shorthand would mark every argument required.
+    schema = registered["get_entry"].input_schema
+    assert schema["type"] == "object"
+    assert set(schema["properties"]) == {"id", "name", "category"}
+    assert not schema.get("required")
+    assert "`id`" in registered["get_entry"].description
+    assert registered["search"].input_schema["required"] == ["query"]
+    assert "`id`" in engines._SYS_AGENT
 
 
 @pytest.mark.asyncio
@@ -205,6 +239,10 @@ class ThreadRecordingRetriever(FakeRetriever):
     def get(self, name, category):
         self.threads.append(threading.get_ident())
         return super().get(name, category)
+
+    def get_by_id(self, entry_id):
+        self.threads.append(threading.get_ident())
+        return super().get_by_id(entry_id)
 
 
 def _heal():

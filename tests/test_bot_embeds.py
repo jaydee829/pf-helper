@@ -11,7 +11,7 @@ from pf_helper.bot.embeds import (
     truncate,
 )
 from pf_helper.bot.main import _close_names
-from pf_helper.models import EntryDetail, RemasteredIn, SearchHit
+from pf_helper.models import EntryDetail, EntryRef, RemasteredIn, SearchHit
 
 
 def test_bot_config_requires_token(monkeypatch):
@@ -251,3 +251,134 @@ def test_search_embed_marks_a_legacy_hit_with_its_remastered_class():
         "- **Divine Ally** · class-feature · OGL · legacy, see Champion — Your devotion"
     )
     assert "legacy" not in second
+
+
+# --- /lookup of a name several entries share (#9) ---
+
+
+def _swim(**overrides) -> EntryDetail:
+    base = dict(
+        id="action:swim",
+        name="Swim",
+        category="action",
+        text="You propel yourself through water.",
+        source_url="https://2e.aonprd.com/Actions.aspx?ID=2390",
+        license="ORC",
+        other_matches=[
+            EntryRef(
+                id="rules:swim",
+                name="Swim",
+                category="rules",
+                source_book="Player Core",
+                license="ORC",
+                source_url="https://2e.aonprd.com/Rules.aspx?ID=1",
+            ),
+            EntryRef(id="feat:swim-old", name="Swim", category="feat", level=1, license="OGL"),
+        ],
+        other_match_count=2,
+    )
+    base.update(overrides)
+    return EntryDetail(**base)
+
+
+def _field(embed, start: str):
+    return next((f for f in embed.fields if f.name.startswith(start)), None)
+
+
+def test_lookup_embed_shows_the_pick_and_lists_the_other_entries_of_that_name():
+    e = lookup_embed(_swim())
+    # Still the one entry, as for any hit; the others are a field beneath it.
+    assert e.title == "Swim" and e.description == "You propel yourself through water."
+    field = _field(e, "Other entries named")
+    assert field.name == "Other entries named Swim"
+    first, second, hint = field.value.splitlines()
+    assert first == "- [Swim](https://2e.aonprd.com/Rules.aspx?ID=1) · rules · ORC · Player Core"
+    # No link to give: the name is shown plain rather than as an empty link.
+    assert second == "- **Swim** · feat · level 1 · OGL"
+    assert "category" in hint and "/lookup" in hint
+    assert [f.name for f in e.fields][-1] == "Links"
+
+
+def test_lookup_embed_of_an_unambiguous_name_has_no_such_field():
+    e = lookup_embed(_swim(other_matches=[], other_match_count=0))
+    assert _field(e, "Other entries named") is None
+
+
+def test_lookup_embed_does_not_suggest_a_category_when_the_others_share_it():
+    others = [
+        EntryRef(id=f"action:swim-{i}", name="Swim", category="action", source_url=f"https://x/{i}")
+        for i in range(2)
+    ]
+    field = _field(lookup_embed(_swim(other_matches=others)), "Other entries named")
+    assert field.value.splitlines() == [
+        "- [Swim](https://x/0) · action",
+        "- [Swim](https://x/1) · action",
+    ]
+
+
+def test_lookup_embed_says_how_many_namesakes_it_did_not_list():
+    others = [
+        EntryRef(
+            id=f"class-feature:skill-increases-{i}",
+            name="Skill Increases",
+            category="class-feature",
+            level=3,
+            source_book="Player Core",
+            license="ORC",
+            source_url=f"https://2e.aonprd.com/Classes.aspx?ID={i}",
+        )
+        for i in range(10)
+    ]
+    e = lookup_embed(
+        _swim(
+            name="Skill Increases",
+            category="class-feature",
+            other_matches=others,
+            other_match_count=26,
+        )
+    )
+    field = _field(e, "Other entries named")
+    *listed, last = field.value.splitlines()
+    # As many whole lines as the field holds; the count covers the rest of the
+    # ten it was given as well as the sixteen it never was.
+    assert 6 <= len(listed) <= 10 and all(line.startswith("- [Skill") for line in listed)
+    assert last == f"…and {26 - len(listed)} more. `/search` lists them."
+    assert len(field.value) <= 1024
+
+
+def test_lookup_embed_with_namesakes_stays_within_discord_limits():
+    long_url = "https://2e.aonprd.com/Rules.aspx?ID=1&" + "x" * 150
+    others = [
+        EntryRef(
+            id=f"rules:{i}",
+            name="A Very Long Entry Name " * 4,
+            category="rules",
+            level=20,
+            source_book="A Very Long Book Title " * 4,
+            license="ORC",
+            source_url=long_url,
+        )
+        for i in range(10)
+    ]
+    e = lookup_embed(
+        _swim(
+            name="A Very Long Entry Name " * 12,
+            text="rules " * 5000,
+            traits=["huge"] * 40,
+            stats={f"Stat {i}": "x" * 900 for i in range(30)},
+            source_book="Core Rulebook",
+            former_names=["Old Name"],
+            other_matches=others,
+            other_match_count=29,
+        )
+    )
+    field = _field(e, "Other entries named")
+    assert len(field.name) <= 256 and len(field.value) <= 1024
+    # Whole lines only: a masked link cut short shows as raw markdown.
+    listed = [line for line in field.value.splitlines() if line.startswith("- ")]
+    assert listed and all(
+        line.count("](") == 1 and line.count(long_url + ")") == 1 for line in listed
+    )
+    assert f"…and {29 - len(listed)} more" in field.value
+    assert len(e.fields) <= 25 and len(e) <= 6000
+    assert [f.name for f in e.fields][-1] == "Links"
