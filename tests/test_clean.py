@@ -619,6 +619,20 @@ def test_unlabelled_uuid_by_name_needs_no_lookup(tmp_path):
     assert notes.unresolved_documents == {}
 
 
+def test_unlabelled_uuid_to_a_heading_reads_as_the_heading():
+    # feats/class/gunslinger/level-6/munitions-machinist.json links to a section
+    # of a journal page; it used to read "Jkl5KOZih7MoMqAJ#quick-alchemy-benefits".
+    uuid = (
+        "Compendium.pf2e.journals.JournalEntry.vx5FGEG34AxI2dow.JournalEntryPage."
+        "Jkl5KOZih7MoMqAJ#quick-alchemy-benefits"
+    )
+    notes = CleaningNotes()
+    assert clean_text(f"<p>You gain the @UUID[{uuid}] benefits.</p>", notes=notes) == (
+        "You gain the Quick Alchemy Benefits benefits."
+    )
+    assert notes.unresolved_documents == {}
+
+
 def test_missing_localize_keys_still_reports_without_documents():
     assert missing_localize_keys("@Localize[A.B] @Embed[Compendium.pf2e.x.Item.Y inline]") == {
         "A.B"

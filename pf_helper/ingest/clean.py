@@ -216,6 +216,11 @@ def _find(uuid: str, ctx: _Context) -> tuple[Document | None, str]:
 def _render_uuid(body: str, label: str | None, ctx: _Context) -> str:
     if label is not None:
         return label
+    body, _, heading = body.partition("#")
+    if heading.strip():
+        # A link into a section of a page (`...JournalEntryPage.<id>#quick-alchemy-benefits`):
+        # the section is what it refers to, and its slug is the readable part.
+        return _title_from_slug(heading)
     last = _last_segment(body)
     # Most links name their target; one that gives an id would read as noise.
     if not _is_document_id(last):
