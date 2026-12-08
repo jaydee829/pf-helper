@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 import pf_helper.setup_flow as sf
 from pf_helper.config import Config
 from pf_helper.ingest.build import IngestError
@@ -233,3 +235,22 @@ def test_setup_shows_the_state_dir_only_when_one_is_set(tmp_path, monkeypatch, c
     plain, split = capsys.readouterr().out.split("Data dir:")[1:]
     assert "State dir:" not in plain
     assert f"State dir:   {tmp_path / 'st'}" in split
+
+
+def test_setup_does_not_take_a_token_it_could_not_save(tmp_path, monkeypatch):
+    # The file is checked before the first prompt, so nobody pastes a token only to be
+    # told afterwards that it was not saved.
+    path = tmp_path / "config.toml"
+    broken = "[ask\nprovider = 'gemini'\n"
+    path.write_text(broken, encoding="utf-8")
+    monkeypatch.setenv("PF_HELPER_CONFIG", str(path))
+    asked = []
+
+    with pytest.raises(sf.userconfig.ConfigParseError):
+        sf.run_setup(
+            input_fn=lambda prompt="": asked.append(prompt) or "y",
+            getpass_fn=lambda prompt="": asked.append(prompt) or "tok",
+        )
+
+    assert asked == []
+    assert path.read_text(encoding="utf-8") == broken

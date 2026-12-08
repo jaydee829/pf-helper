@@ -660,3 +660,21 @@ def test_main_leaves_the_token_alone_when_the_settings_are_rejected(tmp_path, mo
         botmain.main()
 
     assert os.environ["DISCORD_BOT_TOKEN"] == "secret-tok"
+
+
+def test_main_with_a_broken_config_names_the_file_not_a_missing_token(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text('[discord]\ntoken = "SECRET-TOKEN\n', encoding="utf-8")
+    monkeypatch.setenv("PF_HELPER_CONFIG", str(path))
+    opened = []
+    monkeypatch.setattr(botmain, "ensure_index", lambda core: opened.append("index"))
+    monkeypatch.setattr(BotResources, "open", classmethod(lambda cls, cfg: opened.append("res")))
+
+    with pytest.raises(SystemExit) as stopped:
+        botmain.main()
+
+    message = str(stopped.value.code)
+    assert message.startswith("pf-helper bot: ")
+    assert str(path) in message and "line 2" in message
+    assert "DISCORD_BOT_TOKEN" not in message and "SECRET" not in message
+    assert opened == []

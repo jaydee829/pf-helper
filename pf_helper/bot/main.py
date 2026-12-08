@@ -33,6 +33,7 @@ from pf_helper.models import Category
 from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
 from pf_helper.store.db import IndexUnavailableError
+from pf_helper.userconfig import ConfigFileError
 
 _log = logging.getLogger(__name__)
 # How to rebuild it is for whoever runs the bot; that is logged when the bot starts.
@@ -362,8 +363,9 @@ def main() -> None:
         bot_cfg = BotConfig.from_env()
         answer_cfg = AnswerConfig.from_env()
         cap, how = ask_concurrency(answer_cfg.concurrency, answer_cfg.provider)
-    except ValueError as exc:
-        # A bad setting: one line saying which, not a traceback, and a non-zero exit.
+    except (ValueError, ConfigFileError) as exc:
+        # A bad setting, or a config.toml that cannot be read: one line saying which,
+        # not a traceback, and a non-zero exit.
         raise SystemExit(f"pf-helper bot: {exc}") from exc
     # Before anything below can start a child process; bot_cfg keeps the token.
     _drop_token_from_environment()

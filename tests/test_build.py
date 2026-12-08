@@ -479,3 +479,17 @@ def test_the_ingest_script_stops_with_one_line(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as stopped:
         build_mod.main()
     assert "git was not found" in str(stopped.value.code)
+
+
+def test_main_with_a_broken_config_stops_with_one_message(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text("data_dir = D:\\pf\n", encoding="utf-8")  # the quotes were forgotten
+    monkeypatch.setenv("PF_HELPER_CONFIG", str(path))
+    ran = []
+    monkeypatch.setattr(build_mod, "run_ingest", lambda cfg, refresh=False: ran.append(cfg))
+
+    with pytest.raises(SystemExit) as stopped:
+        build_mod.main()
+
+    assert str(path) in str(stopped.value.code) and "line 1" in str(stopped.value.code)
+    assert ran == []  # not built in the default place instead

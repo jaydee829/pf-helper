@@ -225,3 +225,68 @@ def test_setup_exit_status_follows_what_setup_reports(monkeypatch):
 
     monkeypatch.setattr(setup_flow, "run_setup", lambda yes=False: True)
     cli.main(["setup", "--yes"])  # no exit: status 0
+
+
+# --- a config.toml that cannot be used ends the command with one message ---
+
+_BROKEN_CONFIG = '[discord]\ntoken = "SECRET-TOKEN\n'
+
+
+def _break_config(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text(_BROKEN_CONFIG, encoding="utf-8")
+    monkeypatch.setenv("PF_HELPER_CONFIG", str(path))
+    return path
+
+
+def test_ingest_with_a_broken_config_stops_before_building(tmp_path, monkeypatch):
+    # Carrying on with the defaults would build the index somewhere the user did not choose.
+    import pf_helper.ingest.build as build
+
+    path = _break_config(tmp_path, monkeypatch)
+    ran = []
+    monkeypatch.setattr(build, "run_ingest", lambda cfg, refresh=False: ran.append(cfg))
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["ingest"])
+
+    message = str(stopped.value.code)  # a message, so a non-zero exit, not a traceback
+    assert message.startswith("pf-helper: ")
+    assert str(path) in message and "line 2" in message
+    assert "SECRET" not in message
+    assert ran == []
+    assert path.read_text(encoding="utf-8") == _BROKEN_CONFIG
+
+
+def test_setup_with_a_broken_config_stops_before_asking_anything(tmp_path, monkeypatch):
+    path = _break_config(tmp_path, monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("asked a question"))
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["setup"])
+
+    assert str(path) in str(stopped.value.code)
+    assert path.read_text(encoding="utf-8") == _BROKEN_CONFIG
+
+
+@pytest.mark.parametrize("argv", [[], ["serve"], ["bot"]])
+def test_a_config_error_from_any_command_is_one_message(tmp_path, monkeypatch, argv):
+    from pf_helper.userconfig import ConfigUnreadableError
+
+    def refuse(args):
+        raise ConfigUnreadableError(tmp_path / "config.toml", "cannot read it")
+
+    monkeypatch.setattr(cli, "_cmd_serve", refuse)
+    monkeypatch.setattr(cli, "_cmd_bot", refuse)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(argv)
+    assert stopped.value.code == "pf-helper: cannot read it"
+
+
+def test_commands_that_do_not_read_config_ignore_a_broken_one(tmp_path, monkeypatch, capsys):
+    from pf_helper.install import server_cmd
+
+    _break_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(server_cmd, "server_command", lambda: ["pf", "serve"])
+    cli.main(["print-config"])
+    assert "pf-helper" in capsys.readouterr().out

@@ -31,6 +31,7 @@ from pf_helper.ingest.sources import (
 )
 from pf_helper.models import Entry
 from pf_helper.store import db
+from pf_helper.userconfig import ConfigFileError
 
 
 class IngestError(Exception):
@@ -397,7 +398,12 @@ def main() -> None:
     """Entry point of the `pf-helper-ingest` script."""
     refresh = "--refresh" in sys.argv[1:]
     try:
-        run_ingest(Config.from_env(), refresh=refresh)
+        cfg = Config.from_env()
+    except ConfigFileError as exc:
+        # Not the defaults instead: that would build the index where the user did not ask.
+        raise SystemExit(f"pf-helper-ingest: {exc}") from exc
+    try:
+        run_ingest(cfg, refresh=refresh)
     except IngestError as exc:
         # One line saying what to do, not a traceback, and a non-zero exit.
         raise SystemExit(f"pf-helper-ingest: {exc}") from None
