@@ -12,7 +12,7 @@ matching GitHub milestone, so `gh issue list --milestone "<name>"` shows the
 live status of any phase. Hosting on Google Cloud runs alongside the phases as
 its own track (see "Hosting track").
 
-Last updated 2026-12-07.
+Last updated 2026-12-08.
 
 ## Guiding principles
 
@@ -91,9 +91,11 @@ and can be verified together with a before/after corpus diff.
 | #22 | ✅ Done (PR #85). A missing packs folder or zero Foundry entries stops the build; skipped files and documents are counted by reason in the build output |
 | #25 | ✅ Done (PR #88), without lxml, which measured slower through Beautiful Soup. Entries stream into the index 1,000 at a time in one transaction; pack files are read eight at a time; descriptions without a table become text without a parse tree. Measured build 281 s to 39 s, peak memory 357 MB to 163 MB, same index |
 | #42 | ✅ Done (PR #88). Shallow, blobless, sparse clone of `packs/` and `static/lang/`: 49 MB to download and 470 MB on disk, from 105 MB and 640 MB; existing clones are narrowed in place; footprint documented in the README |
+| #87 | ✅ Done (PR #89). Creature and hazard entries have their text, built from the notes and the embedded items Foundry keeps it in: a creature's description, abilities, Strikes and spell lists by rank (6,568 of 6,570; median 2,086 characters, largest 10,989), a hazard's description, disable, reactions, routine, attacks and reset (all 1,264). Glossary abilities (Grab, Knockdown) are given by name, as a printed statblock gives them. The creature header gains senses, hardness, immunities, weaknesses, resistances, languages, skills, ability modifiers and gear; the hazard header gains complexity, saves, hardness and defences, and shows Stealth as a DC or a modifier. Index 226 MB to 253 MB. 205 entries still have no text because Foundry has none (199 items that are a name and a price, 3 rituals, 2 creatures, 1 glossary ability); the build output counts them |
 
 **Exit criteria:** corpus scan shows zero surviving enricher syntax
-(`@Damage`, `[[/`, `]{`), zero empty-text entries, and every AON entry either
+(`@Damage`, `[[/`, `]{`), no entry without text except the 205 for which Foundry
+has none (counted in the build output), and every AON entry either
 remaster-current or explicitly flagged `legacy`; rebuild documented and
 measurably faster.
 

@@ -35,7 +35,8 @@ Cleaner = Callable[[str], str]
 _GLOSSARY = re.compile(
     r"(<p>\s*)?@Localize\[\s*(PF2E\.NPC\.Abilities\.Glossary\.[^\[\]]*?)\s*\](?(1)\s*</p>)"
 )
-_MARKUP_OR_SPACE = re.compile(r"<[^>]*>|&nbsp;|\s+")
+# A character of text: one that is not inside a tag.
+_TEXT = re.compile(r"[^\s<>](?![^<>]*>)")
 _BLANK_LINES = re.compile(r"\n\s*\n")
 _NOT_SLUG = re.compile(r"[^a-z0-9]+")
 # The value a trait carries after its name: a distance, a die or a damage letter.
@@ -75,7 +76,7 @@ def _list(value: object) -> list:
 
 
 def _has_text(html: str) -> bool:
-    return bool(_MARKUP_OR_SPACE.sub("", html))
+    return _TEXT.search(html) is not None
 
 
 def _slug(name: str) -> str:
