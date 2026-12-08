@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -128,33 +129,146 @@ def build_index(
     return dict(counts)
 
 
+# The directories of the Foundry repository the ingest reads: the compendium
+# (FoundrySource, and whatever else comes to read documents from packs/) and
+# the translation files (foundry_lang). The third thing it reads, the manifest
+# system.pf2e.json, is a top-level file, and a sparse checkout in cone mode
+# always includes those.
+_FOUNDRY_PATHS = ("packs", "static/lang")
+
+# `git clone --sparse` and `git sparse-checkout` arrived in git 2.25.
+_NARROW_CLONE_GIT = (2, 25)
+
+_GIT_VERSION = re.compile(r"git version (\d+)\.(\d+)")
+
+_NO_GIT = (
+    "git was not found. Install git (https://git-scm.com/downloads), open a new "
+    "terminal so that it is on PATH, and run this again."
+)
+
+
+def _git_version() -> tuple[int, int] | None:
+    """The installed git's (major, minor), or None if it does not say.
+
+    Raises:
+        IngestError: git is not installed.
+    """
+    try:
+        out = subprocess.check_output(["git", "--version"], text=True)
+    except FileNotFoundError as exc:
+        raise IngestError(_NO_GIT) from exc
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = _GIT_VERSION.search(out)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _is_sparse(checkout: Path) -> bool:
+    """Whether a checkout is already limited to part of the repository."""
+    argv = ["git", "-C", str(checkout), "config", "--get", "core.sparseCheckout"]
+    try:
+        return subprocess.check_output(argv, text=True).strip() == "true"
+    except (OSError, subprocess.CalledProcessError):
+        # git exits 1 when the setting is absent, which is the usual "no".
+        return False
+
+
+def _narrowing_commands(checkout: Path) -> list[list[str]]:
+    """The git commands that limit a clone to `_FOUNDRY_PATHS`.
+
+    Safe to repeat. On a clone that is already narrow they change nothing, or
+    fetch the files of one whose first download was cut off.
+    """
+    git = ["git", "-C", str(checkout)]
+    return [
+        # What `clone --filter` records. Set here too so that a full clone made
+        # by an earlier version stops downloading files it does not check out.
+        [*git, "config", "remote.origin.promisor", "true"],
+        [*git, "config", "remote.origin.partialclonefilter", "blob:none"],
+        # Before git 2.37 `sparse-checkout set` reads its arguments as
+        # directories only when this is on.
+        [*git, "config", "core.sparseCheckoutCone", "true"],
+        [*git, "sparse-checkout", "set", *_FOUNDRY_PATHS],
+    ]
+
+
 def _ensure_foundry_repo(cfg: Config) -> None:
     """Clone the Foundry PF2e repository, or bring an existing checkout up to date.
 
+    A new clone downloads and checks out only `_FOUNDRY_PATHS` and the
+    top-level files, at the latest commit: about a quarter of the download and
+    a third of the disk of the whole repository. A full clone made by an
+    earlier version is narrowed where it stands, which deletes the checked-out
+    files nothing reads and downloads nothing. With a git older than 2.25 the
+    whole repository is cloned as before.
+
     Raises:
-        IngestError: git is not installed, or the clone or pull failed.
+        IngestError: git is not installed, or a git command failed.
     """
-    # The ingest reads three parts of the clone: packs/, static/lang/ and
-    # system.pf2e.json (see foundry_lang). A narrower clone must keep all three.
-    if (cfg.foundry_dir / ".git").exists():
-        action = "pull"
-        argv = ["git", "-C", str(cfg.foundry_dir), "pull", "--ff-only"]
-        advice = (
-            f" If the checkout at {cfg.foundry_dir} is damaged, delete that folder and "
-            "run this again to clone it afresh."
+    version = _git_version()
+    narrow = version is not None and version >= _NARROW_CLONE_GIT
+    checkout = cfg.foundry_dir
+    damaged = (
+        f" If the checkout at {checkout} is damaged, delete that folder and "
+        "run this again to clone it afresh."
+    )
+    if (checkout / ".git").exists():
+        if narrow:
+            # Asked before the commands below turn it on.
+            was_sparse = _is_sparse(checkout)
+            try:
+                for argv in _narrowing_commands(checkout):
+                    _git(argv, "sparse-checkout", damaged)
+            except IngestError:
+                if was_sparse:
+                    # Its packs/ may never have arrived; a build from it would
+                    # hold nothing from Foundry.
+                    raise
+                print(
+                    f"Could not limit the checkout at {checkout} to the parts the "
+                    "ingest reads; it is left as a full checkout, which works as before."
+                )
+        # --no-stat: the summary of changed files needs the old and new contents
+        # of every one of them, and git would download those for the files a
+        # narrow clone exists to leave out.
+        _git(["git", "-C", str(checkout), "pull", "--ff-only", "--no-stat"], "pull", damaged)
+        return
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    if not narrow:
+        found = "is older than 2.25" if version else "did not report its version"
+        print(
+            f"The installed git {found}, so the whole repository is cloned "
+            "rather than only the parts the ingest reads."
         )
-    else:
-        action = "clone"
-        cfg.data_dir.mkdir(parents=True, exist_ok=True)
-        argv = ["git", "clone", "--depth", "1", cfg.foundry_repo_url, str(cfg.foundry_dir)]
-        advice = ""
+        _git(["git", "clone", "--depth", "1", cfg.foundry_repo_url, str(checkout)], "clone", "")
+        return
+    _git(
+        [
+            "git",
+            "clone",
+            "--depth",
+            "1",
+            # No file contents with the history, and only the top-level files
+            # checked out; the commands that follow fetch the rest of what is read.
+            "--filter=blob:none",
+            "--sparse",
+            cfg.foundry_repo_url,
+            str(checkout),
+        ],
+        "clone",
+        "",
+    )
+    for argv in _narrowing_commands(checkout):
+        # A rerun finds the clone and picks up from here.
+        _git(argv, "sparse-checkout", "")
+
+
+def _git(argv: list[str], action: str, advice: str) -> None:
+    """Run one git command, turning its failure into a message for the user."""
     try:
         subprocess.run(argv, check=True)
     except FileNotFoundError as exc:
-        raise IngestError(
-            "git was not found. Install git (https://git-scm.com/downloads), open a new "
-            "terminal so that it is on PATH, and run this again."
-        ) from exc
+        raise IngestError(_NO_GIT) from exc
     except subprocess.CalledProcessError as exc:
         raise IngestError(
             f"`git {action}` of the Foundry PF2e data failed with exit status "
