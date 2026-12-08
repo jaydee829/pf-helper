@@ -710,13 +710,17 @@ def test_foundry_reads_each_pack_file_once_when_the_embedded_pack_comes_first(
     # the time the implement asks for its feature the file has been read.
     _bell_implement(tmp_path)
     reads: list[Path] = []
-    original = Path.read_text
 
-    def counting(self, *args, **kwargs):
-        reads.append(self)
-        return original(self, *args, **kwargs)
+    def counting(original):
+        def read(self, *args, **kwargs):
+            reads.append(self)
+            return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", counting)
+        return read
+
+    # The source reads bytes and the document lookup reads text.
+    monkeypatch.setattr(Path, "read_text", counting(Path.read_text))
+    monkeypatch.setattr(Path, "read_bytes", counting(Path.read_bytes))
     source = FoundrySource(tmp_path, documents=FoundryDocuments(tmp_path / "pf2e"))
     entries = {e.name: e for e in source.iter_entries()}
     assert entries["Bell Implement"].text.startswith("You can use your bell implement")

@@ -492,11 +492,11 @@ def test_ingest_fills_embeds_from_the_clone(tmp_path, monkeypatch, capsys):
 # --- a build that cannot finish says why in one message (#39) ---
 
 
-def _no_git(argv, check):
+def _no_git(argv, **kwargs):
     raise FileNotFoundError(2, "No such file or directory", "git")
 
 
-def _git_fails(argv, check):
+def _git_fails(argv, **kwargs):
     raise subprocess.CalledProcessError(128, argv)
 
 
@@ -521,9 +521,13 @@ def test_a_failed_pull_names_the_checkout(tmp_path, monkeypatch):
     assert str(cfg.foundry_dir) in str(stopped.value)
 
 
+def _git_works(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, stdout="git version 2.44.0")
+
+
 def _ingest_with_aon_answering(tmp_path, monkeypatch, urlopen):
     """Run a build whose git step works and whose AON requests go to `urlopen`."""
-    monkeypatch.setattr(build_mod.subprocess, "run", lambda argv, check: None)
+    monkeypatch.setattr(build_mod.subprocess, "run", _git_works)
     monkeypatch.setattr(build_mod.urllib.request, "urlopen", urlopen)
     build_mod.run_ingest(Config(data_dir=tmp_path))
 

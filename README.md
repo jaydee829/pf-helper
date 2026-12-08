@@ -26,7 +26,8 @@ specifically approved by Paizo. See
    To add the bot to an existing install, run the second command (with pipx,
    add `--force`).
 2. Run setup:  `pf-helper setup`
-   - builds the rules index (first run, ~a few minutes),
+   - builds the rules index (first run, a few minutes; see
+     [Disk and download](#disk-and-download) for what it fetches),
    - optionally stores your Discord bot token,
    - registers the MCP server with Claude Desktop and/or Claude Code.
 
@@ -38,6 +39,33 @@ specifically approved by Paizo. See
 Manual MCP config (other clients): `pf-helper print-config`.
 Rebuild the index later: `pf-helper ingest --refresh` (quit Claude Desktop and stop the bot first — they hold the index DB open).
 The existing index stays in place if the rebuild fails.
+
+### Disk and download
+
+The first build downloads about 80 MB and leaves about 0.75 GB in the data
+directory (measured 2026-12-08 on Windows, NTFS):
+
+| What | Download | On disk |
+|---|---|---|
+| FoundryVTT pf2e compendium (`foundry-pf2e/`), fetched with git | 49 MB | 470 MB in 36,000 small files |
+| Archives of Nethys entries (`aon/`, `aon_links/`), 34 categories | 31 MB | 31 MB |
+| The index (`pf2e.db`) | | 230 MB |
+
+Only the parts of the Foundry repository the index is built from are cloned
+(`packs/`, `static/lang/` and the top-level files, at the latest commit), which
+needs git 2.25 or later. An older git clones the whole repository at the latest
+commit instead: 105 MB to download and 640 MB on disk. A checkout made that way
+by an earlier version of PF_Helper is trimmed in place the next time the index
+is built; nothing is downloaded again.
+
+A rebuild fetches only what changed in the Foundry repository, and reuses the
+Archives of Nethys downloads unless `--refresh` is given. While it runs it needs
+room for a second copy of the index, which replaces the first when it is
+complete.
+
+Only `pf2e.db` is needed to serve. Once the index is built, `foundry-pf2e/`,
+`aon/` and `aon_links/` can be deleted to get the space back; the next
+`pf-helper ingest` downloads them again.
 
 ## Register with Claude Desktop
 `pf-helper setup` handles this automatically. For manual setup, run:

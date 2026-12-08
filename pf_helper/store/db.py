@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from importlib import resources
 from pathlib import Path
 from urllib.parse import quote
@@ -167,39 +168,128 @@ def create_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def insert_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
-    rows = [
-        (
-            e.id,
-            e.name,
-            e.category,
-            ",".join(e.traits),
-            e.level,
-            e.source_book,
-            e.text,
-            json.dumps([list(pair) for pair in e.stats]),
-            e.source_url,
-            e.license,
-            _FORMER_NAME_SEP.join(e.former_names),
-            e.remastered_in.model_dump_json() if e.remastered_in else None,
-            e.raw_json,
-        )
-        for e in entries
-    ]
-    conn.executemany(
-        "INSERT OR REPLACE INTO entries "
-        "(id, name, category, traits, level, source_book, text, stats_json, source_url, "
-        "license, former_names, remastered_in, raw_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        rows,
+# Entries written per statement by `add_entries`. Large enough that the build
+# is not slowed by statement overhead, small enough that the rows in hand are
+# a few megabytes rather than the whole corpus.
+INSERT_CHUNK_SIZE = 1000
+
+_INSERT = (
+    "INSERT OR REPLACE INTO entries "
+    "(id, name, category, traits, level, source_book, text, stats_json, source_url, "
+    "license, former_names, remastered_in, raw_json) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+
+def _row(e: Entry) -> tuple[object, ...]:
+    return (
+        e.id,
+        e.name,
+        e.category,
+        ",".join(e.traits),
+        e.level,
+        e.source_book,
+        e.text,
+        json.dumps([list(pair) for pair in e.stats]),
+        e.source_url,
+        e.license,
+        _FORMER_NAME_SEP.join(e.former_names),
+        e.remastered_in.model_dump_json() if e.remastered_in else None,
+        e.raw_json,
     )
-    # Sync strategy: this is an external-content FTS5 table with no triggers,
-    # so we fully rebuild the index from the content table after writing. That
-    # is O(n) and ideal for the intended bulk single-build workflow (Task 5).
-    # If incremental writes are ever added, add FTS triggers instead.
+
+
+def add_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
+    """Write entries to the index as they arrive, without holding them all.
+
+    Reads ``entries`` a chunk of `INSERT_CHUNK_SIZE` at a time, so a generator
+    is never drained into memory. Nothing is committed and the search table is
+    not touched: call `finish_entries` once everything has been written.
+
+    Args:
+        conn: A connection opened with `connect`.
+        entries: The entries, in the order they are to be indexed. A later
+            entry with the id of an earlier one replaces it.
+
+    Returns:
+        How many entries were written.
+    """
+    written = 0
+    remaining = iter(entries)
+    while True:
+        rows = [_row(entry) for entry in itertools.islice(remaining, INSERT_CHUNK_SIZE)]
+        if not rows:
+            return written
+        conn.executemany(_INSERT, rows)
+        written += len(rows)
+        # Before the next chunk is read, not once it has replaced this one.
+        del rows
+
+
+def update_entries(conn: sqlite3.Connection, updates: Mapping[str, Mapping[str, object]]) -> None:
+    """Change fields of entries already written with `add_entries`.
+
+    For what a source can only tell about an entry once it has read every
+    entry. Not committed; see `finish_entries`.
+
+    Args:
+        conn: A connection opened with `connect`.
+        updates: By entry id, the `Entry` fields to replace and their values:
+            `former_names` (the names, which replace any the entry has) and
+            `source_url`.
+
+    Raises:
+        ValueError: An update names any other field.
+    """
+    for entry_id, fields in updates.items():
+        for field, value in fields.items():
+            if field == "former_names":
+                value = _FORMER_NAME_SEP.join(value)  # type: ignore[arg-type]
+            elif field != "source_url":
+                raise ValueError(f"cannot update {field!r} of an entry after it is written")
+            conn.execute(f"UPDATE entries SET {field} = ? WHERE id = ?", (value, entry_id))
+
+
+def set_remastered_in(conn: sqlite3.Connection, pointers: Mapping[str, RemasteredIn]) -> None:
+    """Record where the current rules are for legacy entries already written.
+
+    Not committed; see `finish_entries`.
+
+    Args:
+        conn: A connection opened with `connect`.
+        pointers: The pointers, by the id of the legacy entry that carries each.
+    """
+    conn.executemany(
+        "UPDATE entries SET remastered_in = ? WHERE id = ?",
+        [(pointer.model_dump_json(), entry_id) for entry_id, pointer in pointers.items()],
+    )
+
+
+def finish_entries(conn: sqlite3.Connection) -> None:
+    """Build the search table from the entries written so far, and commit.
+
+    Sync strategy: `entries_fts` is an external-content FTS5 table with no
+    triggers, so it is rebuilt in full from the content table, once, after the
+    last write. That is O(n) and suits the bulk single-build workflow. If
+    incremental writes are ever added, add FTS triggers instead.
+    """
     conn.execute("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
     conn.commit()
-    return len(rows)
+
+
+def insert_entries(conn: sqlite3.Connection, entries: Iterable[Entry]) -> int:
+    """Write entries, rebuild the search table and commit: a whole small build.
+
+    Args:
+        conn: A connection opened with `connect`.
+        entries: The entries, in the order they are to be indexed.
+
+    Returns:
+        How many entries were written.
+    """
+    written = add_entries(conn, entries)
+    finish_entries(conn)
+    return written
 
 
 def get_by_id(conn: sqlite3.Connection, entry_id: str) -> sqlite3.Row | None:

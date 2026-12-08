@@ -20,6 +20,7 @@ from pf_helper.ingest.clean import CleaningNotes, clean_text
 from pf_helper.ingest.errors import IngestError
 from pf_helper.ingest.extract import extract_stats
 from pf_helper.ingest.foundry_docs import FoundryDocuments
+from pf_helper.ingest.readahead import read_files
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
@@ -195,6 +196,25 @@ class Source(ABC):
     @abstractmethod
     def iter_entries(self) -> Iterable[Entry]: ...
 
+    def stream_entries(self) -> Iterable[Entry]:
+        """Yield the entries one at a time, for a build that must not hold them all.
+
+        The same entries as `iter_entries`, in the same order, except that a
+        source may leave out what it can only work out once it has read every
+        entry; that is in `late_updates` afterwards.
+        """
+        return self.iter_entries()
+
+    def late_updates(self) -> Mapping[str, Mapping[str, object]]:
+        """What `stream_entries` could not put on its entries, by entry id.
+
+        Returns:
+            For each entry that needs one, the `Entry` fields to replace and
+            their values. Only `former_names` and `source_url` may be given.
+            Only meaningful once `stream_entries` has been read to the end.
+        """
+        return {}
+
 
 class FoundrySource(Source):
     """Walks `<root>/pf2e/<pack>/**/*.json` and yields cleaned Entries.
@@ -232,6 +252,8 @@ class FoundrySource(Source):
             per category. Creatures and hazards are all here: what they have
             is a statblock.
         journal_pages: Journal pages indexed, by journal name.
+        shared_ids: Entries given an id of their own because an earlier entry
+            of the most recent pass had the id they would have had, per category.
     """
 
     def __init__(
@@ -255,12 +277,21 @@ class FoundrySource(Source):
         self.skipped_documents: Counter[str] = Counter()
         self.no_description: Counter[str] = Counter()
         self.journal_pages: Counter[str] = Counter()
+        self.shared_ids: Counter[str] = Counter()
         # Class slug -> slugs of the item names its class document grants.
         self._grants: dict[str, set[str]] = {}
         self._class_features: frozenset[tuple[str, str]] | None = None
+        # What the most recent pass keeps of each entry in place of the entry:
+        # (id, category, name slug), and for a class feature its traits and licence.
+        self._seen: list[tuple[str, str, str]] = []
+        self._features: list[tuple[str, str, tuple[str, ...], str | None]] = []
+        self._late: dict[str, dict[str, object]] = {}
 
     def iter_entries(self) -> Iterator[Entry]:
-        """Read the packs and yield their entries.
+        """Read the packs and yield their entries, each one complete.
+
+        Holds every entry until the last has been read. A build uses
+        `stream_entries` and `late_updates` instead.
 
         Raises:
             IngestError: The packs folder is missing, or nothing in it can be
@@ -268,7 +299,10 @@ class FoundrySource(Source):
                 one on disk, and a build that carried on would hold AON's
                 entries alone.
         """
-        yield from self._read()
+        entries = list(self.stream_entries())
+        for entry in entries:
+            changes = self._late.get(entry.id)
+            yield replace(entry, **changes) if changes else entry
 
     def class_features(self) -> frozenset[tuple[str, str]]:
         """The class features this source supplies in their current wording.
@@ -284,10 +318,22 @@ class FoundrySource(Source):
             IngestError: See `iter_entries`.
         """
         if self._class_features is None:
-            self._read()
+            for _ in self.stream_entries():
+                pass
         return self._class_features or frozenset()
 
-    def _read(self) -> list[Entry]:
+    def stream_entries(self) -> Iterator[Entry]:
+        """Read the packs and yield each entry as soon as its file is read.
+
+        Entries carry their whole document, so holding them all is holding the
+        compendium. Two things about an entry depend on every other entry (the
+        names it used to have, and for a class feature the page of its class);
+        they are left off here and are in `late_updates` once this is exhausted.
+
+        Raises:
+            IngestError: See `iter_entries`. That nothing can be indexed is
+                known, and raised, only at the end.
+        """
         self.missing_translations = Counter()
         self.unresolved_documents = Counter()
         self.skipped_files = Counter()
@@ -295,7 +341,11 @@ class FoundrySource(Source):
         self.skipped_documents = Counter()
         self.no_description = Counter()
         self.journal_pages = Counter()
+        self.shared_ids = Counter()
         self._grants = {}
+        self._seen = []
+        self._features = []
+        self._late = {}
         if self._documents is not None:
             self._documents.forget()
         if not self.packs_root.is_dir():
@@ -303,36 +353,68 @@ class FoundrySource(Source):
                 f"The Foundry PF2e data has no `pf2e` packs folder: {self.packs_root} is "
                 f"missing. {self._layout_advice()}"
             )
-        entries: list[Entry] = []
         files = 0
-        for path in sorted(self.packs_root.rglob("*.json")):
-            if path.name == "_folders.json":
-                continue
+        ids: set[str] = set()
+        paths = (
+            path for path in sorted(self.packs_root.rglob("*.json")) if path.name != "_folders.json"
+        )
+        for path, raw in read_files(paths):
             files += 1
-            entries += self._load(path)
-        if not entries:
+            for entry in self._load(path, raw):
+                if entry.id in ids:
+                    entry = replace(entry, id=self._id_of_its_own(entry, path, ids))
+                ids.add(entry.id)
+                slug = _slug(entry.name)
+                self._seen.append((entry.id, entry.category, slug))
+                if entry.category == "class-feature":
+                    self._features.append((entry.id, slug, entry.traits, entry.license))
+                yield entry
+        if not self._seen:
             raise IngestError(self._nothing_indexed(files))
+        self._settle()
+
+    def _id_of_its_own(self, entry: Entry, path: Path, ids: set[str]) -> str:
+        """An id for an entry whose usual id an earlier entry already has.
+
+        A Foundry `_id` is unique within a pack, not across the compendium: an
+        adventure's bestiary may carry its own version of a creature under the
+        `_id` and name the rulebook's version has. Both are entries, and an
+        index keyed on the shared id would keep only the one read last.
+        """
+        self.shared_ids[entry.category] += 1
+        pack = _slug(path.parent.relative_to(self.packs_root).as_posix())
+        candidate = f"{entry.id}-{pack}"
+        n = 2
+        while candidate in ids:
+            candidate = f"{entry.id}-{pack}-{n}"
+            n += 1
+        return candidate
+
+    def late_updates(self) -> dict[str, dict[str, object]]:
+        return self._late
+
+    def _settle(self) -> None:
+        """Work out what depended on the whole pass, from what was kept of each entry."""
         granted_by: dict[str, set[str]] = {}
         for class_slug, names in self._grants.items():
             for name in names:
                 granted_by.setdefault(name, set()).add(class_slug)
-        former_names = self._former_names(entries)
-        current: set[tuple[str, str]] = set()
-        read: list[Entry] = []
-        for entry in entries:
-            names = former_names.get((entry.category, _slug(entry.name)))
+        former_names = self._former_names([(category, slug) for _, category, slug in self._seen])
+        late: dict[str, dict[str, object]] = {}
+        for entry_id, category, slug in self._seen:
+            names = former_names.get((category, slug))
             if names:
-                entry = replace(entry, former_names=names)
-            if entry.category == "class-feature":
-                classes = set(entry.traits) | granted_by.get(_slug(entry.name), set())
-                if entry.license != LICENSE_OGL:
-                    current.update((_slug(c), _slug(entry.name)) for c in classes)
-                url = self._class_page(classes)
-                if url:
-                    entry = replace(entry, source_url=url)
-            read.append(entry)
+                late[entry_id] = {"former_names": names}
+        current: set[tuple[str, str]] = set()
+        for entry_id, slug, traits, license in self._features:
+            classes = set(traits) | granted_by.get(slug, set())
+            if license != LICENSE_OGL:
+                current.update((_slug(c), slug) for c in classes)
+            url = self._class_page(classes)
+            if url:
+                late.setdefault(entry_id, {})["source_url"] = url
         self._class_features = frozenset(current)
-        return read
+        self._late = late
 
     def _nothing_indexed(self, files: int) -> str:
         if not files:
@@ -366,11 +448,11 @@ class FoundrySource(Source):
         urls = {self._link_index.url_for("class", name) for name in classes} - {None}
         return next(iter(urls)) if len(urls) == 1 else None
 
-    def _former_names(self, entries: list[Entry]) -> dict[tuple[str, str], tuple[str, ...]]:
+    def _former_names(self, names: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[str, ...]]:
         self.former_names = Counter()
         self.former_names_skipped = Counter()
         renames = self._link_index.renames() if self._link_index else {}
-        in_index = Counter((e.category, _slug(e.name)) for e in entries)
+        in_index = Counter(names)
         attached: dict[tuple[str, str], tuple[str, ...]] = {}
         for (category, current), old_names in renames.items():
             # AON and Foundry are joined by name, so the old name is only safe
@@ -402,9 +484,20 @@ class FoundrySource(Source):
         )
         return text
 
-    def _load(self, path: Path) -> list[Entry]:
+    def _load(self, path: Path, raw: bytes | OSError | None = None) -> list[Entry]:
+        """Turn one compendium file into its entries; none if it is not indexed.
+
+        Args:
+            path: The file.
+            raw: Its contents if they have been read already, or the error
+                that reading it raised. None reads the file here.
+        """
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            if raw is None:
+                raw = path.read_bytes()
+            if isinstance(raw, OSError):
+                raise raw
+            doc = json.loads(raw.decode("utf-8"))
         except OSError:
             self.skipped_files["could not be read"] += 1
             return []
