@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
+from pf_helper.ingest.foundry_docs import FoundryDocuments
 from pf_helper.ingest.sources import AonSource, FoundrySource
+from tests.test_foundry_docs import INITIATE_BELL, item, write_doc
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "foundry"
 
@@ -615,3 +617,48 @@ def test_foundry_missing_translations_include_keys_inside_other_translations(tmp
     (entry,) = source.iter_entries()
     assert entry.text == "As Emanation."
     assert source.missing_translations == {"PF2E.Shared.Emanation": 1}
+
+
+# --- @Embed (issue #24) ---
+
+BELL_UUID = "Compendium.pf2e.class-features.Item.M0UnQTqofeg1npcl"
+
+
+def _bell_implement(root: Path) -> None:
+    # equipment/bell-implement.json: the description is nothing but an embed.
+    html = f"<p>@Embed[{BELL_UUID} inline]</p>"
+    write_doc(root, "equipment", item("f0A1zqCFiUJuXc9U", "Bell Implement", html, "equipment"))
+    write_doc(root, "class-features", INITIATE_BELL)
+
+
+def test_foundry_description_that_is_only_an_embed_gets_the_embedded_text(tmp_path):
+    _bell_implement(tmp_path)
+    source = FoundrySource(tmp_path, documents=FoundryDocuments(tmp_path / "pf2e"))
+    entries = {e.name: e for e in source.iter_entries()}
+    assert entries["Bell Implement"].text == entries["Initiate Benefit (Bell)"].text
+    assert entries["Bell Implement"].text.startswith("You can use your bell implement")
+    assert source.unresolved_documents == {}
+
+
+def test_foundry_embed_without_documents_is_never_empty_text_and_is_counted(tmp_path):
+    _bell_implement(tmp_path)
+    source = FoundrySource(tmp_path)
+    list(source.iter_entries())
+    entries = {e.name: e for e in source.iter_entries()}
+    assert entries["Bell Implement"].text == "M0UnQTqofeg1npcl"
+    # Counted per pass, not added up over two.
+    assert source.unresolved_documents == {f"{BELL_UUID} (no Foundry documents to look in)": 1}
+
+
+def test_foundry_translation_missing_inside_an_embedded_document_is_counted(tmp_path):
+    html = f"<p>@Embed[{BELL_UUID} inline]</p>"
+    write_doc(tmp_path, "equipment", item("f0A1zqCFiUJuXc9U", "Bell Implement", html, "equipment"))
+    write_doc(
+        tmp_path,
+        "class-features",
+        item("M0UnQTqofeg1npcl", "Initiate Benefit (Bell)", "@Localize[PF2E.Gone]", "effect"),
+    )
+    source = FoundrySource(tmp_path, documents=FoundryDocuments(tmp_path / "pf2e"))
+    (entry,) = source.iter_entries()
+    assert entry.text == "Gone"
+    assert source.missing_translations == {"PF2E.Gone": 1}

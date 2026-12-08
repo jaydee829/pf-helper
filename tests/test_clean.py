@@ -1,4 +1,13 @@
-from pf_helper.ingest.clean import clean_text, localize_keys, missing_localize_keys
+from pathlib import Path
+
+from pf_helper.ingest.clean import (
+    CleaningNotes,
+    clean_text,
+    localize_keys,
+    missing_localize_keys,
+)
+from pf_helper.ingest.foundry_docs import FoundryDocuments
+from tests.test_foundry_docs import INITIATE_BELL, item, write_doc
 
 
 def test_uuid_with_label_keeps_label():
@@ -388,3 +397,229 @@ def test_table_cells_holding_enrichers():
         "(@Check[reflex|dc:36|basic|options:area-effect]{Reflex})</td><td>Occult</td></tr></table>"
     )
     assert clean_text(html) == "14d6 spirit (DC 36 Reflex) | Occult"
+
+
+# --- @Embed (issue #24) ---
+
+BREAK_FREE = "Compendium.pf2e.actions.Item.ZL5o9c4jV5fRwTGR"
+
+
+def _documents(tmp_path: Path, *docs: tuple[str, dict]) -> FoundryDocuments:
+    for pack, doc in docs:
+        write_doc(tmp_path, pack, doc)
+    return FoundryDocuments(tmp_path / "pf2e")
+
+
+def _break_free(tmp_path: Path) -> FoundryDocuments:
+    # actions/class/exemplar/break-free.json
+    html = (
+        "<p>You can attempt to @UUID[Compendium.pf2e.actionspf2e.Item.Escape] with a +2 "
+        "status bonus on your check, then Stride up to twice your Speed.</p>"
+    )
+    return _documents(tmp_path, ("actions", item("ZL5o9c4jV5fRwTGR", "Break Free", html)))
+
+
+def test_embed_is_replaced_by_the_cleaned_text_of_its_target(tmp_path):
+    # class-features/bands-of-imprisonment.json: the action's rules are only in the embed.
+    html = (
+        "<p><strong>Transcendence—</strong>@UUID[Compendium.pf2e.actionspf2e.Item.Break Free] "
+        '<span class="action-glyph">2</span> (transcendence)</p>\n'
+        f"<p>@Embed[{BREAK_FREE} inline]</p>"
+    )
+    notes = CleaningNotes()
+    assert clean_text(html, documents=_break_free(tmp_path), notes=notes) == (
+        "Transcendence—Break Free 2 (transcendence)\n\n"
+        "You can attempt to Escape with a +2 status bonus on your check, "
+        "then Stride up to twice your Speed."
+    )
+    assert notes.unresolved_documents == {}
+
+
+def test_description_that_is_only_an_embed_gets_the_text_through_two_levels(tmp_path):
+    # equipment/bell-implement.json embeds class-features/bell.json, which embeds its benefits.
+    bell = item(
+        "DK1LCE5pd0YCY11c",
+        "Bell",
+        "<p>Bells symbolize the power that sounds hold over others.</p>"
+        "<h3><strong>Initiate Benefit</strong></h3>"
+        "<p>@Embed[Compendium.pf2e.class-features.Item.M0UnQTqofeg1npcl inline]</p>",
+        "feat",
+        category="classfeature",
+    )
+    documents = _documents(tmp_path, ("class-features", bell), ("class-features", INITIATE_BELL))
+    html = "<p>@Embed[Compendium.pf2e.class-features.Item.DK1LCE5pd0YCY11c inline]</p>"
+    assert clean_text(html, documents=documents) == (
+        "Bells symbolize the power that sounds hold over others.\n\n"
+        "Initiate Benefit\n\n"
+        "You can use your bell implement to create three different kinds of music. "
+        "You gain the Ring Bell activity."
+    )
+
+
+def test_embed_mid_sentence_leaves_no_hole(tmp_path):
+    documents = _documents(tmp_path, ("actions", item("aaaaaaaaaaaaaaaa", "Leap", "a long jump")))
+    html = "<p>You make @Embed[Compendium.pf2e.actions.Item.aaaaaaaaaaaaaaaa inline] at once.</p>"
+    assert clean_text(html, documents=documents) == "You make a long jump at once."
+
+
+def test_embed_whose_target_is_missing_falls_back_to_a_name_and_is_noted(tmp_path):
+    documents = _break_free(tmp_path)
+    notes = CleaningNotes()
+    by_name = "Compendium.pf2e.actions.Item.Ring Bell"
+    by_id = "Compendium.pf2e.nowhere.Item.abcdefgh12345678"
+    html = f"<p>@Embed[{by_name} inline]</p><p>@Embed[{by_id} inline]{{Chime}}</p>"
+    assert clean_text(html, documents=documents, notes=notes) == "Ring Bell\n\nChime"
+    assert notes.unresolved_documents == {
+        by_name: "no such document in pack actions",
+        by_id: "no pack named nowhere",
+    }
+
+
+def test_embed_without_a_document_lookup_is_never_empty_text():
+    notes = CleaningNotes()
+    html = "<p>@Embed[Compendium.pf2e.actionspf2e.Item.Ring Bell inline]</p>"
+    assert clean_text(html, notes=notes) == "Ring Bell"
+    assert notes.unresolved_documents == {
+        "Compendium.pf2e.actionspf2e.Item.Ring Bell": "no Foundry documents to look in"
+    }
+    # With neither a label nor a name in the UUID, the id is all there is to show.
+    assert clean_text(f"<p>@Embed[{BREAK_FREE} inline]</p>") == "ZL5o9c4jV5fRwTGR"
+
+
+def test_embed_of_a_document_with_no_text_shows_its_name(tmp_path):
+    documents = _documents(
+        tmp_path, ("actions", item("ZL5o9c4jV5fRwTGR", "Break Free", "<p> </p>"))
+    )
+    notes = CleaningNotes()
+    assert clean_text(f"@Embed[{BREAK_FREE} inline]", documents=documents, notes=notes) == (
+        "Break Free"
+    )
+    assert notes.unresolved_documents == {BREAK_FREE: "the document has no text"}
+
+
+def test_document_that_embeds_itself_terminates(tmp_path):
+    loop = item("ZL5o9c4jV5fRwTGR", "Break Free", f"<p>Run.</p><p>@Embed[{BREAK_FREE} inline]</p>")
+    documents = _documents(tmp_path, ("actions", loop))
+    notes = CleaningNotes()
+    assert clean_text(f"@Embed[{BREAK_FREE} inline]", documents=documents, notes=notes) == (
+        "Run.\n\nBreak Free"
+    )
+    assert notes.unresolved_documents == {BREAK_FREE: "the document embeds itself"}
+
+
+def test_two_documents_that_embed_each_other_terminate(tmp_path):
+    one = "Compendium.pf2e.actions.Item.oneoneoneoneone1"
+    two = "Compendium.pf2e.actions.Item.twotwotwotwotwo2"
+    documents = _documents(
+        tmp_path,
+        ("actions", item("oneoneoneoneone1", "One", f"<p>First.</p>@Embed[{two} inline]")),
+        ("actions", item("twotwotwotwotwo2", "Two", f"<p>Second.</p>@Embed[{one} inline]")),
+    )
+    assert clean_text(f"@Embed[{one} inline]", documents=documents) == "First.\n\nSecond.\n\nOne"
+
+
+def test_the_same_document_may_be_embedded_twice_side_by_side(tmp_path):
+    html = f"<p>@Embed[{BREAK_FREE} inline]</p><p>@Embed[{BREAK_FREE} inline]</p>"
+    text = clean_text(html, documents=_break_free(tmp_path))
+    assert text.count("You can attempt to Escape") == 2
+
+
+def test_runaway_nesting_stops_at_a_name(tmp_path):
+    chain = [
+        (
+            "actions",
+            item(
+                f"link{n:012}",
+                f"Link {n}",
+                f"<p>{n}</p>@Embed[Compendium.pf2e.actions.Item.link{n + 1:012} inline]",
+            ),
+        )
+        for n in range(12)
+    ]
+    notes = CleaningNotes()
+    text = clean_text(
+        "@Embed[Compendium.pf2e.actions.Item.link000000000000 inline]",
+        documents=_documents(tmp_path, *chain),
+        notes=notes,
+    )
+    assert text.startswith("0\n\n1\n\n2")
+    assert "11" not in text
+    assert text.splitlines()[-1].startswith("Link ")
+    assert list(notes.unresolved_documents.values()) == ["nested too deeply"]
+
+
+def test_embed_options_reach_the_embedded_feat(tmp_path):
+    # journals/classes.json embeds feats with a header, traits and their source.
+    documents = _documents(tmp_path, ("class-features", INITIATE_BELL))
+    uuid = "Compendium.pf2e.class-features.Item.M0UnQTqofeg1npcl"
+    text = clean_text(f"@Embed[{uuid} inline header=true traits=true]", documents=documents)
+    assert text.startswith("Initiate Benefit (Bell) (Level 1)\n\nTraits thaumaturge\n\nYou can")
+    assert clean_text(f"@Embed[{uuid} inline=true]", documents=documents).startswith("You can")
+
+
+def test_embed_that_is_not_inline_carries_a_caption(tmp_path):
+    documents = _break_free(tmp_path)
+    assert clean_text(f"@Embed[{BREAK_FREE}]", documents=documents).endswith("Speed.\n\nBreak Free")
+    assert clean_text(f"@Embed[{BREAK_FREE}]{{The escape}}", documents=documents).endswith(
+        "Speed.\n\nThe escape"
+    )
+    assert clean_text(f"@Embed[{BREAK_FREE} caption=false]", documents=documents).endswith("Speed.")
+    assert clean_text(f"@Embed[uuid={BREAK_FREE} inline]", documents=documents).endswith("Speed.")
+
+
+def test_translation_missing_inside_an_embedded_document_is_noted(tmp_path):
+    documents = _documents(
+        tmp_path, ("actions", item("ZL5o9c4jV5fRwTGR", "Break Free", "@Localize[PF2E.Gone.Key]"))
+    )
+    notes = CleaningNotes()
+    assert clean_text(f"@Embed[{BREAK_FREE} inline]", documents=documents, notes=notes) == "Key"
+    assert notes.missing_translations == {"PF2E.Gone.Key"}
+
+
+def test_embed_inside_a_translation_is_resolved(tmp_path):
+    table = {"PF2E.Wrapper": f"<p>As follows.</p><p>@Embed[{BREAK_FREE} inline]</p>"}
+    text = clean_text("@Localize[PF2E.Wrapper]", table, _break_free(tmp_path))
+    assert text.startswith("As follows.\n\nYou can attempt to Escape")
+
+
+# --- @UUID that gives only an id (issue #24) ---
+
+
+def test_unlabelled_uuid_by_id_reads_as_the_document_name(tmp_path):
+    # ancestries/kholo.json ends in a link to its journal page, by id alone.
+    journal = {
+        "_id": "45SK8rdbbxvEHfMn",
+        "name": "Ancestries",
+        "pages": [{"_id": "xBV8oGvecw7abZxc", "name": "Kholo", "text": {"content": "<p>x</p>"}}],
+    }
+    documents = _documents(tmp_path, ("journals", journal))
+    uuid = (
+        "Compendium.pf2e.journals.JournalEntry.45SK8rdbbxvEHfMn.JournalEntryPage.xBV8oGvecw7abZxc"
+    )
+    assert clean_text(f"<p><em>@UUID[{uuid}]</em></p>", documents=documents) == "Kholo"
+    assert clean_text(f"@UUID[{uuid}]{{Kholo page}}", documents=documents) == "Kholo page"
+
+
+def test_unlabelled_uuid_by_id_that_cannot_be_found_is_noted(tmp_path):
+    notes = CleaningNotes()
+    uuid = "Compendium.pf2e.journals.JournalEntry.45SK8rdbbxvEHfMn"
+    assert clean_text(f"@UUID[{uuid}]", documents=_break_free(tmp_path), notes=notes) == (
+        "45SK8rdbbxvEHfMn"
+    )
+    assert notes.unresolved_documents == {uuid: "no pack named journals"}
+
+
+def test_unlabelled_uuid_by_name_needs_no_lookup(tmp_path):
+    # "Prestidigitation" is sixteen letters, as long as an id; it must not be
+    # looked up, reported or changed.
+    notes = CleaningNotes()
+    html = "@UUID[Compendium.pf2e.spells-srd.Item.Prestidigitation]"
+    assert clean_text(html, documents=_break_free(tmp_path), notes=notes) == "Prestidigitation"
+    assert clean_text(html, notes=notes) == "Prestidigitation"
+    assert notes.unresolved_documents == {}
+
+
+def test_missing_localize_keys_still_reports_without_documents():
+    assert missing_localize_keys("@Localize[A.B] @Embed[Compendium.pf2e.x.Item.Y inline]") == {
+        "A.B"
+    }

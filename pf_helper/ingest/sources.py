@@ -16,8 +16,9 @@ if TYPE_CHECKING:
     from pf_helper.ingest.aon_links import AonLinkIndex
 
 from pf_helper.ingest.aon_clean import clean_aon
-from pf_helper.ingest.clean import clean_text, missing_localize_keys
+from pf_helper.ingest.clean import CleaningNotes, clean_text
 from pf_helper.ingest.extract import extract_stats
+from pf_helper.ingest.foundry_docs import FoundryDocuments
 from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
@@ -132,7 +133,8 @@ class FoundrySource(Source):
 
     Some descriptions are only a reference into Foundry's translation files
     (`@Localize[KEY]`). Given the translation table, the reference is replaced
-    by the text it names.
+    by the text it names. Others pull in another document's text
+    (`@Embed[UUID]`); given the document lookup, that text is put in its place.
 
     Attributes:
         former_names: Former names attached in the most recent pass, per category.
@@ -141,6 +143,9 @@ class FoundrySource(Source):
             entries needed in the most recent pass (directly, or through
             another translation) and the table did not have, with how many
             entries needed each.
+        unresolved_documents: Embedded or id-only linked documents that could
+            not be resolved in the most recent pass, as "UUID (reason)", with
+            how many entries referred to each.
     """
 
     def __init__(
@@ -148,17 +153,21 @@ class FoundrySource(Source):
         root: str | Path,
         link_index: AonLinkIndex | None = None,
         translations: Mapping[str, str] | None = None,
+        documents: FoundryDocuments | None = None,
     ):
         # root is the directory that contains the `pf2e/` packs tree.
         self.packs_root = Path(root) / "pf2e"
         self._link_index = link_index
         self._translations = translations or {}
+        self._documents = documents
         self.former_names: Counter[str] = Counter()
         self.former_names_skipped: Counter[str] = Counter()
         self.missing_translations: Counter[str] = Counter()
+        self.unresolved_documents: Counter[str] = Counter()
 
     def iter_entries(self) -> Iterator[Entry]:
         self.missing_translations = Counter()
+        self.unresolved_documents = Counter()
         entries = []
         for path in sorted(self.packs_root.rglob("*.json")):
             if path.name == "_folders.json":
@@ -213,7 +222,12 @@ class FoundrySource(Source):
         system = doc.get("system", {})
         html = (system.get("description") or {}).get("value", "")
         name = doc["name"]
-        self.missing_translations.update(missing_localize_keys(html, self._translations))
+        notes = CleaningNotes()
+        text = clean_text(html, self._translations, self._documents, notes)
+        self.missing_translations.update(notes.missing_translations)
+        self.unresolved_documents.update(
+            f"{uuid} ({reason})" for uuid, reason in notes.unresolved_documents.items()
+        )
         exact = self._link_index.url_for(category, name) if self._link_index else None
         source_url = exact or f"https://2e.aonprd.com/Search.aspx?q={quote_plus(name)}"
         return Entry(
@@ -228,7 +242,7 @@ class FoundrySource(Source):
             level=_extract_level(system),
             source_book=_extract_source(system),
             license=_extract_license(system),
-            text=clean_text(html, self._translations),
+            text=text,
             raw_json=json.dumps(doc, separators=(",", ":")),
             stats=extract_stats(category, system),
             source_url=source_url,

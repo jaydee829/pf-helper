@@ -21,6 +21,7 @@ from tempfile import TemporaryDirectory
 
 from pf_helper.config import Config
 from pf_helper.ingest.aon_links import AON_LINK_CATEGORIES, build_link_index
+from pf_helper.ingest.foundry_docs import load_documents
 from pf_helper.ingest.foundry_lang import lang_dir, load_translations
 from pf_helper.ingest.sources import (
     AON_CATEGORIES,
@@ -286,7 +287,8 @@ def _run_ingest(cfg: Config, refresh: bool) -> None:
             f"No Foundry translation files found in {lang_dir(cfg.foundry_dir)}; "
             "descriptions that refer to them will carry the reference's name, not its text."
         )
-    foundry = FoundrySource(cfg.foundry_packs_root, link_index, translations)
+    documents = load_documents(cfg.foundry_dir)
+    foundry = FoundrySource(cfg.foundry_packs_root, link_index, translations, documents)
     aon = AonSource(cfg.aon_dir, link_index)
     pointers = PointerReport()
     try:
@@ -316,6 +318,7 @@ def _run_ingest(cfg: Config, refresh: bool) -> None:
 # A clone with no translation files misses every key; the build log needs the
 # count and a sample, not the whole list.
 _MISSING_TRANSLATIONS_SHOWN = 10
+_UNRESOLVED_SHOWN = 10
 
 
 def foundry_report_lines(source: FoundrySource) -> list[str]:
@@ -326,7 +329,8 @@ def foundry_report_lines(source: FoundrySource) -> list[str]:
 
     Returns:
         Lines to print after a build: translation references with no text,
-        then the former names attached. Empty when there is nothing to say.
+        references to other documents that could not be resolved, then the
+        former names attached. Empty when there is nothing to say.
     """
     lines: list[str] = []
     missing = source.missing_translations
@@ -340,6 +344,17 @@ def foundry_report_lines(source: FoundrySource) -> list[str]:
         lines += [f"  {key}" for key in shown]
         if len(missing) > len(shown):
             lines.append(f"  ... and {len(missing) - len(shown)} more")
+    unresolved = source.unresolved_documents
+    if unresolved:
+        uses = sum(unresolved.values())
+        lines.append(
+            f"Could not resolve {uses} reference{'s' if uses != 1 else ''} to other Foundry "
+            "documents in descriptions (indexed under the document's name or id):"
+        )
+        shown = sorted(unresolved)[:_UNRESOLVED_SHOWN]
+        lines += [f"  {reference}" for reference in shown]
+        if len(unresolved) > len(shown):
+            lines.append(f"  ... and {len(unresolved) - len(shown)} more")
     if source.former_names:
         lines.append(
             f"Attached {sum(source.former_names.values())} former names to Foundry entries:"
