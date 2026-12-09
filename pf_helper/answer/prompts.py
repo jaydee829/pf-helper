@@ -13,12 +13,16 @@ from collections.abc import Sequence
 
 from pf_helper.models import EntryDetail
 
-# Characters of one entry's text a single-shot prompt carries; the stat header
-# comes on top and is never cut. Measured on the 2026-12 index: 1,500 cut the
-# text of about 2,400 entries (creatures apart), 6,000 cuts about 80, nearly all
-# long rules chapters, and it cuts into the rules part of 2 creatures in 6,564.
-# Six entries at the cap are about 9,000 tokens.
-ENTRY_TEXT_BUDGET = 6000
+# Characters of one entry's text that a single-shot prompt carries; the stat
+# header comes on top and is never cut. A creature's text is its statblock and
+# then its lore, so the budget is set by how many statblocks it cuts into.
+# Measured in 2026-12 on the text of all 6,570 creatures: 1,500 cuts into the
+# statblock of 2,814, 4,000 of 144, 6,000 of 33 and 8,000 of 2. Of every other
+# kind of entry about 1,700 are longer than 1,500 and about 40 longer than
+# 8,000, nearly all of them rules chapters. Few prompts come near the cap: the
+# median creature is 2,086 characters and the median entry 364, and six entries
+# at the cap are about 12,000 tokens.
+ENTRY_TEXT_BUDGET = 8000
 
 _CUT_NOTE = "[Entry cut short here. The rest is on its AON page.]"
 
