@@ -8,6 +8,10 @@ Five more are GM reference tools that need no index (`dc_by_level`,
 books' tables and a dice roller, from `pf_helper.gm`.
 The server performs no LLM calls — Claude reasons over what these return.
 
+Three prompts, which a client offers its user to pick: `encounter_prep`,
+`session_prep` and `build_plan`. Each is an instruction that walks the model
+through a planning task with the tools; their text is in `pf_helper.mcp_prompts`.
+
 It serves over stdio by default, for a client on the same machine, or over
 HTTP behind a bearer token, for clients elsewhere (`main`, `build_http_app`).
 """
@@ -19,14 +23,17 @@ import logging
 import os
 import sys
 import threading
-from collections.abc import Mapping, Sequence
-from typing import NoReturn
+from collections.abc import Callable, Mapping, Sequence
+from typing import Annotated, NoReturn
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS
+from pydantic import Field
 
-from pf_helper import gm
+from pf_helper import gm, mcp_prompts
 from pf_helper.attribution import SERVER_INSTRUCTIONS
 from pf_helper.config import Config
 from pf_helper.gm import DCResult, EarnIncome, EncounterReport, GMInputError, RollResult, Treasure
@@ -423,6 +430,75 @@ def roll(expression: str, fortune: str | None = None) -> RollResult:
         return gm.roll(expression, fortune=_given(fortune))
     except GMInputError as exc:
         raise ToolError(str(exc)) from exc
+
+
+# Prompt arguments are all text: that is how the protocol sends them, whatever a
+# client's form looks like. The builders read and check them.
+_PartyLevel = Annotated[str, Field(description="The characters' level, 1 to 20.")]
+_PartySize = Annotated[str, Field(description="How many characters are in the party (default 4).")]
+
+
+def _prompt_text(build: Callable[..., str], *arguments: str) -> str:
+    """Render a prompt, turning a refused argument into an error the client shows.
+
+    Raises:
+        MCPError: An argument cannot be used. The SDK passes this error to the
+            client with its message; any other exception it replaces with
+            "Error rendering prompt", which would not tell the user what to fix.
+    """
+    try:
+        return build(*arguments)
+    except mcp_prompts.PromptArgumentError as exc:
+        raise MCPError(INVALID_PARAMS, str(exc)) from exc
+
+
+@mcp.prompt(title="Prepare an encounter")
+def encounter_prep(
+    party_level: _PartyLevel,
+    party_size: _PartySize = mcp_prompts.DEFAULT_PARTY_SIZE,
+    threat: Annotated[
+        str,
+        Field(description="trivial, low, moderate, severe or extreme (default moderate)."),
+    ] = mcp_prompts.DEFAULT_THREAT,
+    theme: Annotated[
+        str, Field(description="Optional theme or terrain, e.g. undead in a flooded crypt.")
+    ] = "",
+) -> str:
+    """Build a Pathfinder 2e encounter for a party: XP budget, creatures and
+    hazards of the right levels, the total checked against the budget, and the
+    statistics of what was chosen, all from the rules index."""
+    return _prompt_text(mcp_prompts.encounter_prep, party_level, party_size, threat, theme)
+
+
+@mcp.prompt(title="Prepare a session")
+def session_prep(
+    party_level: _PartyLevel,
+    description: Annotated[
+        str, Field(description="What the session is about, in a sentence or two.")
+    ],
+    party_size: _PartySize = mcp_prompts.DEFAULT_PARTY_SIZE,
+) -> str:
+    """Prepare a Pathfinder 2e session: budgeted encounters, treasure for the
+    level, skill-challenge DCs, and the conditions and rules to keep at hand,
+    all from the rules index."""
+    return _prompt_text(mcp_prompts.session_prep, party_level, description, party_size)
+
+
+@mcp.prompt(title="Plan a character build")
+def build_plan(
+    class_name: Annotated[str, Field(description="The character's class, e.g. fighter.")],
+    level: Annotated[str, Field(description="The level to plan up to, 1 to 20.")],
+    concept: Annotated[
+        str, Field(description="What the character should be, e.g. shield-wall bodyguard.")
+    ],
+    ancestry: Annotated[
+        str, Field(description="Optional ancestry, e.g. dwarf. Leave blank to have one proposed.")
+    ] = "",
+) -> str:
+    """Plan a Pathfinder 2e character level by level from a concept, choosing
+    only from the feats and spells the rules index lists as legal for the
+    class and level, with their prerequisites."""
+    return _prompt_text(mcp_prompts.build_plan, class_name, level, concept, ancestry)
 
 
 def _require_index(cfg: Config) -> None:
