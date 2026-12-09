@@ -120,24 +120,39 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def prerequisites(system: object) -> tuple[str, ...]:
+    """What a feat asks of a character before it can be taken.
+
+    Args:
+        system: The feat document's `system` data.
+
+    Returns:
+        Each prerequisite as the compendium words it ("trained in Athletics",
+        "Shield Block"), on one line. Empty when the feat has none.
+    """
+    listed = _get(system, "prerequisites", "value")
+    found: list[str] = []
+    for item in listed if isinstance(listed, list) else []:
+        value = _get(item, "value")
+        # One in the compendium is broken over two lines.
+        text = " ".join(value.split()) if isinstance(value, str) else ""
+        if text:
+            found.append(text)
+    return tuple(found)
+
+
 def _feat_details(system: object) -> dict[str, object]:
     rarity = _get(system, "traits", "rarity")
     traits = _get(system, "traits", "value")
     listed = [t for t in (traits if isinstance(traits, list) else []) if isinstance(t, str)]
     if isinstance(rarity, str) and rarity and rarity != "common":
         listed.insert(0, rarity)
-    prerequisites = _get(system, "prerequisites", "value")
-    wanted = [
-        p["value"]
-        for p in (prerequisites if isinstance(prerequisites, list) else [])
-        if isinstance(p, Mapping) and isinstance(p.get("value"), str) and p["value"]
-    ]
     level = _get(system, "level", "value")
     return {
         "category": _get(system, "category"),
         "level": level if isinstance(level, int) else None,
         "traits": tuple(listed),
-        "prerequisites": tuple(wanted),
+        "prerequisites": prerequisites(system),
         "publication": _text(_get(system, "publication", "title")),
     }
 

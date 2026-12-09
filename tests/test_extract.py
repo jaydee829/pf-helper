@@ -52,6 +52,33 @@ def test_feat_activity_symbol():
     assert stats["Activity"] == "one action"
 
 
+def test_feat_header_states_its_prerequisites():
+    # Cut down from feats/class/champion/level-4/aura-of-courage.json. Joined
+    # as Archives of Nethys joins them ("Strength 14; Constitution 14"): one
+    # prerequisite may itself hold a comma.
+    system = {
+        "actionType": {"value": "passive"},
+        "actions": {"value": None},
+        "category": "class",
+        "level": {"value": 4},
+        "prerequisites": {"value": [{"value": "champion's aura"}, {"value": "holy"}]},
+        "traits": {"rarity": "common", "value": ["champion"]},
+    }
+    assert extract_stats("feat", system) == (
+        ("Level", "4"),
+        ("Activity", "passive"),
+        ("Prerequisites", "champion's aura; holy"),
+    )
+
+
+def test_feat_without_prerequisites_has_no_such_line():
+    # feats/class/champion/level-2/divine-grace.json has the empty list. The
+    # other shapes are not in the data; one that turned up must not stop a build.
+    for prerequisites in ({"value": []}, None, [], {"value": [{"value": ""}, {"value": 3}, 3]}):
+        system = {"level": {"value": 2}, "prerequisites": prerequisites}
+        assert extract_stats("feat", system) == (("Level", "2"),)
+
+
 def test_action_reaction():
     system = {
         "actionType": {"value": "reaction"},
