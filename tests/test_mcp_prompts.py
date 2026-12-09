@@ -13,10 +13,6 @@ from pf_helper import mcp_prompts
 from pf_helper import server as srv
 from pf_helper.models import Category
 
-# Tools of issue #44, which the prompts name before that issue is merged. Once
-# they are registered they are also found by `_registered_tools`.
-PLANNED_TOOLS = {"dc_by_level", "encounter_budget", "treasure_by_level", "earn_income", "roll"}
-
 ENCOUNTER = {"party_level": "5", "party_size": "4", "threat": "moderate", "theme": "swamp ruins"}
 SESSION = {"party_level": "5", "party_size": "4", "description": "a heist in a flooded vault"}
 BUILD = {
@@ -89,7 +85,7 @@ async def test_a_prompt_names_only_tools_and_arguments_that_exist(name):
         match = _MENTION.fullmatch(mention)
         assert match, f"`{mention}` is neither a tool name nor a call of one"
         tool, call = match.groups()
-        assert tool in tools or tool in PLANNED_TOOLS, f"`{mention}` names an unknown tool"
+        assert tool in tools, f"`{mention}` names an unknown tool"
         if call is None:
             continue
         # A planned tool's arguments are not known here, so none may be spelt out.

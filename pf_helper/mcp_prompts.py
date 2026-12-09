@@ -7,7 +7,7 @@ content. They tell the model to take every number from a tool result.
 
 In the text, backticks are kept for tool names and tool calls, so that a test
 can check each one against the tools the server has. Besides the retrieval
-tools the prompts name the calculators of issue #44 (`dc_by_level`,
+tools the prompts name the GM reference tools (`dc_by_level`,
 `encounter_budget`, `treasure_by_level`) by name only, without arguments.
 
 The builders are plain functions so they can be tested without a server;

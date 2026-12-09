@@ -1,8 +1,11 @@
 """MCP server (MCPServer, mcp 2.x) exposing PF2e retrieval tools.
 
-Three tools: `search` (lean ranked hits for a text, with filters),
+Three retrieval tools: `search` (lean ranked hits for a text, with filters),
 `list_entries` (every entry of a category or that meets the filters, without
 text) and `get_entry` (full detail, by the id of a hit or by name).
+Five more are GM reference tools that need no index (`dc_by_level`,
+`encounter_budget`, `treasure_by_level`, `earn_income`, `roll`): lookups in the
+books' tables and a dice roller, from `pf_helper.gm`.
 The server performs no LLM calls — Claude reasons over what these return.
 
 Three prompts, which a client offers its user to pick: `encounter_prep`,
@@ -30,9 +33,10 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS
 from pydantic import Field
 
-from pf_helper import mcp_prompts
+from pf_helper import gm, mcp_prompts
 from pf_helper.attribution import SERVER_INSTRUCTIONS
 from pf_helper.config import Config
+from pf_helper.gm import DCResult, EarnIncome, EncounterReport, GMInputError, RollResult, Treasure
 from pf_helper.http_auth import (
     ASGIApp,
     BearerTokenMiddleware,
@@ -255,6 +259,177 @@ def get_entry(
         return r.get_by_id(id)
     cat = str(category) if category is not None else None
     return r.get(name, category=cat)
+
+
+# The GM reference tools below are arithmetic over tables printed in the books
+# (`pf_helper.gm`). They never touch the retriever, so they answer when the
+# rules index is missing or unusable.
+
+
+def _given(value: str | None) -> str | None:
+    """A text argument, or None for a client's blank placeholder."""
+    return value if value and value.strip() else None
+
+
+@mcp.tool()
+def dc_by_level(
+    level: int | None = None,
+    spell_rank: int | None = None,
+    proficiency: str | None = None,
+    adjustment: str | None = None,
+) -> DCResult:
+    """Look up a Pathfinder 2e difficulty class from the GM Core tables. Use
+    this rather than recalling a DC. Give exactly one of:
+    `level` (0 to 25): the level-based DC for something that has a level, e.g.
+    Recall Knowledge about a creature, Earn Income at a task level, identifying
+    an item;
+    `spell_rank` (1 to 10): the DC for a check about a spell of that rank
+    (Identify a Spell, Learn a Spell);
+    `proficiency` ("untrained", "trained", "expert", "master", "legendary"):
+    the simple DC for a task with no level.
+    `adjustment` changes a level or spell-rank DC. It is a difficulty
+    ("incredibly easy" -10, "very easy" -5, "easy" -2, "hard" +2, "very hard"
+    +5, "incredibly hard" +10) or the rarity of the subject ("uncommon" counts
+    as hard, "rare" as very hard, "unique" as incredibly hard). A simple DC
+    takes none.
+    Returns `dc`, the DC to use, with `base_dc` and `modifier` showing how it
+    was reached. Needs no rules index.
+    `citations` names the rule and book each number comes from, with its
+    Archives of Nethys page; cite it when you answer."""
+    proficiency, adjustment = _given(proficiency), _given(adjustment)
+    if sum(arg is not None for arg in (level, spell_rank, proficiency)) != 1:
+        raise ToolError("Give exactly one of `level`, `spell_rank` or `proficiency`.")
+    try:
+        if level is not None:
+            return gm.dc_by_level(level, adjustment)
+        if spell_rank is not None:
+            return gm.dc_by_spell_rank(spell_rank, adjustment)
+        if adjustment is not None:
+            raise ToolError(
+                "A simple DC takes no `adjustment`: pick the proficiency rank that fits "
+                "the task, or use `level` for a DC that can be adjusted."
+            )
+        return gm.simple_dc(proficiency)
+    except GMInputError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
+def encounter_budget(
+    party_size: int = 4,
+    party_level: int | None = None,
+    creature_levels: list[int] | None = None,
+    simple_hazard_levels: list[int] | None = None,
+    complex_hazard_levels: list[int] | None = None,
+) -> EncounterReport:
+    """Budget or check a Pathfinder 2e combat encounter with the GM Core
+    encounter-building tables. Use this rather than recalling XP values.
+    With `party_size` alone (default 4) it returns `budget`: the XP budget of
+    each threat level (trivial, low, moderate, severe, extreme) for a party of
+    that size.
+    To check an encounter, also give `party_level` (1 to 20) and the level of
+    each creature in `creature_levels`, one number per creature (four level-1
+    creatures are [1, 1, 1, 1]); hazards go in `simple_hazard_levels` and
+    `complex_hazard_levels`. `evaluation` then has the XP of each one, the
+    `total_xp` (also what each character earns), and `threat`: the highest
+    threat level whose budget the total reaches.
+    A creature or hazard more than 4 levels above or below the party has no XP
+    in the rules: it is listed with `xp` null, left out of the total and
+    explained in `evaluation.notes`. Pass those notes on; do not estimate a
+    figure. `threat` is null when one is that far above the party.
+    This does not find creatures. To pick them, use `list_entries` with
+    `category="creature"` and a level range, then check the levels here.
+    Needs no rules index.
+    `citations` names the rule and book each number comes from, with its
+    Archives of Nethys page; cite it when you answer."""
+    levels = (creature_levels, simple_hazard_levels, complex_hazard_levels)
+    try:
+        budget = gm.encounter_budget(party_size)
+        if not any(levels):
+            if party_level is not None:
+                # Unused without an encounter, but a level no party can have is
+                # still a mistake the caller should hear about.
+                gm.creature_xp(party_level, party_level)
+            return EncounterReport(budget=budget)
+        if party_level is None:
+            raise ToolError("Give `party_level` to check creatures or hazards against the budget.")
+        evaluation = gm.evaluate_encounter(
+            party_size,
+            party_level,
+            creature_levels or (),
+            simple_hazard_levels=simple_hazard_levels or (),
+            complex_hazard_levels=complex_hazard_levels or (),
+        )
+    except GMInputError as exc:
+        raise ToolError(str(exc)) from exc
+    return EncounterReport(budget=budget, evaluation=evaluation)
+
+
+@mcp.tool()
+def treasure_by_level(level: int, party_size: int = 4) -> Treasure:
+    """Look up the treasure a Pathfinder 2e party should find over one level,
+    from GM Core's Party Treasure by Level table. Use this rather than
+    recalling the table.
+    `level` is the party's level, 1 to 20. The row is for a party of four:
+    `total_value_gp`, the `permanent_items` and `consumables` to hand out (how
+    many of each item level), `currency_gp`, and
+    `currency_per_additional_pc_gp`.
+    With another `party_size`, `party_currency_gp` is the currency for that
+    party and `party_size_note` says how the items change; the item lists and
+    the total stay those for four.
+    All amounts are in gold pieces. Needs no rules index.
+    `citations` names the rule and book each number comes from, with its
+    Archives of Nethys page; cite it when you answer."""
+    try:
+        return gm.treasure_by_level(level, party_size)
+    except GMInputError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
+def earn_income(task_level: int) -> EarnIncome:
+    """Look up what a day of the Earn Income downtime activity pays in
+    Pathfinder 2e, from Player Core's Income Earned table. Use this rather
+    than recalling the table.
+    `task_level` is the level of the task, 0 to 20; the GM sets it, usually no
+    higher than the settlement's level.
+    Returns the task's `dc` and the income per day: `success` and
+    `critical_success` by the character's proficiency rank in the skill
+    (trained, expert, master, legendary), and `failure`, which is the same for
+    every rank. A critical success pays the next task level's income. Each
+    amount has `text` as the book prints it ("1 gp, 5 sp") and `cp`, the same
+    in copper pieces; multiply by the days worked.
+    Needs no rules index.
+    `citations` names the rule and book each number comes from, with its
+    Archives of Nethys page; cite it when you answer."""
+    try:
+        return gm.earn_income(task_level)
+    except GMInputError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
+def roll(expression: str, fortune: str | None = None) -> RollResult:
+    """Roll dice. Use this whenever a roll is asked for: do not make up a
+    result.
+    `expression` is dice and whole numbers joined by + or -: "1d20+7",
+    "2d6 + 1d4 - 1", "d20". After a dice term, "kh" or "kl" and a number keeps
+    only the highest or lowest dice: "4d6kh3" rolls four d6 and counts the
+    best three. Spaces and case do not matter. Limits: 100 dice per term, dice
+    of 2 to 1000 sides, 20 terms.
+    `fortune` is "fortune" (roll the d20 twice, keep the higher) or
+    "misfortune" (keep the lower), for an effect with that trait; the
+    expression must then have exactly one d20. The two cancel out, so when
+    both apply leave it unset.
+    Returns `total`; `dice`, with every die rolled in `rolls` and the ones
+    that counted in `kept`; and `modifier`, the sum of the plain numbers. Show
+    the dice with the total. A new call is a new roll.
+    Needs no rules index. `citations` is empty for a plain roll and names the
+    fortune or misfortune rule when one was used."""
+    try:
+        return gm.roll(expression, fortune=_given(fortune))
+    except GMInputError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 # Prompt arguments are all text: that is how the protocol sends them, whatever a
