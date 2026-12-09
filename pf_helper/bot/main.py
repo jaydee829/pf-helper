@@ -680,13 +680,54 @@ async def on_tree_error(
     await _reply_privately(interaction, _COMMAND_FAILED)
 
 
+async def _remove_guild_copies(tree: app_commands.CommandTree) -> None:
+    """Remove the commands that an earlier start registered in single guilds.
+
+    A start with a guild id leaves that guild its own copy of every command, as the
+    commands were that day. Discord offers the copy beside the global command, and the
+    copy still reaches the bot, so whoever picks it gets today's command without the
+    options added since and nothing says why.
+
+    Nothing here stops the bot: the global commands are already registered, and a
+    guild that refuses is logged and left. It costs one request for the guilds and
+    one per guild at each start, which suits a bot in a handful of servers.
+
+    Args:
+        tree: The bot's command tree, holding no guild commands of its own.
+    """
+    try:
+        async for guild in tree.client.fetch_guilds(limit=None, with_counts=False):
+            await _remove_guild_copy(tree, guild)
+    except discord.HTTPException as exc:
+        _log.warning("could not look for old guild commands: %s", exc)
+
+
+async def _remove_guild_copy(tree: app_commands.CommandTree, guild: discord.abc.Snowflake) -> None:
+    """Remove one guild's own commands, if it has any; a refusal is logged and left."""
+    try:
+        old = await tree.fetch_commands(guild=guild)
+        if not old:
+            return
+        # The tree holds nothing for the guild, so this sync sends an empty list.
+        await tree.sync(guild=guild)
+    except discord.HTTPException as exc:
+        _log.warning("could not remove the old guild commands of guild %s: %s", guild.id, exc)
+        return
+    _log.info(
+        "removed old guild commands from guild %s: %s",
+        guild.id,
+        ", ".join(sorted(c.name for c in old)),
+    )
+
+
 async def _sync_commands(tree: app_commands.CommandTree, guild_id: int | None) -> None:
     """Register the slash commands with Discord: in one guild if given, else globally.
 
     With a guild, the global registration is emptied as well. A start without a guild id
     leaves global commands at Discord, and beside the guild's copies they would show
     every command twice. This costs one more request per start, and it is the same
-    request whether or not there was anything to remove.
+    request whether or not there was anything to remove. Without a guild, the same is
+    done the other way round: see `_remove_guild_copies`.
 
     Args:
         tree: The bot's command tree, with the commands defined as global ones.
@@ -694,6 +735,7 @@ async def _sync_commands(tree: app_commands.CommandTree, guild_id: int | None) -
     """
     if guild_id is None:
         await tree.sync()
+        await _remove_guild_copies(tree)
         return
     guild = discord.Object(id=guild_id)
     tree.copy_global_to(guild=guild)
