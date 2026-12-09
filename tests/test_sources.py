@@ -147,6 +147,28 @@ def test_foundry_entry_without_a_license_is_unknown():
     assert cond.license is None
 
 
+def test_foundry_rarity_is_a_trait_unless_common(tmp_path):
+    # Foundry keeps rarity beside the traits, not among them; left there, "uncommon
+    # dwarf feats" finds nothing (#101).
+    pack = tmp_path / "pf2e" / "feats"
+    pack.mkdir(parents=True)
+    for i, rarity in enumerate(["uncommon", "common", "rare", None, 7]):
+        doc = {
+            "_id": f"id{i}",
+            "name": f"Feat {i}",
+            "type": "feat",
+            "system": {"traits": {"rarity": rarity, "value": ["dwarf"]}},
+        }
+        (pack / f"feat-{i}.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert [e.traits for e in FoundrySource(tmp_path).iter_entries()] == [
+        ("uncommon", "dwarf"),
+        ("dwarf",),
+        ("rare", "dwarf"),
+        ("dwarf",),
+        ("dwarf",),
+    ]
+
+
 def test_foundry_unrecognised_license_value_is_unknown(tmp_path):
     pack = tmp_path / "pf2e" / "feats"
     pack.mkdir(parents=True)

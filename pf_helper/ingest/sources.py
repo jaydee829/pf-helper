@@ -596,7 +596,7 @@ class FoundrySource(Source):
                 id=f"{category}:{_slug(doc['name'])}-{doc['_id']}",
                 name=doc["name"],
                 category=category,
-                traits=tuple((system.get("traits") or {}).get("value") or []),
+                traits=_extract_traits(system),
                 level=_extract_level(system),
                 source_book=_extract_source(system),
                 license=_extract_license(system),
@@ -916,6 +916,21 @@ def _extract_source(system: dict) -> str | None:
         return pub["title"]
     src = system.get("source") or {}
     return src.get("value") or None
+
+
+def _extract_traits(system: dict) -> tuple[str, ...]:
+    """An entry's traits, led by its rarity when that is not common.
+
+    Foundry keeps rarity beside the traits. Archives of Nethys lists it among
+    them, and so does a printed statblock; a search for uncommon entries looks
+    for it there.
+    """
+    block = system.get("traits") or {}
+    traits = [t for t in block.get("value") or [] if isinstance(t, str)]
+    rarity = block.get("rarity")
+    if isinstance(rarity, str) and rarity and rarity != "common" and rarity not in traits:
+        traits.insert(0, rarity)
+    return tuple(traits)
 
 
 def _extract_license(system: dict) -> str | None:
