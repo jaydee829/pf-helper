@@ -19,6 +19,7 @@ from pf_helper.models import (
     LICENSE_OGL,
     LICENSE_ORC,
     NO_FILTERS,
+    PREREQUISITES_LABEL,
     Category,
     Entry,
     Filters,
@@ -506,6 +507,31 @@ def row_remastered_in(row: sqlite3.Row) -> RemasteredIn | None:
         return None
 
 
+def row_prerequisites(row: sqlite3.Row) -> str | None:
+    """What an entry row's header says must be had first, if it says so.
+
+    Returns:
+        The prerequisites as the header words them, or None when the entry
+        has none, the index was built before headers stated them, or the
+        stored header cannot be read.
+    """
+    if "stats_json" not in row.keys():
+        return None
+    stored = row["stats_json"] or ""
+    # Most rows of a listing are not feats with prerequisites; those are told
+    # apart without parsing a header that for a creature runs to a dozen lines.
+    if PREREQUISITES_LABEL not in stored:
+        return None
+    try:
+        pairs = json.loads(stored)
+    except ValueError:
+        return None
+    for pair in pairs if isinstance(pairs, list) else []:
+        if isinstance(pair, list) and len(pair) == 2 and pair[0] == PREREQUISITES_LABEL:
+            return pair[1] if isinstance(pair[1], str) and pair[1] else None
+    return None
+
+
 class _Where(NamedTuple):
     """Conditions on the ``entries`` table, aliased ``e``, ready to add to a WHERE clause.
 
@@ -575,8 +601,9 @@ def list_entries(
     Returns:
         Entry rows by level (entries with none first), then by name, then in
         the order they were indexed. They have what a listing shows (id, name,
-        category, level, traits, source_book, source_url, and license where
-        the index has it) and none of the text.
+        category, level, traits, source_book, source_url, license where the
+        index has it, and the header as stored, for `row_prerequisites`) and
+        none of the text.
     """
     if limit <= 0:
         return []
@@ -592,12 +619,24 @@ def list_entries(
             [*where.params, limit, max(offset, 0)],
         )
     ]
+    # The header is in no index. It is read here, for the rows of the page
+    # alone, and never above, where it would be read for every candidate.
     columns = [c for c in _columns(conn, "entries") if c in _LISTED_COLUMNS]
     return _fetch_in_order(conn, rowids, columns)
 
 
 _LISTED_COLUMNS = frozenset(
-    {"id", "name", "category", "level", "traits", "source_book", "source_url", "license"}
+    {
+        "id",
+        "name",
+        "category",
+        "level",
+        "traits",
+        "source_book",
+        "source_url",
+        "license",
+        "stats_json",
+    }
 )
 
 

@@ -701,6 +701,56 @@ def test_list_embed_always_has_room_for_a_whole_page():
     assert unlinked.description.startswith("- **Spell 0** · spell")
 
 
+def test_list_embed_closes_a_feat_s_line_with_its_prerequisites():
+    # Whoever is choosing a feat needs to know whether they can take it (#45).
+    listing = _listing(
+        2,
+        2,
+        category="feat",
+        level=4,
+        traits=["champion"],
+        source_book="Pathfinder Player Core 2",
+        prerequisites="champion's aura; holy",
+    )
+    lines = list_embed(listing).description.splitlines()
+    assert lines[0] == (
+        "- [Spell 0](https://2e.aonprd.com/Spells.aspx?ID=1) · feat · level 4 · champion"
+        " · Pathfinder Player Core 2 · requires champion's aura; holy"
+    )
+    # The longest in the compendium (staff-acrobat-dedication.json) is shown whole.
+    longest = (
+        "Dexterity +3; trained in Acrobatics; trained in Athletics; trained with at least "
+        "one of the following weapons: staff, bo staff, halfling sling staff, or any weapon "
+        'in the spear or polearm group (referred to in this archetype as "your staff")'
+    )
+    page = list_embed(_listing(LIST_PAGE_SIZE, 31687, category="feat", prerequisites=longest))
+    assert page.description.count(f" · requires {longest}\n") == LIST_PAGE_SIZE
+    assert len(page.description) <= 4096
+
+
+def test_list_embed_with_prerequisites_still_has_room_for_a_whole_page():
+    # Every other part of every line as long as it can be: the prerequisites
+    # are then cut short, and no line is dropped to make room for them.
+    worst = _listing(
+        LIST_PAGE_SIZE,
+        31687,
+        offset=31670,
+        name="N" * 300,
+        category="familiar-ability",
+        level=-1,
+        license="ORC",
+        traits=[f"trait-number-{i}" for i in range(40)],
+        source_book="B" * 300,
+        source_url="https://2e.aonprd.com/" + "u" * 98,
+        prerequisites="trained in " + "P" * 300,
+    )
+    embed = list_embed(worst)
+    lines = [line for line in embed.description.splitlines() if line.startswith("- [")]
+    assert len(lines) == LIST_PAGE_SIZE
+    assert all(" · requires trained in PPP" in line and line.endswith("...") for line in lines)
+    assert len(embed.description) <= 4096 and len(embed) <= 6000
+
+
 def test_list_embed_for_nothing_says_whether_it_is_the_filters_or_the_page():
     nothing = list_embed(_listing(0, 0))
     assert nothing.title == "No matches" and "filters" in nothing.description

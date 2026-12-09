@@ -231,6 +231,19 @@ class EntrySummary(BaseModel):
         default=None, description="'ORC' (Remaster), 'OGL' (legacy), or null when unknown"
     )
     source_url: str = Field(default="", description="AON page link for this entry")
+    prerequisites: str | None = Field(
+        default=None,
+        description=(
+            "What a character must have before taking this (a feat's prerequisites: "
+            "'trained in Athletics; Shield Block'), with '; ' between them. null when "
+            "the entry asks for nothing, or the index was built before this was recorded."
+        ),
+    )
+
+
+# The header label under which a feat states its prerequisites: written by the
+# ingest, and read back for a listing's rows.
+PREREQUISITES_LABEL = "Prerequisites"
 
 
 class EntryList(BaseModel):

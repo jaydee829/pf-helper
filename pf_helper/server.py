@@ -194,9 +194,15 @@ def list_entries(
     book. Give at least one of `category`, `min_level`, `max_level`, `traits`
     and `source`; they mean what they mean in `search`, and an entry has to
     meet all of those given.
+    For planning a character: a class's feats have the class as a trait
+    (`category="feat"`, `traits=["champion"]`, `max_level=6`), and a spell has
+    its traditions as traits (`category="spell"`, `traits=["primal"]`,
+    `min_level=3`, `max_level=3` for the rank-3 primal spells). Focus spells
+    and rituals belong to no tradition.
     Returns `result`, the entries (name, category, level, traits, source_book,
     id; none of their text) ordered by level and then by name, and `total`,
-    how many there are in all.
+    how many there are in all. A feat's entry also has `prerequisites`, what a
+    character must have to take it; it is null for a feat that asks for nothing.
     `limit` is at most 50; a larger value is treated as 50. When `total` is
     more than the entries you have, call again with `offset` set to the number
     of entries you already have.

@@ -183,6 +183,7 @@ class Fts5Retriever(Retriever):
                 source_book=row["source_book"],
                 license=db.row_license(row),
                 source_url=row["source_url"],
+                prerequisites=db.row_prerequisites(row),
             )
             for row in rows
         ]

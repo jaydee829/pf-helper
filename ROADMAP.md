@@ -133,7 +133,7 @@ the Phase 4 planning features build on.
 | #13 | ✅ Done (PRs #71, #98). FTS quality: bm25 name weighting, `snippet()` excerpts, AND-first matching, drop `raw_json` from hits; the entry a question names ranks first |
 | #14 | ✅ Done (PR #100). Structured filters (level/traits/source), traits in hits, pagination with a total, `list_entries` browse tool. |
 | #101 | ✅ Done (PR #105). Rarity is a trait on Foundry entries too, so "uncommon dwarf feats" can be filtered |
-| #45 | Character build planning: prerequisites + spell-tradition columns, browse by class/tradition/level |
+| #45 | ✅ Done (PR #110). Character build planning as single `list_entries` calls: a spell's traditions are among its traits (1,313 spells; focus spells and rituals have none), a feat's prerequisites are in its header (4,075 feats) and on its listing row, and `/browse` shows them. No new columns, tool or bot commands: traits, the header and `list_entries` already serve |
 | #102 | ✅ Done (PR #107). Spell headers: write the casting cost as `[Two Actions]`, not `Cast: 2` |
 | #103 | ✅ Done (PR #109). Discord `/search` takes the level, trait and source filters from #14 (traits and books suggested from memory; impossible filters refused privately) and says how many matched in all; `/browse` lists by the same filters, as `list_entries` does |
 | #104 | ✅ Done (PR #108). Find a misspelt word (`firebal`, `grappel`, `suddden charge`, `how does grappel work`): a word no entry holds is searched as the closest word of an entry's name, and `corrected_query` says so |

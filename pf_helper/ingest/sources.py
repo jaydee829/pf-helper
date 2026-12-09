@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 from pf_helper.ingest.aon_clean import clean_aon
 from pf_helper.ingest.clean import CleaningNotes, clean_text
 from pf_helper.ingest.errors import IngestError
-from pf_helper.ingest.extract import extract_stats
+from pf_helper.ingest.extract import extract_stats, spell_traditions
 from pf_helper.ingest.foundry_docs import FoundryDocuments
 from pf_helper.ingest.readahead import read_files
 from pf_helper.ingest.statblock import creature_text, glossary_keys, hazard_text
@@ -924,12 +924,17 @@ def _extract_traits(system: dict) -> tuple[str, ...]:
     Foundry keeps rarity beside the traits. Archives of Nethys lists it among
     them, and so does a printed statblock; a search for uncommon entries looks
     for it there.
+
+    A spell's traditions follow its traits. Foundry keeps those beside the
+    traits as well, and the trait filter is how a listing is asked for the
+    primal spells of a rank.
     """
     block = system.get("traits") or {}
     traits = [t for t in block.get("value") or [] if isinstance(t, str)]
     rarity = block.get("rarity")
     if isinstance(rarity, str) and rarity and rarity != "common" and rarity not in traits:
         traits.insert(0, rarity)
+    traits += [t for t in spell_traditions(system) if t not in traits]
     return tuple(traits)
 
 

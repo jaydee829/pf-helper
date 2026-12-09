@@ -16,7 +16,8 @@ The bot has five slash commands:
   most likely means, and the reply starts by saying what was searched for.
 - `/browse` — list the entries of a category, a level range, a set of traits or
   a book, ten to a page, by level and then by name (instant, local, no AI).
-  It shows names, levels, traits and books, not rules text.
+  It shows names, levels, traits and books, and what a feat requires, not
+  rules text.
 - `/ask <question>` — natural-language rules answer (uses Claude on your
   subscription).
 
@@ -32,7 +33,7 @@ meet every one that is given:
 | Option | What it takes | Example |
 |---|---|---|
 | `min_level`, `max_level` | Whole numbers from -1 to 30: the level, or the rank of a spell. Either can be given alone. With either one set, entries that have no level are left out. | `min_level:3 max_level:5` |
-| `traits` | One or more traits, with commas between them (Discord has no option that takes a list). The entry must have all of them. Discord suggests traits as you type, and after each comma. Rarity is a trait too. | `traits:fire, concentrate` |
+| `traits` | One or more traits, with commas between them (Discord has no option that takes a list). The entry must have all of them. Discord suggests traits as you type, and after each comma. Rarity is a trait too, a class is a trait of its feats, and a tradition (`arcane`, `divine`, `occult`, `primal`) is a trait of its spells. | `traits:fire, concentrate` |
 | `source` | The book. Discord suggests the books in the index as you type, biggest first. "Player Core" and "Pathfinder Player Core" are the same book. | `source:Player Core` |
 | `page` (`/browse` only) | Which page of the list to show. | `page:2` |
 

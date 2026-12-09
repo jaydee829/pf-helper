@@ -169,6 +169,52 @@ def test_foundry_rarity_is_a_trait_unless_common(tmp_path):
     ]
 
 
+def test_a_spell_s_traditions_are_among_its_traits(tmp_path):
+    # Foundry keeps a spell's traditions beside its traits, as it does rarity.
+    # Left there, "the rank-3 primal spells" lists nothing (#45).
+    # Cut down from spells/spells/rank-3/fireball.json, spells/focus/lay-on-hands.json
+    # (a focus spell has no tradition) and spells/rituals/resurrect.json (nor has a ritual).
+    pack = tmp_path / "pf2e" / "spells"
+    pack.mkdir(parents=True)
+    spells = {
+        "Fireball": {
+            "rarity": "common",
+            "traditions": ["arcane", "primal"],
+            "value": ["concentrate", "fire", "manipulate"],
+        },
+        "Lay on Hands": {
+            "rarity": "uncommon",
+            "traditions": [],
+            "value": ["champion", "focus", "healing", "manipulate", "vitality"],
+        },
+        "Resurrect": {"rarity": "uncommon", "traditions": [], "value": ["healing"]},
+        # Shapes the data does not have: what is not a list of names adds
+        # nothing, and a tradition is never listed twice.
+        "Odd One": {"rarity": "common", "traditions": ["occult", 7, "", "occult"], "value": []},
+        "Odd Two": {"rarity": "common", "traditions": "divine", "value": ["divine"]},
+        "Odd Three": {"rarity": "common", "traditions": ["divine"], "value": ["divine"]},
+    }
+    for i, (name, traits) in enumerate(spells.items()):
+        doc = {"_id": f"id{i}", "name": name, "type": "spell", "system": {"traits": traits}}
+        (pack / f"spell-{i}.json").write_text(json.dumps(doc), encoding="utf-8")
+    by_name = {e.name: e for e in FoundrySource(tmp_path).iter_entries()}
+    assert by_name["Fireball"].traits == ("concentrate", "fire", "manipulate", "arcane", "primal")
+    # The header line stays: it is where a reader of the entry looks for them.
+    assert dict(by_name["Fireball"].stats)["Traditions"] == "arcane, primal"
+    assert by_name["Lay on Hands"].traits == (
+        "uncommon",
+        "champion",
+        "focus",
+        "healing",
+        "manipulate",
+        "vitality",
+    )
+    assert by_name["Resurrect"].traits == ("uncommon", "healing")
+    assert by_name["Odd One"].traits == ("occult",)
+    assert by_name["Odd Two"].traits == ("divine",)
+    assert by_name["Odd Three"].traits == ("divine",)
+
+
 def test_foundry_unrecognised_license_value_is_unknown(tmp_path):
     pack = tmp_path / "pf2e" / "feats"
     pack.mkdir(parents=True)

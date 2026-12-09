@@ -17,7 +17,9 @@ from collections.abc import Mapping, Sequence
 
 from pf_helper.ingest.action_costs import casting_time
 from pf_helper.ingest.clean import clean_text
+from pf_helper.ingest.foundry_docs import prerequisites
 from pf_helper.ingest.statblock import format_trait
+from pf_helper.models import PREREQUISITES_LABEL
 
 _TAG = re.compile(r"<[^>]*>")
 # What only the cleaner can read: an enricher or an inline roll.
@@ -343,6 +345,22 @@ def _creature(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str]
     )
 
 
+def spell_traditions(system: object) -> tuple[str, ...]:
+    """The magical traditions whose casters can learn a spell.
+
+    Args:
+        system: The spell document's `system` data.
+
+    Returns:
+        The traditions (`arcane`, `divine`, `occult`, `primal`) in the order
+        the compendium gives them, each once. Empty for a focus spell or a
+        ritual, which belong to no tradition, and for anything not a spell.
+    """
+    listed = _g(system, "traits", "traditions")
+    names = [t for t in (listed if isinstance(listed, list) else []) if isinstance(t, str) and t]
+    return tuple(dict.fromkeys(names))
+
+
 def _spell(s: Mapping) -> tuple[tuple[str, str], ...]:
     area = _g(s, "area")
     area_str = None
@@ -351,12 +369,10 @@ def _spell(s: Mapping) -> tuple[tuple[str, str], ...]:
             area_str = area["details"]
         elif area.get("value") is not None:
             area_str = f"{area['value']}-foot {area.get('type') or ''}".strip()
-    traditions = _g(s, "traits", "traditions")
-    trad_str = ", ".join(traditions) if isinstance(traditions, list) and traditions else None
     cast = _g(s, "time", "value")
     return _pairs(
         ("Rank", _g(s, "level", "value")),
-        ("Traditions", trad_str),
+        ("Traditions", ", ".join(spell_traditions(s))),
         ("Cast", casting_time(cast) if isinstance(cast, str) else cast),
         ("Range", _g(s, "range", "value")),
         ("Area", area_str),
@@ -593,6 +609,9 @@ def _feat(s: Mapping) -> tuple[tuple[str, str], ...]:
     return _pairs(
         ("Level", _g(s, "level", "value")),
         ("Activity", _activity(s)),
+        # Separated as Archives of Nethys separates them: a prerequisite may
+        # hold commas of its own ("trained in Arcana, Nature, or Religion").
+        (PREREQUISITES_LABEL, "; ".join(prerequisites(s))),
     )
 
 
