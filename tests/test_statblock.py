@@ -120,15 +120,15 @@ WOLF = creature(
 )
 
 
-def test_creature_text_is_its_description_then_what_it_can_do():
+def test_creature_text_is_what_it_can_do_then_its_lore():
     assert creature_text(WOLF, clean, glossary=GLOSSARY) == (
-        "Wolves live and hunt in packs.\n\n"
-        "Humanoids are not traditional prey.\n\n"
         "Melee [Single Action] Jaws +9 (unarmed), Damage 1d6+2 piercing plus Knockdown\n\n"
         "Pack Attack\n"
         "The wolf's Strikes deal 1d4 extra damage to creatures within reach of at least two of "
         "the wolf's allies.\n\n"
-        "Knockdown [Single Action]"
+        "Knockdown [Single Action]\n\n"
+        "Wolves live and hunt in packs.\n\n"
+        "Humanoids are not traditional prey."
     )
 
 
@@ -152,8 +152,9 @@ def test_glossary_ability_is_named_and_keeps_only_what_is_particular_to_the_crea
 
 
 def test_glossary_ability_that_is_not_an_entry_keeps_its_rule():
-    assert creature_text(WOLF, clean).endswith(
+    assert (
         "Knockdown [Single Action]\nThe monster can knock its target prone."
+        in creature_text(WOLF, clean).split("\n\n")
     )
 
 
@@ -190,11 +191,11 @@ def test_abilities_are_read_in_statblock_order():
     lines = creature_text(doc, clean).split("\n\n")
     assert [line.split("\n")[0] for line in lines] == [
         "Variant grizzly bear",
-        "A bear.",
         "Wild Empathy",
         "Ferocity [Reaction]",
         "Melee [Single Action] Jaws +9",
         "Swallow Whole [Single Action]",
+        "A bear.",
     ]
 
 

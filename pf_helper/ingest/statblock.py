@@ -375,9 +375,11 @@ def creature_text(
 ) -> str:
     """Build the text of a creature entry from its Foundry `npc` document.
 
-    The order is a bestiary's: who the creature is, the abilities that go with
-    its senses and skills, its defensive abilities and reactions, its Strikes,
-    its spells, and its other actions.
+    The statblock comes in a bestiary's order: the abilities that go with the
+    creature's senses and skills, its defensive abilities and reactions, its
+    Strikes, its spells, and its other actions. The lore comes after it, not
+    before as in a bestiary: a reader that cuts a long entry short should lose
+    the lore, not the Strikes.
 
     Args:
         doc: The parsed document.
@@ -395,7 +397,6 @@ def creature_text(
     details = _get(doc, "system", "details")
     blurb = _str(_get(details, "blurb")).strip()
     parts = [blurb] if blurb else []
-    parts += _prose(_get(details, "publicNotes"), clean)
     actions = _items(doc, "action")
     said = _header_text(header)
     parts += _abilities(actions, clean, glossary, said, "interaction")
@@ -404,6 +405,7 @@ def creature_text(
     parts += _spellcasting(doc)
     rest = [a for a in actions if a["system"].get("category") not in ("interaction", "defensive")]
     parts += _abilities(rest, clean, glossary, said)
+    parts += _prose(_get(details, "publicNotes"), clean)
     return "\n\n".join(parts)
 
 
