@@ -459,7 +459,9 @@ def test_bomb_damage_states_its_persistent_and_splash_damage():
         "traits": {"value": ["alchemical", "bomb", "consumable", "fire", "splash"]},
         "usage": {"canBeAmmo": False, "value": "held-in-one-hand"},
     }
-    stats = dict(extract_stats("equipment", system, kind="weapon", name="Alchemist's Fire (Lesser)"))
+    stats = dict(
+        extract_stats("equipment", system, kind="weapon", name="Alchemist's Fire (Lesser)")
+    )
     assert stats["Damage"] == "1d8 fire plus 1 persistent fire plus 1 fire splash"
     assert stats["Range"] == "20 feet"
     assert stats["Base Weapon"] == "alchemical bomb"
@@ -545,7 +547,10 @@ def test_combination_weapon_states_its_melee_usage():
 
 def test_a_reload_of_ten_actions_is_a_minute():
     # equipment/backpack-ballista.json: Foundry's "10" is what is printed as 1 minute.
-    system = {"damage": {"damageType": "piercing", "dice": 1, "die": "d12"}, "reload": {"value": "10"}}
+    system = {
+        "damage": {"damageType": "piercing", "dice": 1, "die": "d12"},
+        "reload": {"value": "10"},
+    }
     assert dict(extract_stats("equipment", system, kind="weapon"))["Reload"] == "1 minute"
 
 

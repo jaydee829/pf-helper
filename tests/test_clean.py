@@ -455,7 +455,8 @@ def test_every_action_glyph_of_a_description_is_written_out():
     html = (
         '<p><strong>Activate</strong> <span class="action-glyph">D</span> command, envision</p>'
         '<p><strong>Activate</strong> <span class="action-glyph">1 – 3</span></p>'
-        '<p><strong>Activate—Fight On</strong> <span class="action-glyph">r</span> (concentrate)</p>'
+        '<p><strong>Activate—Fight On</strong> <span class="action-glyph">r</span> '
+        "(concentrate)</p>"
         '<p><strong>Activate</strong> <span class="action-glyph">f</span> envision</p>'
     )
     assert clean_text(html) == (
@@ -467,7 +468,7 @@ def test_every_action_glyph_of_a_description_is_written_out():
 
 
 def test_action_glyph_with_no_space_around_it_does_not_run_into_the_words():
-    html = '<p>Strike<span class="action-glyph">1</span>or<span class=\'action-glyph\'>2</span></p>'
+    html = "<p>Strike<span class=\"action-glyph\">1</span>or<span class='action-glyph'>2</span></p>"
     assert clean_text(html) == "Strike [Single Action] or [Two Actions]"
 
 
