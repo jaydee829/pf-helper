@@ -158,6 +158,21 @@ async def test_old_style_search_call_over_the_sdk_keeps_its_result_list(index):
     assert (structured["total"], structured["offset"]) == (4, 0)
 
 
+async def test_search_for_a_misspelt_word_says_what_it_searched_for_instead(index):
+    called = await srv.mcp.call_tool("search", {"query": "firebal"})
+    structured = called.structured_content
+    assert [hit["name"] for hit in structured["result"]] == ["Fireball"]
+    assert (structured["total"], structured["corrected_query"]) == (1, "fireball")
+    spelt = await srv.mcp.call_tool("search", {"query": "fireball"})
+    # The key is always there, so a client can test it without asking whether it exists.
+    assert spelt.structured_content["corrected_query"] is None
+    assert [hit["name"] for hit in spelt.structured_content["result"]] == ["Fireball"]
+    tools = {t.name: t for t in await srv.mcp.list_tools()}
+    # A client written before the field existed is not asked to handle it.
+    assert "corrected_query" not in tools["search"].output_schema.get("required", [])
+    assert "`corrected_query`" in tools["search"].description
+
+
 async def test_filters_and_listing_over_the_sdk(index):
     found = await srv.mcp.call_tool(
         "search", {"query": "fire", "traits": ["dwarf"], "min_level": 1, "max_level": 1}

@@ -19,9 +19,15 @@ from pf_helper.models import (
     SearchResults,
 )
 from pf_helper.retrieval.base import MAX_LIMIT, NO_FILTERS, Retriever
+from pf_helper.retrieval.spelling import Speller
 from pf_helper.store import db
 
 _EXCERPT_LEN = 240
+
+# Words of one query that are looked up for what they misspell. A query with
+# more words than this that no entry holds is not a slip of spelling, and each
+# lookup costs milliseconds.
+_MAX_CORRECTIONS = 3
 
 
 def _excerpt(text: str, snippet: str | None = None) -> str:
@@ -57,6 +63,11 @@ class Fts5Retriever(Retriever):
         """
         self._lock = threading.Lock()
         self._closed = False
+        # Built from every name in the index by the first search that has a word
+        # no entry holds, and kept: most processes never need it, and no search
+        # should read the names again. The index is opened read-only and a new
+        # build is a new file, so it cannot go stale while this is open.
+        self._speller: Speller | None = None
         self._conn = db.open_index(db_path)
 
     def close(self) -> None:
@@ -68,8 +79,8 @@ class Fts5Retriever(Retriever):
 
     def search(self, query: str, category: str | None, limit: int) -> list[SearchHit]:
         with self._lock:
-            # Not `search_page`: nothing here shows a total, and counting costs a query.
-            rows = db.fts_search(self._conn, query, category, _clamp(limit))
+            # Not counted: nothing here shows a total, and counting costs a query.
+            rows, _, _ = self._find(query, category, _clamp(limit), 0, NO_FILTERS, counted=False)
         return [_hit(row) for row in rows]
 
     def search_page(
@@ -83,10 +94,70 @@ class Fts5Retriever(Retriever):
     ) -> SearchResults:
         offset = max(offset, 0)
         with self._lock:
-            rows, total = db.fts_search_page(
-                self._conn, query, category, _clamp(limit), offset=offset, filters=filters
+            rows, total, corrected = self._find(
+                query, category, _clamp(limit), offset, filters, counted=True
             )
-        return SearchResults(total=total, offset=offset, result=[_hit(row) for row in rows])
+        return SearchResults(
+            total=total,
+            offset=offset,
+            result=[_hit(row) for row in rows],
+            corrected_query=corrected,
+        )
+
+    def _find(
+        self,
+        query: str,
+        category: str | None,
+        limit: int,
+        offset: int,
+        filters: Filters,
+        *,
+        counted: bool,
+    ) -> tuple[list[sqlite3.Row], int, str | None]:
+        """Search for the query, respelt if a word of it is in no entry. Call with the lock held.
+
+        Returns:
+            The rows, how many entries match (0 unless ``counted``), and the
+            query searched for when that is not the one given.
+        """
+
+        def run(text: str) -> tuple[list[sqlite3.Row], int]:
+            if counted:
+                return db.fts_search_page(
+                    self._conn, text, category, limit, offset=offset, filters=filters
+                )
+            return db.fts_search(self._conn, text, category, limit, offset=offset), 0
+
+        respelt = self._respelt(query)
+        if respelt is not None:
+            rows, total = run(respelt)
+            # A page past the last hit has no rows and is still of this search.
+            if rows or total:
+                return rows, total, respelt
+        # Also when the respelt query found nothing, here or under these filters:
+        # the answer is then the plain miss, not a correction that leads nowhere.
+        return *run(query), None
+
+    def _respelt(self, query: str) -> str | None:
+        """The query with its misspelt words corrected, or None when it has none.
+
+        A word is taken for misspelt only when no entry holds it at all, so a
+        query that is spelt correctly is never changed, whatever it finds.
+        """
+        absent = db.absent_words(self._conn, query)
+        if not absent:
+            return None
+        if self._speller is None:
+            self._speller = Speller(db.name_words(self._conn))
+        fixes: dict[str, str] = {}
+        for word in absent[:_MAX_CORRECTIONS]:
+            closest = self._speller.closest(word)
+            if closest is not None:
+                fixes[word] = closest
+        if not fixes:
+            return None
+        respelt = db.respell(query, fixes)
+        return None if respelt == query else respelt
 
     def list_entries(
         self,

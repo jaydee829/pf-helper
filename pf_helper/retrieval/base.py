@@ -29,6 +29,9 @@ class Retriever(ABC):
     def search(self, query: str, category: str | None, limit: int) -> list[SearchHit]:
         """Find the entries that best match the query: the first page of `search_page`.
 
+        A misspelt word is corrected as `search_page` corrects it, but nothing
+        here says so; a caller that has to tell the user reads `search_page`.
+
         Args:
             query: Free text.
             category: Restrict the search to one category.
@@ -53,6 +56,13 @@ class Retriever(ABC):
 
         With no offset and no filters the hits are those of `search`, in the
         same order.
+
+        A retriever may take a word of the query that no entry holds for a
+        misspelling and search for the word it takes it to mean. The result's
+        ``corrected_query`` is then the query searched, and the hits and the
+        total are for that query on every page; it is None when the query was
+        searched as given. A query whose words are all in the index is never
+        changed.
 
         Args:
             query: Free text.

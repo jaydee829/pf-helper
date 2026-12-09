@@ -154,6 +154,11 @@ def search(
     `limit` is at most 50; a larger value is treated as 50. When `total` is
     more than the hits you have, call again with `offset` set to the number of
     hits you already have.
+    A word of the query that is in no entry at all is taken for a misspelling
+    and replaced by the closest word of an entry's name ("firebal" is searched
+    as "fireball"). `corrected_query` is then the query that was searched, and
+    the hits and `total` are for it: tell the user what you searched for. It is
+    null when the query was searched as sent.
     To list entries without searching for words (every condition, all level
     3-5 fire spells) use `list_entries`.
     For a hit's full text call `get_entry` with that hit's `id`: names are
