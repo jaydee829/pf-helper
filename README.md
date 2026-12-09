@@ -260,7 +260,8 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 
 ## Discord bot (optional)
 
-A Discord front-end with `/lookup`, `/search` (instant, local, no LLM), and
+A Discord front-end with `/lookup`, `/search`, `/browse` (instant, local, no LLM;
+`/search` and `/browse` filter by level range, traits and book), and
 `/ask` (natural-language, powered by the Claude Agent SDK on your Claude
 subscription — no API key). `/ask` answers are grounded in the index and cite
 Archives of Nethys links; frequently-asked questions are cached. `/about`

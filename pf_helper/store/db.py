@@ -456,6 +456,23 @@ def names_with_prefix(
     ).fetchall()
 
 
+def traits_and_books(conn: sqlite3.Connection) -> Iterator[tuple[str, str | None]]:
+    """Read every entry's traits and book, for whoever needs the values there are.
+
+    This reads the whole index (from `idx_entries_browse` alone where the index
+    has it), so it is for once when a process starts, never for each request.
+
+    Args:
+        conn: An open index connection.
+
+    Yields:
+        One pair per entry: its traits as stored (comma-separated, possibly
+        empty) and its ``source_book``.
+    """
+    for row in conn.execute("SELECT traits, source_book FROM entries"):
+        yield row[0], row[1]
+
+
 def _has_column(conn: sqlite3.Connection, column: str) -> bool:
     return any(row["name"] == column for row in conn.execute("PRAGMA table_info(entries)"))
 
