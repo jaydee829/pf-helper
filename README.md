@@ -231,6 +231,23 @@ roll dice. They do no searching and need no index; each result has
 
 The same functions are importable from `pf_helper.gm`.
 
+## The prompts
+The server also offers three prompts: ready-made requests you pick in your
+client (where and whether they appear depends on the client) and fill in. Each
+tells the model which tools to call and in what order, and to take every number
+and rules fact from a tool result, never from memory.
+
+| Prompt | You give | It walks the model through |
+|---|---|---|
+| `encounter_prep` | `party_level`; optionally `party_size` (4), `threat` (moderate), `theme` | The XP budget, creatures and hazards of suitable level, the total checked against the budget, the full entries of those chosen. |
+| `session_prep` | `party_level`, `description`; optionally `party_size` (4) | Budgeted encounters, treasure for the level, skill-challenge DCs, the conditions and rules to keep at hand. |
+| `build_plan` | `class_name`, `level`, `concept`; optionally `ancestry` | Listing the class's features, the legal class, ancestry, general and skill feats with their prerequisites, and the spells by tradition and rank; then a plan level by level. |
+
+Levels are 1 to 20, a party is 1 to 12 characters, and `threat` is one of
+trivial, low, moderate, severe, extreme; anything else is refused with a
+message saying what to change. The budget, treasure and DC steps use the GM
+reference tools above (`encounter_budget`, `treasure_by_level`, `dc_by_level`).
+
 ## Updating content
 Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 
@@ -279,7 +296,9 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
   takes the `id` of a search hit, or a name; a name that several entries share returns the likeliest
   one and lists the rest in `other_matches`). `pf_helper/gm/` holds the GM
   reference tables and the dice roller as pure functions, which the server
-  wraps as five more tools; they read neither the index nor the network. See
+  wraps as five more tools; they read neither the index nor the network. The
+  server also registers the planning prompts, whose text is built in
+  `pf_helper/mcp_prompts.py`. See
   `docs/superpowers/specs/` for the full design.
 
 ## Discord bot (optional)
