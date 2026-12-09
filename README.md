@@ -216,6 +216,21 @@ Rarity (uncommon, rare), a spell's traditions and a feat's prerequisites are
 recorded when the index is built: an index built by an earlier version lists
 as it did, without them, until `pf-helper ingest` is run again.
 
+### GM reference tools
+Five more tools answer from tables printed in GM Core and Player Core, and
+roll dice. They do no searching and need no index; each result has
+`citations`, the rule and book the numbers come from.
+
+| Tool | Answers |
+|---|---|
+| `dc_by_level(level \| spell_rank \| proficiency, adjustment)` | The level-based DC (levels 0-25), the DC by spell rank (1-10) or the simple DC of a proficiency rank. `adjustment` is a difficulty (`incredibly easy` to `incredibly hard`) or a rarity (`uncommon`, `rare`, `unique`). |
+| `encounter_budget(party_size, party_level, creature_levels, ...)` | The XP budget of each threat level for the party. Given the level of each creature (and of simple and complex hazards), also the XP of each, the total and the threat it amounts to. A creature more than 4 levels from the party is reported as having no XP in the rules, not estimated. |
+| `treasure_by_level(level, party_size)` | The level's row of Party Treasure by Level (levels 1-20): total value, permanent items, consumables, currency, and the currency for a party that is not four. |
+| `earn_income(task_level)` | The task's DC and a day's income on a failure, a success and a critical success, by proficiency rank (task levels 0-20). |
+| `roll(expression, fortune)` | A dice roll: `1d20+7`, `2d6 + 1d4 - 1`, `4d6kh3` (keep the highest 3), `2d20kl1`. `fortune` (`fortune` or `misfortune`) rolls the one d20 twice and keeps the higher or lower. The result lists every die rolled and which were kept. |
+
+The same functions are importable from `pf_helper.gm`.
+
 ## Updating content
 Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 
@@ -262,7 +277,9 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
   `Retriever` interface (`pf_helper/retrieval/`) serves it; `pf_helper/server.py`
   exposes `search`, `list_entries` and `get_entry` as MCP tools (`get_entry`
   takes the `id` of a search hit, or a name; a name that several entries share returns the likeliest
-  one and lists the rest in `other_matches`). See
+  one and lists the rest in `other_matches`). `pf_helper/gm/` holds the GM
+  reference tables and the dice roller as pure functions, which the server
+  wraps as five more tools; they read neither the index nor the network. See
   `docs/superpowers/specs/` for the full design.
 
 ## Discord bot (optional)

@@ -81,7 +81,12 @@ SERVER_INSTRUCTIONS = (
     "`get_entry`, not its name. An entry fetched by name lists the other entries "
     "of that name in `other_matches`: check that list, and fetch by `id` when "
     "one of them is the entry meant. Cite each entry's "
-    "`source_url` when you answer from it. The "
+    "`source_url` when you answer from it. For a number that the books print "
+    "in a table, call the reference tool instead of recalling it: `dc_by_level` "
+    "(level-based, spell-rank and simple DCs), `encounter_budget` (XP budgets "
+    "and what creatures and hazards cost), `treasure_by_level` and "
+    "`earn_income`; `roll` rolls dice. Their results name the rule each number "
+    "comes from in `citations`: cite it. The "
     f"required notices and credits are at {NOTICE_URL}; point people there if "
     "they ask about licensing or reuse."
 )

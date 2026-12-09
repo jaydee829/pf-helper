@@ -132,7 +132,16 @@ def test_list_entries_missing_index_is_a_tool_error(tmp_path):
 
 async def test_tool_schemas_add_only_optional_arguments():
     tools = {t.name: t for t in await srv.mcp.list_tools()}
-    assert set(tools) == {"search", "get_entry", "list_entries"}
+    assert set(tools) == {
+        "search",
+        "get_entry",
+        "list_entries",
+        "dc_by_level",
+        "encounter_budget",
+        "treasure_by_level",
+        "earn_income",
+        "roll",
+    }
     search = tools["search"].input_schema
     filters = {"category", "min_level", "max_level", "traits", "source", "limit", "offset"}
     assert set(search["properties"]) == {"query"} | filters
