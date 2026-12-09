@@ -256,6 +256,7 @@ def test_index_built_by_an_earlier_release_takes_filters_and_lists(tmp_path):
         listed = r.list_entries("feat", 5)
         assert [e.name for e in listed.result] == ["Mask of Fear", "Shatter Defenses"]
         assert listed.result[0].license is None
+        assert listed.result[0].prerequisites is None
     finally:
         r.close()
 
@@ -328,3 +329,128 @@ def test_listing_does_not_read_the_entries_themselves_to_filter_them(index_path,
     # Every read of the table, but for the one that loads the page found by its rowids.
     reads = [p for p in plans if p.startswith(("SCAN", "SEARCH")) and "rowid=" not in p]
     assert len(reads) == 2 and all("COVERING INDEX" in plan for plan in reads), plans
+
+
+def _feats_index(path: Path, count: int = 30) -> Path:
+    """Champion feats, every other one with a prerequisite in its header."""
+    conn = db.connect(path)
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                Entry(
+                    id=f"feat:feat-{i:02}",
+                    name=f"Feat {i:02}",
+                    category="feat",
+                    traits=("champion",),
+                    level=2,
+                    source_book=_CORE_2,
+                    text="Feat text. " * 400,
+                    raw_json="{}",
+                    stats=(("Level", "2"), ("Activity", "passive"))
+                    + ((("Prerequisites", f"Feat {i - 1:02}; trained in Religion"),) if i % 2 else ()),
+                )
+                for i in range(count)
+            ],
+        )
+    finally:
+        conn.close()
+    return path
+
+
+def test_listed_rows_carry_their_prerequisites(tmp_path):
+    r = Fts5Retriever(_feats_index(tmp_path / "feats.db"))
+    try:
+        page = r.list_entries("feat", 4, offset=2, filters=Filters(traits=("champion",)))
+    finally:
+        r.close()
+    assert page.total == 30
+    assert [(e.name, e.prerequisites) for e in page.result] == [
+        ("Feat 02", None),
+        ("Feat 03", "Feat 02; trained in Religion"),
+        ("Feat 04", None),
+        ("Feat 05", "Feat 04; trained in Religion"),
+    ]
+
+
+def test_prerequisites_are_read_for_the_rows_of_the_page_and_no_others(tmp_path):
+    # The headers are in the rows, beside several KB of text each. The thirty
+    # feats that match are found and counted from the index; only the page's
+    # four rows are read for what they hold.
+    conn = db.open_index(_feats_index(tmp_path / "feats.db"))
+    filters = Filters(traits=("champion",), max_level=6)
+    statements: list[str] = []
+    try:
+        conn.set_trace_callback(statements.append)
+        rows = db.list_entries(conn, "feat", 4, filters=filters)
+        conn.set_trace_callback(None)
+        plans = _plans(conn, lambda: db.list_entries(conn, "feat", 4, filters=filters))
+        plans += _plans(conn, lambda: db.count_entries(conn, "feat", filters=filters))
+    finally:
+        conn.set_trace_callback(None)
+        conn.close()
+    assert [db.row_prerequisites(row) for row in rows] == [
+        None,
+        "Feat 00; trained in Religion",
+        None,
+        "Feat 02; trained in Religion",
+    ]
+    of_rows = [s for s in statements if "stats_json" in s]
+    # The callback is handed the statement with its values filled in.
+    assert len(of_rows) == 1 and of_rows[0].endswith("WHERE e.rowid IN (1, 2, 3, 4)"), statements
+    reads = [p for p in plans if p.startswith(("SCAN", "SEARCH"))]
+    assert len(reads) == 3, plans
+    assert sum("COVERING INDEX idx_entries_browse" in p for p in reads) == 2, plans
+    assert sum("USING INTEGER PRIMARY KEY (rowid=?)" in p for p in reads) == 1, plans
+
+
+def test_index_built_by_the_previous_release_lists_without_prerequisites(tmp_path):
+    # Its headers were written before feats stated their prerequisites: the
+    # rows list as before and the field is empty, whatever else a header holds.
+    path = tmp_path / "previous.db"
+    conn = db.connect(path)
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                Entry(
+                    id="feat:aura-of-courage",
+                    name="Aura of Courage",
+                    category="feat",
+                    traits=("champion",),
+                    level=4,
+                    source_book=_CORE_2,
+                    text="Whenever you become frightened, reduce the value by 1.",
+                    raw_json="{}",
+                    stats=(("Level", "4"), ("Activity", "passive")),
+                ),
+                Entry(
+                    id="spell:fireball",
+                    name="Fireball",
+                    category="spell",
+                    traits=("concentrate", "fire", "manipulate"),
+                    level=3,
+                    source_book=_CORE,
+                    text="A roaring blast of fire.",
+                    raw_json="{}",
+                    stats=(("Rank", "3"), ("Traditions", "arcane, primal")),
+                ),
+            ],
+        )
+        conn.execute("UPDATE entries SET stats_json = 'not json' WHERE id = 'spell:fireball'")
+        conn.commit()
+    finally:
+        conn.close()
+    r = Fts5Retriever(path)
+    try:
+        listed = r.list_entries(None, 5, filters=Filters(max_level=20)).result
+        # Its spells have no tradition among their traits either; that takes a rebuild.
+        assert r.list_entries("spell", 5, filters=Filters(traits=("primal",))).total == 0
+    finally:
+        r.close()
+    assert [(e.name, e.prerequisites) for e in listed] == [
+        ("Fireball", None),
+        ("Aura of Courage", None),
+    ]

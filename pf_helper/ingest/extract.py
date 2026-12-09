@@ -19,6 +19,7 @@ from pf_helper.ingest.action_costs import casting_time
 from pf_helper.ingest.clean import clean_text
 from pf_helper.ingest.foundry_docs import prerequisites
 from pf_helper.ingest.statblock import format_trait
+from pf_helper.models import PREREQUISITES_LABEL
 
 _TAG = re.compile(r"<[^>]*>")
 # What only the cleaner can read: an enricher or an inline roll.
@@ -610,7 +611,7 @@ def _feat(s: Mapping) -> tuple[tuple[str, str], ...]:
         ("Activity", _activity(s)),
         # Separated as Archives of Nethys separates them: a prerequisite may
         # hold commas of its own ("trained in Arcana, Nature, or Religion").
-        ("Prerequisites", "; ".join(prerequisites(s))),
+        (PREREQUISITES_LABEL, "; ".join(prerequisites(s))),
     )
 
 
