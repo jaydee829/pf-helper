@@ -20,6 +20,9 @@ from claude_agent_sdk import (
 )
 
 from pf_helper.answer.base import Answer, Answerer, EngineUnavailable
+from pf_helper.answer.prompts import SYS_AGENT as _SYS_AGENT
+from pf_helper.answer.prompts import SYS_RAG as _SYS_RAG
+from pf_helper.answer.prompts import agent_prompt, rag_prompt
 from pf_helper.answer.tools import (
     GET_ENTRY_DESCRIPTION,
     GET_ENTRY_PARAMETERS,
@@ -30,22 +33,6 @@ from pf_helper.answer.tools import (
     search_payload,
 )
 from pf_helper.retrieval.base import Retriever
-
-_ENTRY_TEXT_CAP = 1500  # keep each entry's text bounded in the RAG prompt
-
-_SYS_RAG = (
-    "You are a Pathfinder 2e rules assistant. Answer the question using ONLY the "
-    "provided entries. Cite each entry's AON link. If the entries do not cover it, "
-    "say no matching rules entry was found. Be concise; this is for Discord."
-)
-
-_SYS_AGENT = (
-    "You are a Pathfinder 2e rules assistant. Use the `search` and `get_entry` tools "
-    "to ground every answer in the rules index. To read a search hit in full, pass "
-    "its `id` to `get_entry`, not its name: several entries can share a name. Cite "
-    "each referenced entry's AON "
-    "link (its source_url). If nothing matches, say so. Be concise; this is for Discord."
-)
 
 
 def _locked_down_options(**kwargs) -> ClaudeAgentOptions:
@@ -84,11 +71,7 @@ class ContextRagAnswerer(Answerer):
         details = await asyncio.to_thread(retrieve_details, self._retriever, question, self._limit)
         if not details:
             return Answer(text="No matching rules entry found.", sources=[], engine="rag")
-        context = "\n\n".join(
-            f"## {d.name} ({d.category}) — {d.source_url}\n{d.text[:_ENTRY_TEXT_CAP]}"
-            for d in details
-        )
-        prompt = f"Entries:\n{context}\n\nQuestion: {question}"
+        prompt = rag_prompt(details, question)
         options = _locked_down_options(system_prompt=_SYS_RAG, max_turns=1)
         text = (await _collect_text(prompt, options)).strip()
         if not text:
@@ -148,7 +131,7 @@ class AgentMcpAnswerer(Answerer):
             mcp_servers={"pf2e": server},
             allowed_tools=["mcp__pf2e__search", "mcp__pf2e__get_entry"],
         )
-        text = (await _collect_text(question, options)).strip()
+        text = (await _collect_text(agent_prompt(question), options)).strip()
         if not text:
             # Ran out of turns still calling tools, or said nothing: fall back to engine B.
             raise EngineUnavailable("The /ask agent produced no answer.")

@@ -189,7 +189,9 @@ def test_answer_embed_keeps_engine_and_adds_attribution():
 def test_answer_embed_without_engine_or_sources_still_attributes():
     embed = answer_embed(Answer(text="x", sources=[], engine=""))
     assert embed.footer.text == FOOTER_ATTRIBUTION
-    assert [(f.name, f.value) for f in embed.fields] == [("Notices", NOTICE_LINK)]
+    # The note that nothing in the index stands behind the answer comes first (#36).
+    assert [f.name for f in embed.fields] == ["Sources", "Notices"]
+    assert _field(embed, "Notices") == NOTICE_LINK
 
 
 def test_answer_embed_keeps_links_whole_at_the_limits():

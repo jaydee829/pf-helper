@@ -79,6 +79,23 @@ def test_answer_embed_has_sources_field():
     assert "Flanking" in src and "https://2e.aonprd.com/x" in src
 
 
+def _field_text(embed) -> str:
+    return " ".join(f"{f.name}:{f.value}" for f in embed.fields)
+
+
+def test_answer_embed_without_sources_says_so():
+    # An agent that answered without calling a tool has nothing behind its ruling.
+    e = answer_embed(Answer(text="Sure, it works.", sources=[], engine="agent"))
+    assert "verify against AON" in _field_text(e)
+
+
+def test_answer_embed_with_sources_or_from_the_cache_has_no_such_note():
+    grounded = answer_embed(Answer(text="x", sources=[("n", "https://u")], engine="agent"))
+    cached = answer_embed(Answer(text="x", sources=[], engine="cache"))
+    for e in (grounded, cached):
+        assert "verify against AON" not in _field_text(e)
+
+
 def test_answer_embed_fuzzy_footer():
     ans = Answer(
         text="x", sources=[("n", "u")], engine="cache", match_score=0.83, matched_question="flank"
