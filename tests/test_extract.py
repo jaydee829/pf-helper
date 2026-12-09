@@ -69,7 +69,7 @@ def test_hazard_stats():
     }
     stats = dict(extract_stats("hazard", system))
     assert stats["AC"] == "45"
-    assert stats["HP"] == "300"
+    assert stats["HP"] == "300 (BT 150)"
     assert stats["Stealth"] == "+40"
 
 
@@ -338,8 +338,37 @@ def test_complex_hazard_header():
         ("AC", "27"),
         ("Saves", "Fort +13, Ref +17"),
         ("Hardness", "14"),
-        ("HP", "56 (to destroy the control panel and disable the trap)"),
+        ("HP", "56 (BT 28) to destroy the control panel and disable the trap"),
         ("Immunities", "precision, critical hits"),
+    )
+
+
+def test_hazard_hit_points_state_the_broken_threshold():
+    # hazards/hidden-pit.json; drowning-pit.json, whose note is about another
+    # part of the trap; hallucination-powder-trap.json, too frail to be broken.
+    def hp(points: int, details: str = "") -> str:
+        system = {"attributes": {"hp": {"details": details, "max": points, "value": points}}}
+        return dict(extract_stats("hazard", system))["HP"]
+
+    assert hp(12) == "12 (BT 6)"
+    assert hp(60, "Spout Hardness 8, Spout HP 32 (BT 16)") == (
+        "60 (BT 30); Spout Hardness 8, Spout HP 32 (BT 16)"
+    )
+    assert hp(1) == "1"
+
+
+def test_creature_shield_is_listed_with_its_hardness_and_hit_points():
+    # pathfinder-npc-core/courtier/knight.json. A shield whose current Hit
+    # Points are not its maximum (deific-champion-of-iomedae.json: 84 of 20)
+    # is listed by name alone: the data does not say which is meant.
+    def shield(name: str, current: int) -> dict:
+        system = {"acBonus": 2, "hardness": 5, "hp": {"max": 20, "value": current}, "quantity": 1}
+        return {"name": name, "type": "shield", "system": system}
+
+    longsword = {"name": "Longsword", "type": "weapon", "system": {"quantity": 1}}
+    items = [longsword, shield("Steel Shield", 20), shield("Old Shield", 84)]
+    assert dict(extract_stats("creature", {}, items))["Items"] == (
+        "Longsword, Steel Shield (Hardness 5, HP 20, BT 10), Old Shield"
     )
 
 

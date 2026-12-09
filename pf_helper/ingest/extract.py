@@ -276,8 +276,23 @@ def _format_gear(items: Sequence[object]) -> str | None:
             continue
         quantity = _g(item, "system", "quantity")
         many = isinstance(quantity, int) and quantity > 1
-        carried.append(f"{name.strip()} (×{quantity})" if many else name.strip())
+        listed = f"{name.strip()} (×{quantity})" if many else name.strip()
+        if _g(item, "type") == "shield":
+            listed += _shield_note(_g(item, "system"))
+        carried.append(listed)
     return ", ".join(carried) or None
+
+
+def _shield_note(system: object) -> str:
+    """` (Hardness 5, HP 20, BT 10)`, as a statblock lists a creature's shield."""
+    hardness, hp = _g(system, "hardness"), _g(system, "hp", "max")
+    if not isinstance(hardness, int) or not isinstance(hp, int) or hp <= 0:
+        return ""
+    # Some shields are stored with more Hit Points left than they can have;
+    # which number was meant is not for this code to guess.
+    if _g(system, "hp", "value") != hp:
+        return ""
+    return f" (Hardness {hardness}, HP {hp}, BT {hp // 2})"
 
 
 def _creature(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str], ...]:
@@ -595,6 +610,26 @@ def _format_stealth(s: Mapping) -> str | None:
     return f"{stealth} {note}" if note.startswith("(") else f"{stealth} ({note})"
 
 
+def _format_hazard_hp(hp: object, details: object) -> object:
+    """`56 (BT 28) to destroy the control panel`: Hit Points as a hazard prints them.
+
+    A hazard is broken at half its Hit Points, which the data leaves to be
+    worked out. The note is usually about what the Hit Points are of, or about
+    another part of the hazard with numbers of its own.
+    """
+    if not hp:
+        return None
+    note = _note(details)
+    # One Hit Point cannot be halved, and a note that gives a threshold for
+    # these very Hit Points is not to be said twice.
+    if not isinstance(hp, int) or hp < 2 or (note and note.startswith("BT")):
+        return _with_note(hp, details)
+    text = f"{hp} (BT {hp // 2})"
+    if note is None:
+        return text
+    return f"{text} {note}" if note.startswith("to ") else f"{text}; {note}"
+
+
 def _hazard(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str], ...]:
     complexity = _g(s, "details", "isComplex")
     # A hazard has only the saves it can be made to attempt, and the data
@@ -613,7 +648,7 @@ def _hazard(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str], 
         ("AC", _g(s, "attributes", "ac", "value") or None),
         ("Saves", saves),
         ("Hardness", _g(s, "attributes", "hardness") or None),
-        ("HP", _with_note(hp, _g(s, "attributes", "hp", "details")) if hp else None),
+        ("HP", _format_hazard_hp(hp, _g(s, "attributes", "hp", "details"))),
         *_defences(_g(s, "attributes")),
     )
 
