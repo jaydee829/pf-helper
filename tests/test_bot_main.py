@@ -296,6 +296,62 @@ def test_build_bot_registers_the_four_commands(tmp_path):
     assert {c.name for c in bot.tree.get_commands()} == {"lookup", "search", "ask", "about"}
 
 
+_COMMAND_NAMES = ["about", "ask", "lookup", "search"]
+
+
+def _record_syncs(bot, monkeypatch, fail_for_guild=False):
+    """Stand in for `tree.sync`: note the target and the commands it would send there."""
+    syncs = []
+
+    async def fake_sync(*, guild=None):
+        if guild is not None and fail_for_guild:
+            raise RuntimeError("Discord refused the guild sync")
+        names = sorted(c.name for c in bot.tree.get_commands(guild=guild))
+        syncs.append((guild.id if guild else None, names))
+        return []
+
+    monkeypatch.setattr(bot.tree, "sync", fake_sync)
+    return syncs
+
+
+async def test_without_a_guild_the_commands_are_synced_globally_once(tmp_path, monkeypatch):
+    bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
+    syncs = _record_syncs(bot, monkeypatch)
+    await bot.setup_hook()
+    assert syncs == [(None, _COMMAND_NAMES)]
+
+
+async def test_with_a_guild_the_global_copies_are_removed_after_the_guild_has_its_own(
+    tmp_path, monkeypatch
+):
+    # An earlier start without a guild id left global commands at Discord; beside the
+    # guild's copies they show every command twice (#34).
+    bot = build_bot(BotConfig(token="t", guild_id=42), _answer_cfg(tmp_path), _resources())
+    syncs = _record_syncs(bot, monkeypatch)
+    await bot.setup_hook()
+    assert syncs == [(42, _COMMAND_NAMES), (None, [])]
+
+
+async def test_with_a_guild_the_commands_still_answer_after_the_sync(tmp_path, monkeypatch):
+    bot = build_bot(BotConfig(token="t", guild_id=42), _answer_cfg(tmp_path), _resources())
+    _record_syncs(bot, monkeypatch)
+    await bot.setup_hook()
+    guild = discord.Object(id=42)
+    assert sorted(c.name for c in bot.tree.get_commands(guild=guild)) == _COMMAND_NAMES
+    interaction = FakeInteraction()
+    await bot.tree.get_command("about", guild=guild).callback(interaction)
+    assert COMMUNITY_USE_NOTICE in interaction.last[2]["embed"].description
+
+
+async def test_a_refused_guild_sync_leaves_the_global_commands_alone(tmp_path, monkeypatch):
+    # A wrong guild id must not also take away the global commands that still work.
+    bot = build_bot(BotConfig(token="t", guild_id=42), _answer_cfg(tmp_path), _resources())
+    syncs = _record_syncs(bot, monkeypatch, fail_for_guild=True)
+    with pytest.raises(RuntimeError):
+        await bot.setup_hook()
+    assert syncs == []
+
+
 async def test_about_replies_privately_with_the_notice_contact_and_notices_link():
     interaction = FakeInteraction()
     await run_about(interaction)
