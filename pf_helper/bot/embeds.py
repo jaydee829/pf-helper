@@ -57,6 +57,12 @@ _LISTED_NAME_LIMIT = 60
 _LISTED_URL_LIMIT = 120
 _LISTED_TRAITS_LIMIT = 60
 _LISTED_BOOK_LIMIT = 50
+# A feat's prerequisites close its line. The longest in the compendium is 241
+# characters, and a page of ordinary lines has room for that on every one. A
+# page whose other parts are all at their limits has not, and its
+# prerequisites are cut to what is left a line when nothing else is short.
+_LISTED_PREREQUISITES_LIMIT = 250
+_LISTED_PREREQUISITES_FLOOR = 35
 _NARROW_HINT = "Add `category`, `min_level`, `max_level`, `traits` or `source` to narrow it."
 # A query quoted back above the hits it led to; Discord takes one of 6,000 characters.
 _QUOTED_QUERY_LIMIT = 100
@@ -335,7 +341,7 @@ def search_embeds(
     return embed
 
 
-def _summary_line(entry: EntrySummary) -> str:
+def _summary_line(entry: EntrySummary, prerequisites_limit: int) -> str:
     """One line of a listing. Its length is bounded whatever the entry holds."""
     name = truncate(entry.name, _LISTED_NAME_LIMIT)
     # A link is kept whole or left out: one cut short shows as raw markdown.
@@ -349,11 +355,14 @@ def _summary_line(entry: EntrySummary) -> str:
         tags.append(truncate(", ".join(entry.traits), _LISTED_TRAITS_LIMIT))
     if entry.source_book:
         tags.append(truncate(entry.source_book, _LISTED_BOOK_LIMIT))
+    if entry.prerequisites:
+        tags.append(f"requires {truncate(entry.prerequisites, prerequisites_limit)}")
     return "- " + " · ".join(tags)
 
 
 def list_embed(listing: EntryList, *, page_size: int = LIST_PAGE_SIZE) -> discord.Embed:
-    """Embed for one page of a listing: names, levels, traits and books, no rules text.
+    """Embed for one page of a listing: names, levels, traits, books and what a feat
+    requires, no rules text.
 
     Args:
         listing: The page, with at most ``page_size`` entries, and the total.
@@ -389,12 +398,14 @@ def list_embed(listing: EntryList, *, page_size: int = LIST_PAGE_SIZE) -> discor
     if last < listing.total:
         next_page = listing.offset // page_size + 2
         more = f"\n\nBy level, then name. `page:{next_page}` shows the next ones. {_NARROW_HINT}"
-    lines = [_summary_line(entry) for entry in listing.result]
+    room = _DESC_LIMIT - len(more) - len(_NOTICE_SUFFIX)
+    lines = [_summary_line(entry, _LISTED_PREREQUISITES_LIMIT) for entry in listing.result]
+    if len("\n".join(lines)) > room:
+        # Short prerequisites on every line, before any line is lost.
+        lines = [_summary_line(entry, _LISTED_PREREQUISITES_FLOOR) for entry in listing.result]
     embed = discord.Embed(
         title=title,
-        description=_fit_lines(lines, _DESC_LIMIT - len(more) - len(_NOTICE_SUFFIX))
-        + more
-        + _NOTICE_SUFFIX,
+        description=_fit_lines(lines, room) + more + _NOTICE_SUFFIX,
     )
     embed.set_footer(text=footer_text())
     return embed

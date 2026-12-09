@@ -193,6 +193,10 @@ should call `search`/`get_entry` and answer from the indexed text.
   likely means, and the result's `corrected_query` says what was searched.
 - `list_entries(...)` lists entries by what they are, with no search text:
   every condition, the level 3-5 fire spells, the dwarf feats of one book.
+  Each row has the entry's name, category, level, traits, book and link, and
+  a feat's row has its `prerequisites`. A class is a trait of its feats and a
+  tradition is a trait of its spells, so "the Champion feats up to level 6,
+  with prerequisites" and "the rank-3 primal spells" are one call each.
 - `get_entry(id | name)` returns one entry in full.
 
 `search` and `list_entries` take the same optional filters, and an entry has to
@@ -208,8 +212,9 @@ meet all of those given:
 
 Listings are quickest on an index built by this version or later (`pf-helper
 ingest`): it adds a database index for them. An older index works, more slowly.
-Rarity (uncommon, rare) is not a filter yet: the index does not record it for
-most entries.
+Rarity (uncommon, rare), a spell's traditions and a feat's prerequisites are
+recorded when the index is built: an index built by an earlier version lists
+as it did, without them, until `pf-helper ingest` is run again.
 
 ## Updating content
 Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.

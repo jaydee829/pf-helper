@@ -349,7 +349,11 @@ def _feats_index(path: Path, count: int = 30) -> Path:
                     text="Feat text. " * 400,
                     raw_json="{}",
                     stats=(("Level", "2"), ("Activity", "passive"))
-                    + ((("Prerequisites", f"Feat {i - 1:02}; trained in Religion"),) if i % 2 else ()),
+                    + (
+                        (("Prerequisites", f"Feat {i - 1:02}; trained in Religion"),)
+                        if i % 2
+                        else ()
+                    ),
                 )
                 for i in range(count)
             ],
