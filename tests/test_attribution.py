@@ -14,14 +14,25 @@ from pf_helper.attribution import (
 )
 from pf_helper.bot.embeds import (
     about_embed,
-    answer_embed,
-    lookup_embed,
+    answer_embeds,
+    lookup_embeds,
     lookup_miss_embed,
     search_embeds,
 )
 from pf_helper.models import EntryDetail, SearchHit
 
 REPO = Path(__file__).parent.parent
+
+
+def lookup_embed(detail: EntryDetail):
+    """The embed that holds the fields: the first message of an entry."""
+    return lookup_embeds(detail)[0]
+
+
+def answer_embed(answer: Answer):
+    """The embed that holds the sources and footer: the last message of an answer."""
+    return answer_embeds(answer)[-1]
+
 
 _HIT = SearchHit(
     id="spell:heal",

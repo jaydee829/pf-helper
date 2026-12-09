@@ -28,6 +28,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 
+from pf_helper.ingest.action_costs import ACTION_COSTS, ACTIVITIES
+
 Cleaner = Callable[[str], str]
 
 # A reference to a glossary ability, with the paragraph around it when it is
@@ -41,10 +43,8 @@ _BLANK_LINES = re.compile(r"\n\s*\n")
 _NOT_SLUG = re.compile(r"[^a-z0-9]+")
 # The value a trait carries after its name: a distance, a die or a damage letter.
 _TRAIT_VALUE = re.compile(r"(.+)-(\d+|\d*d\d+|[a-z])")
-_TRAITS_IN_FEET = frozenset({"reach", "range", "range-increment", "thrown", "volley"})
+_TRAITS_IN_FEET = frozenset({"reach", "range", "range-increment", "scatter", "thrown", "volley"})
 
-_ACTION_COSTS = {1: "[Single Action]", 2: "[Two Actions]", 3: "[Three Actions]"}
-_ACTIVITIES = {"reaction": "[Reaction]", "free": "[Free Action]"}
 # Foundry writes a frequency's period as a word or as an ISO 8601 duration.
 _PERIODS = {
     "PT1M": "minute",
@@ -129,7 +129,9 @@ def format_trait(trait: str) -> str:
     """
     match = _TRAIT_VALUE.fullmatch(trait)
     if match is None:
-        return trait
+        # The one trait whose value can be a word: `versatile-vitality`.
+        name, _, value = trait.partition("-")
+        return f"{name} {value}" if name == "versatile" and value else trait
     name, value = match.groups()
     if value.isdigit():
         return f"{name} {value} feet" if name in _TRAITS_IN_FEET else f"{name} {value}"
@@ -153,7 +155,7 @@ def _ability(item: Mapping, clean: Cleaner, glossary: Collection[str]) -> str:
     system = item["system"]
     kind = _get(system, "actionType", "value")
     cost = _get(system, "actions", "value")
-    activity = _ACTION_COSTS.get(cost, "") if kind == "action" else _ACTIVITIES.get(kind, "")
+    activity = ACTION_COSTS.get(cost, "") if kind == "action" else ACTIVITIES.get(kind, "")
     head = " ".join(part for part in (item["name"].strip(), activity) if part) + _traits(system)
     html = _GLOSSARY.sub(
         lambda match: "" if match.group(2) in glossary else match.group(0),
@@ -221,7 +223,8 @@ def _damage(roll: object) -> str:
     return " ".join(part for part in parts if part)
 
 
-def _strike(item: Mapping, actions: list[Mapping], clean: Cleaner) -> str:
+def _strike(item: Mapping, actions: list[Mapping], clean: Cleaner, penalties: bool = False) -> str:
+    """One Strike. With `penalties`, its bonus on a second and a third attack too."""
     system = item["system"]
     reach = system.get("range")
     increment, maximum = _get(reach, "increment"), _get(reach, "max")
@@ -230,10 +233,16 @@ def _strike(item: Mapping, actions: list[Mapping], clean: Cleaner) -> str:
         ranged.append(f"range increment {increment} feet")
     elif isinstance(maximum, int):
         ranged.append(f"range {maximum} feet")
-    head = f"{'Ranged' if ranged else 'Melee'} [Single Action] {item['name'].strip()}"
+    head = f"{'Ranged' if ranged else 'Melee'} {ACTION_COSTS[1]} {item['name'].strip()}"
     bonus = _get(system, "bonus", "value")
+    html = _str(_get(system, "description", "value"))
     if isinstance(bonus, int):
         head += f" {bonus:+d}"
+        # A Strike whose own note is about the penalty ("no multiple attack
+        # penalty") is not given numbers that contradict it.
+        if penalties and "multiple attack penalty" not in html.lower():
+            step = 4 if "agile" in _list(_get(system, "traits", "value")) else 5
+            head += f" [{bonus - step:+d}/{bonus - 2 * step:+d}]"
     head += _traits(system, *ranged)
     rolls = system.get("damageRolls")
     dealt = [_damage(roll) for roll in (rolls.values() if isinstance(rolls, Mapping) else [])]
@@ -247,7 +256,6 @@ def _strike(item: Mapping, actions: list[Mapping], clean: Cleaner) -> str:
         head += f", Damage {' plus '.join(dealt + effects)}"
     elif effects:
         head += f", Effect {' plus '.join(effects)}"
-    html = _str(_get(system, "description", "value"))
     return _block(head, clean(html) if _has_text(html) else "")
 
 
@@ -401,7 +409,7 @@ def creature_text(
     said = _header_text(header)
     parts += _abilities(actions, clean, glossary, said, "interaction")
     parts += _abilities(actions, clean, glossary, said, "defensive")
-    parts += [_strike(item, actions, clean) for item in _items(doc, "melee")]
+    parts += [_strike(item, actions, clean, penalties=True) for item in _items(doc, "melee")]
     parts += _spellcasting(doc)
     rest = [a for a in actions if a["system"].get("category") not in ("interaction", "defensive")]
     parts += _abilities(rest, clean, glossary, said)

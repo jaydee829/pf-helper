@@ -398,6 +398,64 @@ def get_by_name(
     return rows[0] if rows else None
 
 
+# Names read from the name index when `names_with_prefix` has to filter by
+# category without the index for it. It bounds the work, not the result.
+_PREFIX_SCAN_CAP = 200
+
+
+def names_with_prefix(
+    conn: sqlite3.Connection, prefix: str, category: str | None = None, limit: int = 25
+) -> list[sqlite3.Row]:
+    """Find entries whose name starts with ``prefix``, in name order.
+
+    For autocomplete, so it never reads the whole table: each statement names
+    the index it must use, and fails rather than fall back to a scan.
+
+    Args:
+        conn: An open index connection.
+        prefix: How the name starts, matched case-insensitively (ASCII letters).
+            ``%`` and ``_`` are ordinary characters.
+        category: Restrict the names to one category. On an index built before
+            `idx_entries_category_name` existed, only the first
+            `_PREFIX_SCAN_CAP` names with the prefix are considered, so a rare
+            category under a short prefix can come back short.
+        limit: The most rows to return.
+
+    Returns:
+        Rows of ``id``, ``name``, ``category``, ``level`` and ``source_book``.
+
+    Raises:
+        sqlite3.Error: The index cannot be read, or lacks `idx_entries_name`.
+    """
+    columns = "id, name, category, level, source_book"
+    # A range rather than LIKE: SQLite only turns LIKE into an index range when it
+    # can see the pattern, and a bound parameter hides it. U+10FFFF sorts after
+    # any character a name can continue with.
+    named = "name COLLATE NOCASE >= ? AND name COLLATE NOCASE < ?"
+    span = (prefix, prefix + "􏿿")
+    by_name = f"SELECT {columns} FROM entries INDEXED BY idx_entries_name WHERE {named}"
+    if category is None:
+        return conn.execute(
+            f"{by_name} ORDER BY name COLLATE NOCASE LIMIT ?", (*span, limit)
+        ).fetchall()
+    try:
+        return conn.execute(
+            f"SELECT {columns} FROM entries INDEXED BY idx_entries_category_name "
+            f"WHERE category = ? AND {named} ORDER BY name COLLATE NOCASE LIMIT ?",
+            (category, *span, limit),
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such index" not in str(exc):
+            raise
+    # The inner LIMIT is what keeps this bounded: SQLite does not move the outer
+    # WHERE into a subquery that has one.
+    return conn.execute(
+        f"SELECT * FROM ({by_name} ORDER BY name COLLATE NOCASE LIMIT {_PREFIX_SCAN_CAP}) "
+        "WHERE category = ? LIMIT ?",
+        (*span, category, limit),
+    ).fetchall()
+
+
 def _has_column(conn: sqlite3.Connection, column: str) -> bool:
     return any(row["name"] == column for row in conn.execute("PRAGMA table_info(entries)"))
 

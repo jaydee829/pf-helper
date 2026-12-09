@@ -1,7 +1,7 @@
 """Creature and hazard text, built from fragments of real compendium documents."""
 
 from pf_helper.ingest.clean import clean_text
-from pf_helper.ingest.statblock import creature_text, hazard_text
+from pf_helper.ingest.statblock import creature_text, format_trait, hazard_text
 
 GLOSSARY = {
     "PF2E.NPC.Abilities.Glossary.Knockdown": "<p>The monster can knock its target prone.</p>",
@@ -122,7 +122,8 @@ WOLF = creature(
 
 def test_creature_text_is_what_it_can_do_then_its_lore():
     assert creature_text(WOLF, clean, glossary=GLOSSARY) == (
-        "Melee [Single Action] Jaws +9 (unarmed), Damage 1d6+2 piercing plus Knockdown\n\n"
+        "Melee [Single Action] Jaws +9 [+4/-1] (unarmed), Damage 1d6+2 piercing plus "
+        "Knockdown\n\n"
         "Pack Attack\n"
         "The wolf's Strikes deal 1d4 extra damage to creatures within reach of at least two of "
         "the wolf's allies.\n\n"
@@ -192,7 +193,7 @@ def test_abilities_are_read_in_statblock_order():
         "Variant grizzly bear",
         "Wild Empathy",
         "Ferocity [Reaction]",
-        "Melee [Single Action] Jaws +9",
+        "Melee [Single Action] Jaws +9 [+4/-1]",
         "Swallow Whole [Single Action]",
         "A bear.",
     ]
@@ -267,13 +268,51 @@ def test_strike_shows_range_traits_every_damage_roll_and_named_effects():
         ]
     )
     assert creature_text(doc, clean).split("\n\n")[:4] == [
-        "Ranged [Single Action] Composite Longbow +14 (deadly d10, propulsive, volley 30 feet, "
-        "versatile P, range increment 100 feet), Damage 1d8+4 piercing",
-        "Melee [Single Action] Fangs +11 (reach 10 feet, two-hand d8), Effect Siphon Life",
-        "Melee [Single Action] Bomb +9 (thrown 20 feet), Damage 2d6 fire plus 1d4 persistent fire "
-        "plus 2 fire splash",
-        "Melee [Single Action] Tentacle +15, Effect Improved Grab",
+        "Ranged [Single Action] Composite Longbow +14 [+9/+4] (deadly d10, propulsive, volley 30 "
+        "feet, versatile P, range increment 100 feet), Damage 1d8+4 piercing",
+        "Melee [Single Action] Fangs +11 [+6/+1] (reach 10 feet, two-hand d8), Effect Siphon Life",
+        "Melee [Single Action] Bomb +9 [+4/-1] (thrown 20 feet), Damage 2d6 fire plus 1d4 "
+        "persistent fire plus 2 fire splash",
+        "Melee [Single Action] Tentacle +15 [+10/+5], Effect Improved Grab",
     ]
+
+
+def test_creature_strike_states_its_bonus_for_a_second_and_third_attack():
+    # pathfinder-monster-core/wolf.json (Jaws) and giant-octopus.json (Arm, agile).
+    doc = creature(
+        [
+            strike("Jaws", 9, traits=("unarmed",)),
+            strike("Arm", 18, traits=("agile", "reach-15")),
+            strike("Fist", 2),
+        ]
+    )
+    assert creature_text(doc, clean).split("\n\n") == [
+        "Melee [Single Action] Jaws +9 [+4/-1] (unarmed)",
+        "Melee [Single Action] Arm +18 [+14/+10] (agile, reach 15 feet)",
+        "Melee [Single Action] Fist +2 [-3/-8]",
+    ]
+
+
+def test_hazard_strike_has_no_multiple_attack_penalty_numbers():
+    # A hazard's attacks are made by its routine, most of them with no penalty.
+    doc = {"items": [strike("Spear", 14, (("2d6+7", "piercing"),))], "system": {"details": {}}}
+    assert hazard_text(doc, clean) == "Melee [Single Action] Spear +14, Damage 2d6+7 piercing"
+
+
+def test_trait_values_are_written_as_a_statblock_writes_them():
+    # Weapon traits of the equipment pack: a scatter is a radius, and a
+    # versatile trait can name a damage type in full (versatile-vitality).
+    written = {
+        "scatter-10": "scatter 10 feet",
+        "versatile-vitality": "versatile vitality",
+        "versatile-s": "versatile S",
+        "fatal-aim-d12": "fatal-aim d12",
+        "capacity-5": "capacity 5",
+        "two-hand-d10": "two-hand d10",
+        "attached-to-shield": "attached-to-shield",
+        "free-hand": "free-hand",
+    }
+    assert {trait: format_trait(trait) for trait in written} == written
 
 
 def test_strike_keeps_its_own_note():

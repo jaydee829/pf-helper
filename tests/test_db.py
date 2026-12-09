@@ -619,3 +619,94 @@ def test_a_name_nothing_has_is_looked_up_without_reading_every_entry(tmp_path, c
         conn.set_trace_callback(None)
         conn.close()
     assert plans and all("idx_entries_former_names" in plan for plan in plans)
+
+
+# --- names for /lookup autocomplete (#32) ---
+
+
+def _names_index(tmp_path: Path, *, previous_release: bool = False) -> sqlite3.Connection:
+    conn = db.connect(tmp_path / "t.db")
+    db.create_schema(conn)
+    names = [
+        ("action:grab", "Grab", "action"),
+        ("trait:grab", "Grab", "trait"),
+        ("action:grapple", "Grapple", "action"),
+        ("spell:gravity-well", "Gravity Well", "spell"),
+        ("condition:grabbed", "Grabbed", "condition"),
+        ("spell:heal", "Heal", "spell"),
+        ("equipment:100-percent", "100% Proof", "equipment"),
+        ("equipment:100-feet", "100_feet of rope", "equipment"),
+    ]
+    db.insert_entries(conn, [_entry(id=i, name=n, category=c) for i, n, c in names])
+    if previous_release:
+        # What an index built before the autocomplete index existed looks like.
+        conn.execute("DROP INDEX idx_entries_category_name")
+    return conn
+
+
+def test_names_with_prefix_is_case_insensitive_and_in_name_order(tmp_path):
+    conn = _names_index(tmp_path)
+    try:
+        rows = db.names_with_prefix(conn, "gRA")
+        assert [(r["name"], r["category"]) for r in rows] == [
+            ("Grab", "action"),
+            ("Grab", "trait"),
+            ("Grabbed", "condition"),
+            ("Grapple", "action"),
+            ("Gravity Well", "spell"),
+        ]
+        assert rows[0]["id"] == "action:grab"
+        assert [r["name"] for r in db.names_with_prefix(conn, "gra", limit=2)] == ["Grab", "Grab"]
+        assert db.names_with_prefix(conn, "zz") == []
+    finally:
+        conn.close()
+
+
+def test_names_with_prefix_takes_wildcard_characters_literally(tmp_path):
+    conn = _names_index(tmp_path)
+    try:
+        assert [r["name"] for r in db.names_with_prefix(conn, "100%")] == ["100% Proof"]
+        assert [r["name"] for r in db.names_with_prefix(conn, "100_")] == ["100_feet of rope"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("previous_release", [False, True])
+def test_names_with_prefix_keeps_to_the_category(tmp_path, previous_release):
+    conn = _names_index(tmp_path, previous_release=previous_release)
+    try:
+        rows = db.names_with_prefix(conn, "gra", "action")
+        assert [r["id"] for r in rows] == ["action:grab", "action:grapple"]
+        assert db.names_with_prefix(conn, "gra", "deity") == []
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("category", "previous_release", "index"),
+    [
+        (None, False, "idx_entries_name"),
+        ("action", False, "idx_entries_category_name"),
+        ("action", True, "idx_entries_name"),
+    ],
+)
+def test_names_with_prefix_never_reads_every_entry(tmp_path, category, previous_release, index):
+    # It runs on every keystroke, and Discord waits three seconds for the reply:
+    # a scan of the table takes longer than that on a small host.
+    conn = _names_index(tmp_path, previous_release=previous_release)
+    plans: list[str] = []
+
+    def explain(sql: str) -> None:
+        # The callback is handed the statement with its values filled in.
+        if sql.startswith("SELECT"):
+            plans.extend(row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
+
+    try:
+        conn.set_trace_callback(explain)
+        db.names_with_prefix(conn, "gra", category)
+    finally:
+        conn.set_trace_callback(None)
+        conn.close()
+    on_entries = [plan for plan in plans if "entries" in plan]
+    assert on_entries and all(f"SEARCH entries USING INDEX {index}" in p for p in on_entries)
+    assert not any("TEMP B-TREE" in plan for plan in plans)

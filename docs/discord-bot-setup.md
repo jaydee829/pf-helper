@@ -4,11 +4,26 @@ A step-by-step guide to get the bot running and verify it, assuming you've
 **never set up a Discord bot before**. Should take ~15 minutes.
 
 The bot has four slash commands:
-- `/lookup <name>` — look up one rules entry (instant, local, no AI). When several
-  entries share the name it shows the likeliest one and lists the others.
+- `/lookup <name>` — look up one rules entry (instant, local, no AI). As you
+  type the name, Discord suggests entries that start with it, each with its
+  category (`Grab (action)`, `Grab (trait)`); pick one to get exactly that
+  entry. You can also ignore the suggestions and type a name out: when several
+  entries share it, the bot shows the likeliest one and lists the others, and a
+  misspelt name gets "did you mean" suggestions.
 - `/search <query>` — search the rules (instant, local, no AI).
 - `/ask <question>` — natural-language rules answer (uses Claude on your
   subscription).
+
+`/lookup` and `/search` take an optional `category`. Discord suggests the
+categories as you type (there are more of them than Discord allows as a fixed
+list); something that is not a category, such as `spel`, is refused with a
+private message that lists them, rather than being ignored. With a category
+chosen, `/lookup` suggests names from that category only.
+
+An entry or an answer too long for one Discord embed continues in up to two
+further messages, split between paragraphs. Past that (about 12,000
+characters) the last message says the text was cut short, with a link to the
+full entry on Archives of Nethys.
 - `/about` — what the bot is, Paizo's Community Use Policy notice, a contact
   link and a link to the licences and credits. Shown only to the person who
   runs it; works without the rules index and is never rate-limited.
@@ -158,6 +173,13 @@ In any channel the bot can see, type each command and confirm the result:
 - [ ] **`/lookup Frightened`** → an embed titled **Frightened** (the title is a
       link to Archives of Nethys), with the condition text and a "Full entry on
       AON" link.
+- [ ] **`/lookup`, then type `gra` slowly** → a list of suggestions appears
+      within a moment, such as **Grab (action)**. Pick one → that entry.
+- [ ] **`/lookup Frightened` with `category` typed as `spel`** → a reply only
+      you can see, saying `spel` is not a category and listing the real ones.
+- [ ] **`/lookup` a creature with a long entry** (an ancient dragon, say) → the
+      statblock embed, followed by one or two messages titled
+      **… (continued, 2/3)**, ending with the creature's description.
 - [ ] **`/search status penalty`** → an embed listing several matching entries,
       each name linking to its AON page.
 - [ ] **`/ask How does flanking work?`** → an answer embed, with a **Sources
@@ -185,6 +207,12 @@ If all of those behave as described, the bot is verified. 🎉
   during `pf-helper setup` (or set `PF_HELPER_DISCORD_GUILD_ID` before running);
   without it they're global and take up to an hour. Try re-running the bot, and
   refresh Discord (Ctrl+R).
+- **`/lookup` suggests no names, or none for a rare category:** suggestions
+  need the rules index; if the bot started without one there are none (the
+  commands say so when run). With a `category` chosen they also rely on a part
+  of the index added in a later version: on an older index, short prefixes in
+  small categories can come up empty until you rebuild it with
+  `pf-helper ingest`. Typing the full name always works.
 - **Every slash command shows twice:** the commands are registered both for
   your server and globally. Started with a guild/server ID, the bot fixes this
   itself: it registers the commands in that server and removes its global ones
