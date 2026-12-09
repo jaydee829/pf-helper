@@ -134,7 +134,7 @@ the Phase 4 planning features build on.
 | #14 | ✅ Done (PR #100). Structured filters (level/traits/source), traits in hits, pagination with a total, `list_entries` browse tool. |
 | #101 | ✅ Done (PR #105). Rarity is a trait on Foundry entries too, so "uncommon dwarf feats" can be filtered |
 | #45 | Character build planning: prerequisites + spell-tradition columns, browse by class/tradition/level |
-| #102 | Spell headers: write the casting cost as `[Two Actions]`, not `Cast: 2` |
+| #102 | ✅ Done (PR #107). Spell headers: write the casting cost as `[Two Actions]`, not `Cast: 2` |
 | #103 | ✅ Done (PR #109). Discord `/search` takes the level, trait and source filters from #14 (traits and books suggested from memory; impossible filters refused privately) and says how many matched in all; `/browse` lists by the same filters, as `list_entries` does |
 | #104 | Find a misspelt single word (`firebal`, `grappel`) |
 | #32 | ✅ Done (PR #97). Discord: category choices + name autocomplete |
