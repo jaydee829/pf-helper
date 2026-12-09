@@ -131,7 +131,7 @@ the Phase 4 planning features build on.
 | Issue | Summary |
 |---|---|
 | #13 | ✅ Done (PRs #71, #98). FTS quality: bm25 name weighting, `snippet()` excerpts, AND-first matching, drop `raw_json` from hits; the entry a question names ranks first |
-| #14 | Structured filters (level/traits/rarity/source), traits in hits, pagination, browse tool |
+| #14 | ✅ Done (PR #100). Structured filters (level/traits/source), traits in hits, pagination with a total, `list_entries` browse tool. Not rarity: the index records it only for AON-sourced entries, so "uncommon dwarf feats" waits on the ingest putting rarity into traits |
 | #32 | Discord: category choices + name autocomplete |
 | #33 | Discord: paginate long entries/answers (wire up or remove `split_message`) |
 
