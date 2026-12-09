@@ -142,6 +142,40 @@ _OTHER_MATCH_COUNT_DESCRIPTION = (
 )
 
 
+@dataclass(frozen=True)
+class Filters:
+    """Conditions an entry has to meet, on top of the text searched for and the category.
+
+    Every condition given has to hold. The default is no condition at all.
+
+    Attributes:
+        min_level: Lowest level (or spell rank) wanted, inclusive.
+        max_level: Highest level (or spell rank) wanted, inclusive. With either
+            bound set, entries that have no level are left out.
+        traits: Traits the entry must have, every one of them. Compared whole
+            and without regard to case; blank ones are ignored.
+        source: The book the entry is from, as `source_book` gives it. Case is
+            ignored, and so is a leading "Pathfinder": the sources spell one
+            book "Pathfinder Player Core" and "Player Core". Blank means any.
+    """
+
+    min_level: int | None = None
+    max_level: int | None = None
+    traits: tuple[str, ...] = ()
+    source: str | None = None
+
+
+NO_FILTERS = Filters()
+
+_TRAITS_DESCRIPTION = "The entry's traits, e.g. ['fire', 'concentrate']"
+_SOURCE_BOOK_DESCRIPTION = "The book the entry is from, if known"
+_TOTAL_DESCRIPTION = (
+    "How many entries match in all. When it is more than `offset` plus the number "
+    "returned here, there are more: call again with a larger `offset`."
+)
+_OFFSET_DESCRIPTION = "How many matching entries come before the first one returned here"
+
+
 class SearchHit(BaseModel):
     """A lean search result row (token-cheap; for scanning)."""
 
@@ -149,6 +183,8 @@ class SearchHit(BaseModel):
     name: str
     category: str
     level: int | None = Field(default=None, description="Level or spell rank, if any")
+    traits: list[str] = Field(default_factory=list, description=_TRAITS_DESCRIPTION)
+    source_book: str | None = Field(default=None, description=_SOURCE_BOOK_DESCRIPTION)
     excerpt: str = Field(
         description=(
             "The part of the entry's text that holds the words searched for, or how "
@@ -160,6 +196,44 @@ class SearchHit(BaseModel):
     license: str | None = Field(default=None, description=_LICENSE_DESCRIPTION)
     former_names: list[str] = Field(default_factory=list, description=_FORMER_NAMES_DESCRIPTION)
     remastered_in: RemasteredIn | None = Field(default=None, description=_REMASTERED_IN_DESCRIPTION)
+
+
+class SearchResults(BaseModel):
+    """One page of a search: the hits, and how many entries matched in all.
+
+    The hits are in ``result`` because that is where a client found them when
+    `search` returned a bare list: the MCP SDK wraps a list as ``{"result":
+    [...]}``. A client written then reads this without change.
+    """
+
+    result: list[SearchHit] = Field(description="The matching entries on this page, best first")
+    total: int = Field(description=_TOTAL_DESCRIPTION)
+    offset: int = Field(default=0, description=_OFFSET_DESCRIPTION)
+
+
+class EntrySummary(BaseModel):
+    """An entry as a listing shows it: what it is, without any of its text."""
+
+    id: str = Field(description=_ID_DESCRIPTION)
+    name: str
+    category: str
+    level: int | None = Field(default=None, description="Level or spell rank, if any")
+    traits: list[str] = Field(default_factory=list, description=_TRAITS_DESCRIPTION)
+    source_book: str | None = Field(default=None, description=_SOURCE_BOOK_DESCRIPTION)
+    license: str | None = Field(
+        default=None, description="'ORC' (Remaster), 'OGL' (legacy), or null when unknown"
+    )
+    source_url: str = Field(default="", description="AON page link for this entry")
+
+
+class EntryList(BaseModel):
+    """One page of a listing: the entries, and how many there are in all."""
+
+    result: list[EntrySummary] = Field(
+        description="The entries on this page, by level and then by name"
+    )
+    total: int = Field(description=_TOTAL_DESCRIPTION)
+    offset: int = Field(default=0, description=_OFFSET_DESCRIPTION)
 
 
 class EntryRef(BaseModel):

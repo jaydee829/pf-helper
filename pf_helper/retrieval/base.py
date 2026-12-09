@@ -4,10 +4,20 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from pf_helper.models import MAX_OTHER_MATCHES, EntryDetail, SearchHit
+from pf_helper.models import (
+    MAX_OTHER_MATCHES,
+    NO_FILTERS,
+    EntryDetail,
+    EntryList,
+    Filters,
+    SearchHit,
+    SearchResults,
+)
 
-__all__ = ["MAX_LIMIT", "MAX_OTHER_MATCHES", "Retriever"]
+__all__ = ["MAX_LIMIT", "MAX_OTHER_MATCHES", "NO_FILTERS", "Retriever"]
 
+# The most entries one call returns, whatever limit it asks for. The rest are
+# reached with `offset`.
 MAX_LIMIT = 50
 
 
@@ -16,7 +26,68 @@ class Retriever(ABC):
         """Release anything the retriever holds open. Safe to call more than once."""
 
     @abstractmethod
-    def search(self, query: str, category: str | None, limit: int) -> list[SearchHit]: ...
+    def search(self, query: str, category: str | None, limit: int) -> list[SearchHit]:
+        """Find the entries that best match the query: the first page of `search_page`.
+
+        Args:
+            query: Free text.
+            category: Restrict the search to one category.
+            limit: The most hits to return, between 1 and `MAX_LIMIT`; a value
+                outside that range is brought into it.
+
+        Returns:
+            The hits, best first.
+        """
+
+    @abstractmethod
+    def search_page(
+        self,
+        query: str,
+        category: str | None,
+        limit: int,
+        *,
+        offset: int = 0,
+        filters: Filters = NO_FILTERS,
+    ) -> SearchResults:
+        """Find the entries that match the query and the filters, a page at a time.
+
+        With no offset and no filters the hits are those of `search`, in the
+        same order.
+
+        Args:
+            query: Free text.
+            category: Restrict the search to one category.
+            limit: The most hits to return, between 1 and `MAX_LIMIT`; a value
+                outside that range is brought into it.
+            offset: How many of the best hits to skip. Negative counts as 0.
+            filters: Conditions every hit has to meet.
+
+        Returns:
+            The page of hits, best first, and how many entries match in all.
+        """
+
+    @abstractmethod
+    def list_entries(
+        self,
+        category: str | None,
+        limit: int,
+        *,
+        offset: int = 0,
+        filters: Filters = NO_FILTERS,
+    ) -> EntryList:
+        """List the entries of a category, or that meet the filters, a page at a time.
+
+        Args:
+            category: Restrict the listing to one category.
+            limit: The most entries to return, between 1 and `MAX_LIMIT`; a
+                value outside that range is brought into it.
+            offset: How many entries to skip. Negative counts as 0.
+            filters: Conditions every entry has to meet.
+
+        Returns:
+            The page of entries, by level (entries with none first) and then by
+            name, and how many there are in all.
+        """
 
     @abstractmethod
     def get(self, name: str, category: str | None) -> EntryDetail | None:

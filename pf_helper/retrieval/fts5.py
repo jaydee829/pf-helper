@@ -8,8 +8,17 @@ import threading
 from collections.abc import Sequence
 from pathlib import Path
 
-from pf_helper.models import MAX_OTHER_MATCHES, EntryDetail, EntryRef, SearchHit
-from pf_helper.retrieval.base import MAX_LIMIT, Retriever
+from pf_helper.models import (
+    MAX_OTHER_MATCHES,
+    EntryDetail,
+    EntryList,
+    EntryRef,
+    EntrySummary,
+    Filters,
+    SearchHit,
+    SearchResults,
+)
+from pf_helper.retrieval.base import MAX_LIMIT, NO_FILTERS, Retriever
 from pf_helper.store import db
 
 _EXCERPT_LEN = 240
@@ -58,23 +67,55 @@ class Fts5Retriever(Retriever):
                 self._conn.close()
 
     def search(self, query: str, category: str | None, limit: int) -> list[SearchHit]:
-        limit = max(1, min(limit, MAX_LIMIT))
         with self._lock:
-            rows = db.fts_search(self._conn, query, category, limit)
-        return [
-            SearchHit(
+            # Not `search_page`: nothing here shows a total, and counting costs a query.
+            rows = db.fts_search(self._conn, query, category, _clamp(limit))
+        return [_hit(row) for row in rows]
+
+    def search_page(
+        self,
+        query: str,
+        category: str | None,
+        limit: int,
+        *,
+        offset: int = 0,
+        filters: Filters = NO_FILTERS,
+    ) -> SearchResults:
+        offset = max(offset, 0)
+        with self._lock:
+            rows, total = db.fts_search_page(
+                self._conn, query, category, _clamp(limit), offset=offset, filters=filters
+            )
+        return SearchResults(total=total, offset=offset, result=[_hit(row) for row in rows])
+
+    def list_entries(
+        self,
+        category: str | None,
+        limit: int,
+        *,
+        offset: int = 0,
+        filters: Filters = NO_FILTERS,
+    ) -> EntryList:
+        offset = max(offset, 0)
+        with self._lock:
+            rows = db.list_entries(
+                self._conn, category, _clamp(limit), offset=offset, filters=filters
+            )
+            total = db.count_entries(self._conn, category, filters=filters)
+        entries = [
+            EntrySummary(
                 id=row["id"],
                 name=row["name"],
                 category=row["category"],
                 level=row["level"],
-                excerpt=_excerpt(row["text"], row["snippet"]),
-                source_url=row["source_url"],
+                traits=_traits(row),
+                source_book=row["source_book"],
                 license=db.row_license(row),
-                former_names=db.row_former_names(row),
-                remastered_in=db.row_remastered_in(row),
+                source_url=row["source_url"],
             )
             for row in rows
         ]
+        return EntryList(total=total, offset=offset, result=entries)
 
     def get(self, name: str, category: str | None) -> EntryDetail | None:
         with self._lock:
@@ -89,15 +130,38 @@ class Fts5Retriever(Retriever):
         return None if row is None else _detail(row)
 
 
+def _clamp(limit: int) -> int:
+    return max(1, min(limit, MAX_LIMIT))
+
+
+def _traits(row: sqlite3.Row) -> list[str]:
+    return [t for t in (row["traits"] or "").split(",") if t]
+
+
+def _hit(row: sqlite3.Row) -> SearchHit:
+    return SearchHit(
+        id=row["id"],
+        name=row["name"],
+        category=row["category"],
+        level=row["level"],
+        traits=_traits(row),
+        source_book=row["source_book"],
+        excerpt=_excerpt(row["text"], row["snippet"]),
+        source_url=row["source_url"],
+        license=db.row_license(row),
+        former_names=db.row_former_names(row),
+        remastered_in=db.row_remastered_in(row),
+    )
+
+
 def _detail(row: sqlite3.Row, others: Sequence[sqlite3.Row] = ()) -> EntryDetail:
-    traits = [t for t in (row["traits"] or "").split(",") if t]
     stats = {label: value for label, value in json.loads(row["stats_json"] or "[]")}
     return EntryDetail(
         id=row["id"],
         name=row["name"],
         category=row["category"],
         level=row["level"],
-        traits=traits,
+        traits=_traits(row),
         source_book=row["source_book"],
         stats=stats,
         text=row["text"],

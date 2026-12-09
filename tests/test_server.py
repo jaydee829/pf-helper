@@ -12,7 +12,7 @@ from pf_helper import server as srv
 from pf_helper.config import Config
 from pf_helper.ingest.build import build_index
 from pf_helper.ingest.sources import FoundrySource
-from pf_helper.models import Category
+from pf_helper.models import NO_FILTERS, Category, EntryList, SearchResults
 from pf_helper.retrieval.base import Retriever
 
 FIXTURE_PACKS = Path(__file__).parent / "fixtures" / "foundry"
@@ -26,7 +26,7 @@ def _setup(tmp_path):
 
 def test_search_tool_returns_hits(tmp_path):
     _setup(tmp_path)
-    hits = srv.search("status penalty", category="condition", limit=5)
+    hits = srv.search("status penalty", category="condition", limit=5).result
     assert any(h.name == "Frightened" for h in hits)
 
 
@@ -59,7 +59,7 @@ def test_search_accepts_category_enum(tmp_path):
     # Exercises the str(category) translation through an actual Category member,
     # not just the plain-string shortcut.
     _setup(tmp_path)
-    hits = srv.search("status penalty", category=Category.CONDITION, limit=5)
+    hits = srv.search("status penalty", category=Category.CONDITION, limit=5).result
     assert any(h.name == "Frightened" for h in hits)
 
 
@@ -154,7 +154,7 @@ def test_tools_pick_up_an_index_built_after_startup(tmp_path):
     with pytest.raises(ToolError):
         srv.search("status penalty", category=None, limit=5)
     build_index(cfg, [FoundrySource(FIXTURE_PACKS)])
-    assert srv.search("status penalty", category=None, limit=5)
+    assert srv.search("status penalty", category=None, limit=5).result
 
 
 class _FakeRetriever(Retriever):
@@ -167,6 +167,12 @@ class _FakeRetriever(Retriever):
 
     def search(self, query, category, limit):
         return []
+
+    def search_page(self, query, category, limit, *, offset=0, filters=NO_FILTERS):
+        return SearchResults(result=[], total=0)
+
+    def list_entries(self, category, limit, *, offset=0, filters=NO_FILTERS):
+        return EntryList(result=[], total=0)
 
     def get(self, name, category):
         return None
@@ -305,7 +311,7 @@ def _setup_namesakes(tmp_path) -> None:
 
 def test_get_entry_by_id_fetches_each_hit_search_returned(tmp_path):
     _setup_namesakes(tmp_path)
-    hits = srv.search("swim", category=None, limit=10)
+    hits = srv.search("swim", category=None, limit=10).result
     assert len(hits) == 4
     for hit in hits:
         detail = srv.get_entry(id=hit.id)

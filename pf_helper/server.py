@@ -1,7 +1,8 @@
 """MCP server (MCPServer, mcp 2.x) exposing PF2e retrieval tools.
 
-Two tools: `search` (lean hits, category enum) and `get_entry` (full detail,
-by the id of a hit or by name).
+Three tools: `search` (lean ranked hits for a text, with filters),
+`list_entries` (every entry of a category or that meets the filters, without
+text) and `get_entry` (full detail, by the id of a hit or by name).
 The server performs no LLM calls — Claude reasons over what these return.
 
 It serves over stdio by default, for a client on the same machine, or over
@@ -32,7 +33,14 @@ from pf_helper.http_auth import (
     Send,
     normalize_token,
 )
-from pf_helper.models import Category, EntryDetail, SearchHit
+from pf_helper.models import (
+    NO_FILTERS,
+    Category,
+    EntryDetail,
+    EntryList,
+    Filters,
+    SearchResults,
+)
 from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
 from pf_helper.store.db import IndexUnavailableError, validate_index
@@ -108,19 +116,98 @@ def _get_retriever() -> Retriever:
         return _retriever
 
 
+def _filters(
+    min_level: int | None, max_level: int | None, traits: list[str] | None, source: str | None
+) -> Filters:
+    """The filters a tool call asked for; a client's blank placeholders count as not given."""
+    return Filters(
+        min_level=min_level,
+        max_level=max_level,
+        traits=tuple(t.strip() for t in traits or () if t.strip()),
+        source=(source or "").strip() or None,
+    )
+
+
+# The arguments after `limit` are newer than the tool and all optional. A call
+# that sends only `query`, `category` and `limit` finds the same hits in the same
+# order as it did when the tool returned a bare list, and a client finds them
+# where it did then: see `SearchResults`.
 @mcp.tool()
-def search(query: str, category: Category | None = None, limit: int = 10) -> list[SearchHit]:
-    """Search Pathfinder 2e rules. Returns lean ranked hits (name, category,
-    level, excerpt, id). Use `category` to scope. For a hit's full text call
-    `get_entry` with that hit's `id`: names are shared between entries, so a
-    name may fetch a different entry from the one found here.
+def search(
+    query: str,
+    category: Category | None = None,
+    limit: int = 10,
+    offset: int = 0,
+    min_level: int | None = None,
+    max_level: int | None = None,
+    traits: list[str] | None = None,
+    source: str | None = None,
+) -> SearchResults:
+    """Search Pathfinder 2e rules by text. Returns `result`, the ranked hits
+    (name, category, level, traits, source_book, excerpt, id), and `total`, how
+    many entries match in all.
+    Narrow the search with any of: `category`; `min_level` and `max_level`
+    (level or spell rank, inclusive; entries that have no level are then left
+    out); `traits` (the entry has every one of them, e.g. ["fire",
+    "concentrate"]); `source` (the book, as a hit's `source_book` gives it,
+    e.g. "Player Core").
+    `limit` is at most 50; a larger value is treated as 50. When `total` is
+    more than the hits you have, call again with `offset` set to the number of
+    hits you already have.
+    To list entries without searching for words (every condition, all level
+    3-5 fire spells) use `list_entries`.
+    For a hit's full text call `get_entry` with that hit's `id`: names are
+    shared between entries, so a name may fetch a different entry from the one
+    found here.
     Fails with an error saying what is wrong if the rules index is missing or
     unusable; pass that message on to the user.
     Each hit includes a `source_url` (its Archives of Nethys / AON page) — cite
     it when you answer."""
     r = _get_retriever()
     cat = str(category) if category is not None else None
-    return r.search(query, category=cat, limit=limit)
+    return r.search_page(
+        query,
+        cat,
+        limit,
+        offset=offset,
+        filters=_filters(min_level, max_level, traits, source),
+    )
+
+
+@mcp.tool()
+def list_entries(
+    category: Category | None = None,
+    min_level: int | None = None,
+    max_level: int | None = None,
+    traits: list[str] | None = None,
+    source: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> EntryList:
+    """List Pathfinder 2e entries by what they are, without searching for
+    words: every condition, the level 3-5 fire spells, the dwarf feats of one
+    book. Give at least one of `category`, `min_level`, `max_level`, `traits`
+    and `source`; they mean what they mean in `search`, and an entry has to
+    meet all of those given.
+    Returns `result`, the entries (name, category, level, traits, source_book,
+    id; none of their text) ordered by level and then by name, and `total`,
+    how many there are in all.
+    `limit` is at most 50; a larger value is treated as 50. When `total` is
+    more than the entries you have, call again with `offset` set to the number
+    of entries you already have.
+    For an entry's text call `get_entry` with its `id`.
+    Fails with an error saying what is wrong if the rules index is missing or
+    unusable; pass that message on to the user.
+    Each entry includes a `source_url` (its Archives of Nethys / AON page);
+    cite it when you answer."""
+    filters = _filters(min_level, max_level, traits, source)
+    if category is None and filters == NO_FILTERS:
+        raise ToolError(
+            "Give at least one of `category`, `min_level`, `max_level`, `traits` or `source`."
+        )
+    r = _get_retriever()
+    cat = str(category) if category is not None else None
+    return r.list_entries(cat, limit, offset=offset, filters=filters)
 
 
 # `name` lost its "required" and `id` is new and optional; a call that sends only
