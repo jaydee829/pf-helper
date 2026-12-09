@@ -216,6 +216,25 @@ Rarity (uncommon, rare), a spell's traditions and a feat's prerequisites are
 recorded when the index is built: an index built by an earlier version lists
 as it did, without them, until `pf-helper ingest` is run again.
 
+## The prompts
+The server also offers three prompts: ready-made requests you pick in your
+client (where and whether they appear depends on the client) and fill in. Each
+tells the model which tools to call and in what order, and to take every number
+and rules fact from a tool result, never from memory.
+
+| Prompt | You give | It walks the model through |
+|---|---|---|
+| `encounter_prep` | `party_level`; optionally `party_size` (4), `threat` (moderate), `theme` | The XP budget, creatures and hazards of suitable level, the total checked against the budget, the full entries of those chosen. |
+| `session_prep` | `party_level`, `description`; optionally `party_size` (4) | Budgeted encounters, treasure for the level, skill-challenge DCs, the conditions and rules to keep at hand. |
+| `build_plan` | `class_name`, `level`, `concept`; optionally `ancestry` | Listing the class's features, the legal class, ancestry, general and skill feats with their prerequisites, and the spells by tradition and rank; then a plan level by level. |
+
+Levels are 1 to 20, a party is 1 to 12 characters, and `threat` is one of
+trivial, low, moderate, severe, extreme; anything else is refused with a
+message saying what to change. The budget, treasure and DC steps name
+calculator tools (`encounter_budget`, `treasure_by_level`, `dc_by_level`); on a
+server without them the prompts tell the model to look the rule up with `search`
+instead.
+
 ## Updating content
 Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 
@@ -262,7 +281,8 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
   `Retriever` interface (`pf_helper/retrieval/`) serves it; `pf_helper/server.py`
   exposes `search`, `list_entries` and `get_entry` as MCP tools (`get_entry`
   takes the `id` of a search hit, or a name; a name that several entries share returns the likeliest
-  one and lists the rest in `other_matches`). See
+  one and lists the rest in `other_matches`), and registers the planning
+  prompts, whose text is built in `pf_helper/mcp_prompts.py`. See
   `docs/superpowers/specs/` for the full design.
 
 ## Discord bot (optional)
