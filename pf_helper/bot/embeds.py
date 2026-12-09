@@ -225,10 +225,11 @@ def answer_embed(answer: Answer) -> discord.Embed:
     # model's markdown and can end in a list or a code block.
     embed.add_field(name="Notices", value=NOTICE_LINK, inline=False)
     footer = [footer_text()]
+    via = f"{answer.engine} ({answer.cached_engine})" if answer.cached_engine else answer.engine
     if answer.engine == "cache" and answer.match_score is not None:
-        footer.insert(0, f"answered via cache · similar question ({answer.match_score:.2f})")
+        footer.insert(0, f"answered via {via} · similar question ({answer.match_score:.2f})")
     elif answer.engine:
-        footer.insert(0, f"answered via {answer.engine}")
+        footer.insert(0, f"answered via {via}")
     embed.set_footer(text=" · ".join(footer))
     return embed
 

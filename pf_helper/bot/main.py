@@ -304,6 +304,32 @@ async def on_tree_error(
     await _reply_privately(interaction, _COMMAND_FAILED)
 
 
+async def _sync_commands(tree: app_commands.CommandTree, guild_id: int | None) -> None:
+    """Register the slash commands with Discord: in one guild if given, else globally.
+
+    With a guild, the global registration is emptied as well. A start without a guild id
+    leaves global commands at Discord, and beside the guild's copies they would show
+    every command twice. This costs one more request per start, and it is the same
+    request whether or not there was anything to remove.
+
+    Args:
+        tree: The bot's command tree, with the commands defined as global ones.
+        guild_id: The guild to register the commands in, or None for global commands.
+    """
+    if guild_id is None:
+        await tree.sync()
+        return
+    guild = discord.Object(id=guild_id)
+    tree.copy_global_to(guild=guild)
+    # The guild first: if Discord refuses it (a wrong id, a server the bot is not in),
+    # this raises and the global commands that still work are left alone.
+    await tree.sync(guild=guild)
+    # Only after the copy, or there is nothing to copy. `sync()` sends what the tree
+    # holds, so the tree's own global commands have to go for the list sent to be empty.
+    tree.clear_commands(guild=None)
+    await tree.sync()
+
+
 def build_bot(
     bot_cfg: BotConfig,
     answer_cfg: AnswerConfig,
@@ -333,12 +359,7 @@ def build_bot(
 
     @bot.event
     async def setup_hook():
-        if bot_cfg.guild_id:
-            guild = discord.Object(id=bot_cfg.guild_id)
-            bot.tree.copy_global_to(guild=guild)
-            await bot.tree.sync(guild=guild)
-        else:
-            await bot.tree.sync()
+        await _sync_commands(bot.tree, bot_cfg.guild_id)
 
     @bot.tree.command(name="lookup", description="Look up a PF2e rules entry by exact name.")
     @app_commands.describe(name="Exact entry name", category="Optional category filter")

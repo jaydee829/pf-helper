@@ -172,6 +172,19 @@ async def test_query_logger_records_cache_and_auth():
 
 
 @pytest.mark.asyncio
+async def test_query_logger_records_which_engine_wrote_a_cache_hit():
+    recs = []
+    cache = FakeCache(hit=Answer("cached", [("n", "u")], "cache", cached_engine="rag"))
+    await ask(
+        "q", cache=cache, engine_a=FakeEngine(), engine_b=FakeEngine(), query_logger=recs.append
+    )
+    assert (recs[-1]["served_by"], recs[-1]["cached_engine"]) == ("cache", "rag")
+    a = FakeEngine(Answer("A-ans", [("n", "u")], "agent"))
+    await ask("q", cache=FakeCache(), engine_a=a, engine_b=FakeEngine(), query_logger=recs.append)
+    assert recs[-1]["cached_engine"] is None  # not a cache hit
+
+
+@pytest.mark.asyncio
 async def test_engine_fallback_logs_once_not_per_engine():
     # engine A fails with ClaudeSDKError (continue, no log), B succeeds -> exactly one log
     recs = []

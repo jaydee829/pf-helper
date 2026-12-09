@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -208,3 +209,111 @@ def test_close_releases_the_file(tmp_path):
     cache.close()
     (tmp_path / "ask_cache.db").unlink()  # Windows refuses while a connection is open
     cache.close()  # closing twice is harmless
+
+
+def _norms(cache: AnswerCache) -> set[str]:
+    return {r["norm"] for r in cache._conn.execute("SELECT norm FROM answers")}
+
+
+def test_put_sweeps_expired_rows(tmp_path):
+    cache, _ = _cache(tmp_path)
+    cache.put("how does grapple work", Answer("old", [("n", "u")], "agent"))
+    cache._conn.execute("UPDATE answers SET created_at = ?", (time.time() - 31 * 86400,))
+    cache._conn.commit()
+    cache.put("how does flanking work", Answer("new", [("n", "u")], "agent"))
+    # never asked again, so the exact-match delete in get() would never reach it
+    assert _norms(cache) == {"how does flanking work"}
+
+
+def test_put_sweeps_rows_from_an_old_index(tmp_path):
+    cache, index = _cache(tmp_path)
+    cache.put("how does grapple work", Answer("old", [("n", "u")], "agent"))
+    cache.put("what is cover", Answer("old", [("n", "u")], "agent"))
+    index.write_text("v2-changed-bigger")  # a re-ingest
+    cache.put("how does flanking work", Answer("new", [("n", "u")], "agent"))
+    assert _norms(cache) == {"how does flanking work"}
+
+
+def test_opening_sweeps_dead_rows(tmp_path):
+    # A bot restarted after a re-ingest may go a long time before its next put().
+    cache, index = _cache(tmp_path)
+    cache.put("how does grapple work", Answer("old", [("n", "u")], "agent"))
+    cache.close()
+    index.write_text("v2-changed-bigger")
+    reopened = AnswerCache(tmp_path / "ask_cache.db", index)
+    try:
+        assert _norms(reopened) == set()
+    finally:
+        reopened.close()
+
+
+def test_sweep_keeps_rows_while_the_index_is_unreadable(tmp_path):
+    # The index file is replaced during a re-ingest. A stat that fails in that window says
+    # nothing about the rows, so it must not empty the cache.
+    cache, index = _cache(tmp_path)
+    cache.put("how does grapple work", Answer("kept", [("n", "u")], "agent"))
+    cache.close()
+    content = index.read_bytes()
+    stat = index.stat()
+    index.unlink()
+    reopened = AnswerCache(tmp_path / "ask_cache.db", index)  # sweeps on open
+    try:
+        assert _norms(reopened) == {"how does grapple work"}
+        index.write_bytes(content)
+        os.utime(index, (stat.st_atime, stat.st_mtime))
+        assert reopened.get("how does grapple work") is not None
+    finally:
+        reopened.close()
+
+
+def test_hit_reports_the_engine_that_wrote_the_answer(tmp_path):
+    cache, _ = _cache(tmp_path)
+    cache.put("How does flanking work?", Answer("Flank text", [("Flanking", "u")], "agent"))
+    cache.put("What is cover?", Answer("Cover text", [("Cover", "u")], "rag"))
+    exact = cache.get("how does flanking work")
+    fuzzy = cache.get("cover rules")
+    assert exact is not None and fuzzy is not None
+    assert (exact.engine, exact.cached_engine) == ("cache", "agent")
+    assert (fuzzy.engine, fuzzy.cached_engine) == ("cache", "rag")
+
+
+def test_opens_a_cache_written_before_the_engine_column(tmp_path):
+    db = tmp_path / "ask_cache.db"
+    index = tmp_path / "pf2e.db"
+    index.write_text("v1")
+    st = index.stat()
+    version = f"{int(st.st_mtime)}-{st.st_size}"
+    # The table exactly as the previous release created it.
+    old = sqlite3.connect(db)
+    old.execute(
+        "CREATE TABLE IF NOT EXISTS answers ("
+        "norm TEXT PRIMARY KEY, text TEXT NOT NULL, sources_json TEXT NOT NULL, "
+        "index_version TEXT NOT NULL, created_at REAL NOT NULL, "
+        "tokens TEXT NOT NULL DEFAULT '')"
+    )
+    old.execute(
+        "INSERT INTO answers VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            "how does flanking work",
+            "Flank text",
+            '[["Flanking", "u"]]',
+            version,
+            time.time(),
+            "flank",
+        ),
+    )
+    old.commit()
+    old.close()
+
+    cache = AnswerCache(db, index)
+    try:
+        hit = cache.get("How does flanking work?")
+        assert hit is not None and hit.text == "Flank text"  # the old answers survive
+        assert hit.engine == "cache" and hit.cached_engine == ""  # written before it was recorded
+        cache.put("What is cover?", Answer("Cover text", [("Cover", "u")], "rag"))
+        new = cache.get("what is cover")
+        assert new is not None and new.cached_engine == "rag"
+    finally:
+        cache.close()
+    # a second open of the now-migrated file must not try to add the column again
+    AnswerCache(db, index).close()

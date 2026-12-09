@@ -164,7 +164,8 @@ In any channel the bot can see, type each command and confirm the result:
       (Archives of Nethys)** field of links and a footer like *answered via
       agent*. (First run may take a few seconds — that's normal.)
 - [ ] **Ask the exact same `/ask` question again** → it returns almost
-      instantly and the footer now says *answered via cache* (no Claude usage).
+      instantly and the footer now says *answered via cache (agent)*: served
+      from the cache, originally written by the agent engine (no Claude usage).
 - [ ] **`/lookup Grabbing`** (an AON-only trait) → confirms the AON supplement
       content is reachable through the bot.
 - [ ] **`/about`** → a reply only you can see, with what the bot is, Paizo's
@@ -184,6 +185,19 @@ If all of those behave as described, the bot is verified. 🎉
   during `pf-helper setup` (or set `PF_HELPER_DISCORD_GUILD_ID` before running);
   without it they're global and take up to an hour. Try re-running the bot, and
   refresh Discord (Ctrl+R).
+- **Every slash command shows twice:** the commands are registered both for
+  your server and globally. Started with a guild/server ID, the bot fixes this
+  itself: it registers the commands in that server and removes its global ones
+  (refresh Discord with Ctrl+R if the extra copies linger).
+- **Commands are left behind in a server:** the bot only knows the server ID it
+  has now, not one it had before, so two changes leave copies it cannot remove:
+  - *You changed to a different server ID:* the old server keeps its copies.
+  - *You removed the server ID* (to go back to global commands): that server
+    keeps its copies and shows the global ones beside them.
+
+  The bot has no command to clear these. Try kicking the bot from that server
+  and, if you still want it there, inviting it again (Part 2). The simplest way
+  to avoid both is to keep the same server ID once you have set one.
 - **Bot shows offline:** the `pf-helper bot` window must stay open; check it for
   an error. Re-check the bot token (re-run `pf-helper setup` if needed).
 - **`/ask` says the bot's owner needs to sign it in:** run `claude setup-token`
