@@ -110,8 +110,17 @@ def get_entry_payload(
         "name": d.name,
         "category": d.category,
         "source_url": d.source_url,
-        "text": d.text,
     }
+    # The header, as the MCP `get_entry` tool gives it: a creature's AC and HP
+    # and a spell's range are here and nowhere in the text. It goes before the
+    # text so that a model reads the entry in the order a statblock is printed.
+    if d.level is not None:
+        payload["level"] = d.level
+    if d.traits:
+        payload["traits"] = d.traits
+    if d.stats:
+        payload["stats"] = d.stats
+    payload["text"] = d.text
     if d.other_matches:
         payload["other_matches"] = [_ref_payload(m) for m in d.other_matches]
         if d.other_match_count > len(d.other_matches):

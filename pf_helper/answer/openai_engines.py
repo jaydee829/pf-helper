@@ -21,6 +21,9 @@ from pf_helper.answer.base import (
     EngineUnavailable,
 )
 from pf_helper.answer.config import ENDPOINTS, PROVIDERS, AnswerConfig, Endpoint
+from pf_helper.answer.prompts import SYS_AGENT as _SYS_AGENT
+from pf_helper.answer.prompts import SYS_RAG as _SYS_RAG
+from pf_helper.answer.prompts import agent_prompt, rag_prompt
 from pf_helper.answer.tools import (
     GET_ENTRY_DESCRIPTION,
     GET_ENTRY_PARAMETERS,
@@ -35,21 +38,7 @@ from pf_helper.retrieval.base import Retriever
 
 _log = logging.getLogger(__name__)
 
-_ENTRY_TEXT_CAP = 1500
 _MAX_TURNS = 6
-
-_SYS_RAG = (
-    "You are a Pathfinder 2e rules assistant. Answer the question using ONLY the "
-    "provided entries. Cite each entry's AON link. If the entries do not cover it, "
-    "say no matching rules entry was found. Be concise; this is for Discord."
-)
-_SYS_AGENT = (
-    "You are a Pathfinder 2e rules assistant. Use the `search` and `get_entry` tools "
-    "to ground every answer in the rules index. To read a search hit in full, pass "
-    "its `id` to `get_entry`, not its name: several entries can share a name. Cite "
-    "each referenced entry's AON "
-    "link (its source_url). If nothing matches, say so. Be concise; this is for Discord."
-)
 
 _TOOLS = [
     {
@@ -183,13 +172,9 @@ class OpenAiRagAnswerer(Answerer):
             )
             if not details:
                 return Answer(text="No matching rules entry found.", sources=[], engine=engine)
-            context = "\n\n".join(
-                f"## {d.name} ({d.category}) — {d.source_url}\n{d.text[:_ENTRY_TEXT_CAP]}"
-                for d in details
-            )
             messages = [
                 {"role": "system", "content": _SYS_RAG},
-                {"role": "user", "content": f"Entries:\n{context}\n\nQuestion: {question}"},
+                {"role": "user", "content": rag_prompt(details, question)},
             ]
             msg = await chat.complete(messages)
         text = (msg.content or "").strip()
@@ -222,7 +207,7 @@ class OpenAiAgentAnswerer(Answerer):
         sources: dict[str, str] = {}
         messages: list = [
             {"role": "system", "content": _SYS_AGENT},
-            {"role": "user", "content": question},
+            {"role": "user", "content": agent_prompt(question)},
         ]
         text = ""
         async with _Chat(self._cfg) as chat:

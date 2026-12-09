@@ -162,3 +162,23 @@ def test_tool_descriptions_steer_the_model_to_fetch_by_id():
     # `name` was the one required argument; with `id` as the other way in, none is.
     assert not GET_ENTRY_PARAMETERS.get("required")
     assert SEARCH_PARAMETERS["required"] == ["query"]
+
+
+def test_get_entry_payload_carries_the_stat_header_level_and_traits():
+    # A creature's text has no AC or HP in it, nor a spell's its range: only the header does.
+    goblin = EntryDetail(
+        id="creature:goblin",
+        name="Goblin Warrior",
+        category="creature",
+        level=-1,
+        traits=["goblin", "humanoid"],
+        stats={"Level": "-1", "AC": "16", "HP": "6"},
+        text="Melee dogslicer +7",
+    )
+    r = FakeRetriever([], {"Goblin Warrior": goblin})
+    payload = get_entry_payload(r, {}, None, None, goblin.id)
+    assert payload["stats"] == {"Level": "-1", "AC": "16", "HP": "6"}
+    assert list(payload["stats"]) == ["Level", "AC", "HP"]  # the statblock's order
+    assert payload["level"] == -1
+    assert payload["traits"] == ["goblin", "humanoid"]
+    assert payload["text"] == "Melee dogslicer +7"

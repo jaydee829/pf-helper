@@ -33,6 +33,7 @@ _NAMESAKE_CATEGORY_HINT = "`/lookup` with `category:` picks one from another cat
 # the text above it has been cut to size, never before: a masked link cut in
 # half shows as raw markdown and goes nowhere.
 _NOTICE_SUFFIX = f"\n\n{NOTICE_LINK}"
+_NO_SOURCES_NOTE = "No rules-index sources — verify against AON."
 # A note above the entry text (former names, the pointer to remastered rules).
 _NOTE_LIMIT = 300
 
@@ -215,6 +216,11 @@ def answer_embed(answer: Answer) -> discord.Embed:
         links = _fit_lines([f"[{name}]({url})" for name, url in answer.sources], _FIELD_LIMIT)
         if links:
             embed.add_field(name="Sources (Archives of Nethys)", value=links, inline=False)
+    elif answer.engine != "cache":
+        # No entry was read for this answer (the model answered without its
+        # tools), so nothing in the index stands behind it. With the field just
+        # missing, it would look the same as a grounded ruling.
+        embed.add_field(name="Sources", value=_NO_SOURCES_NOTE, inline=False)
     # Its own field rather than the end of the description: the answer is the
     # model's markdown and can end in a list or a code block.
     embed.add_field(name="Notices", value=NOTICE_LINK, inline=False)
