@@ -428,11 +428,73 @@ def test_embed_is_replaced_by_the_cleaned_text_of_its_target(tmp_path):
     )
     notes = CleaningNotes()
     assert clean_text(html, documents=_break_free(tmp_path), notes=notes) == (
-        "Transcendence—Break Free 2 (transcendence)\n\n"
+        "Transcendence—Break Free [Two Actions] (transcendence)\n\n"
         "You can attempt to Escape with a +2 status bonus on your check, "
         "then Stride up to twice your Speed."
     )
     assert notes.unresolved_documents == {}
+
+
+# --- Action costs written in Foundry's action font (issue #91) ---
+
+
+def test_action_glyph_is_written_as_its_cost_not_as_a_bare_character():
+    # equipment/alchemists-fire-lesser.json; it used to read "Activate A Strike".
+    html = (
+        '<p><strong>Activate</strong> <span class="action-glyph">A</span> Strike</p>\n<hr />\n'
+        "<p>Alchemist's fire is a combination of volatile liquids.</p>"
+    )
+    assert clean_text(html) == (
+        "Activate [Single Action] Strike\n\nAlchemist's fire is a combination of volatile liquids."
+    )
+
+
+def test_every_action_glyph_of_a_description_is_written_out():
+    # equipment/carrion-cask.json (D), unifying-emblem-sklar-quah.json (1 – 3) and
+    # a lower-case reaction and free action as many items write them.
+    html = (
+        '<p><strong>Activate</strong> <span class="action-glyph">D</span> command, envision</p>'
+        '<p><strong>Activate</strong> <span class="action-glyph">1 – 3</span></p>'
+        '<p><strong>Activate—Fight On</strong> <span class="action-glyph">r</span> (concentrate)</p>'
+        '<p><strong>Activate</strong> <span class="action-glyph">f</span> envision</p>'
+    )
+    assert clean_text(html) == (
+        "Activate [Two Actions] command, envision\n\n"
+        "Activate [Single Action to Three Actions]\n\n"
+        "Activate—Fight On [Reaction] (concentrate)\n\n"
+        "Activate [Free Action] envision"
+    )
+
+
+def test_action_glyph_with_no_space_around_it_does_not_run_into_the_words():
+    html = '<p>Strike<span class="action-glyph">1</span>or<span class=\'action-glyph\'>2</span></p>'
+    assert clean_text(html) == "Strike [Single Action] or [Two Actions]"
+
+
+def test_action_glyph_in_a_translation_and_in_an_embedded_document_is_written_out(tmp_path):
+    # static/lang/en.json, PF2E.WeaponPropertyRune.vorpal.Note.criticalSuccess
+    translations = {
+        "PF2E.Vorpal": 'Snicker-Snack <span class="action-glyph">R</span> (concentrate, death)'
+    }
+    assert clean_text("<p>@Localize[PF2E.Vorpal]</p>", translations) == (
+        "Snicker-Snack [Reaction] (concentrate, death)"
+    )
+    stance = item(
+        "ZL5o9c4jV5fRwTGR", "Break Free", '<p>Leap <span class="action-glyph">1</span></p>'
+    )
+    documents = _documents(tmp_path, ("actions", stance))
+    assert clean_text(f"<p>@Embed[{BREAK_FREE} inline]</p>", documents=documents) == (
+        "Leap [Single Action]"
+    )
+
+
+def test_span_that_is_not_a_readable_action_glyph_keeps_its_text():
+    # feats: a skill named inside a span that only carries the glyph as data.
+    html = (
+        '<p><span data-pf2-action="tumbleThrough" data-pf2-glyph="A">Acrobatics</span> '
+        '<span class="action-glyph">?</span> <span class="glyph">2</span></p>'
+    )
+    assert clean_text(html) == "Acrobatics ? 2"
 
 
 def test_description_that_is_only_an_embed_gets_the_text_through_two_levels(tmp_path):

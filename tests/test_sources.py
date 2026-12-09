@@ -876,3 +876,49 @@ def test_only_an_entry_with_no_text_at_all_counts_as_having_no_description(tmp_p
     assert entries["Agate"].text == ""
     assert dict(entries["Agate"].stats) == {"Price": "5 sp"}
     assert source.no_description == {"equipment": 1}
+
+
+def test_weapon_entry_has_its_statistics_and_its_activation_cost_in_words(tmp_path):
+    # equipment/shears.json has no description: it used to be a name and a
+    # price. equipment/alchemists-fire-lesser.json read "Activate A Strike".
+    shears = item(
+        "Vnn4WdMQXXEaKnhV",
+        "Shears",
+        "",
+        "weapon",
+        baseItem="shears",
+        bulk={"value": 0.1},
+        category="simple",
+        damage={"damageType": "slashing", "dice": 1, "die": "d4"},
+        group="knife",
+        level={"value": 0},
+        price={"value": {"sp": 5}},
+        range=None,
+        reload={"value": None},
+        traits={"rarity": "uncommon", "value": ["deadly-d8", "finesse", "versatile-p"]},
+        usage={"value": "held-in-one-hand"},
+    )
+    fire = item(
+        "fire1",
+        "Alchemist's Fire (Lesser)",
+        '<p><strong>Activate</strong> <span class="action-glyph">A</span> Strike</p>',
+        "weapon",
+        baseItem="alchemical-bomb",
+        damage={"damageType": "fire", "dice": 1, "die": "d8"},
+    )
+    write_doc(tmp_path, "equipment", shears)
+    write_doc(tmp_path, "equipment", fire)
+    entries = {e.name: e for e in FoundrySource(tmp_path).iter_entries()}
+    assert entries["Shears"].stats == (
+        ("Level", "0"),
+        ("Price", "5 sp"),
+        ("Damage", "1d4 slashing"),
+        ("Bulk", "0.1"),
+        ("Hands", "1"),
+        ("Category", "simple"),
+        ("Group", "knife"),
+        ("Weapon Traits", "deadly d8, finesse, versatile P"),
+    )
+    fire_entry = entries["Alchemist's Fire (Lesser)"]
+    assert fire_entry.text == "Activate [Single Action] Strike"
+    assert dict(fire_entry.stats) == {"Damage": "1d8 fire", "Base Weapon": "alchemical bomb"}

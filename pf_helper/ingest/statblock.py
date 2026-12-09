@@ -28,6 +28,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 
+from pf_helper.ingest.action_costs import ACTION_COSTS, ACTIVITIES
+
 Cleaner = Callable[[str], str]
 
 # A reference to a glossary ability, with the paragraph around it when it is
@@ -43,8 +45,6 @@ _NOT_SLUG = re.compile(r"[^a-z0-9]+")
 _TRAIT_VALUE = re.compile(r"(.+)-(\d+|\d*d\d+|[a-z])")
 _TRAITS_IN_FEET = frozenset({"reach", "range", "range-increment", "thrown", "volley"})
 
-_ACTION_COSTS = {1: "[Single Action]", 2: "[Two Actions]", 3: "[Three Actions]"}
-_ACTIVITIES = {"reaction": "[Reaction]", "free": "[Free Action]"}
 # Foundry writes a frequency's period as a word or as an ISO 8601 duration.
 _PERIODS = {
     "PT1M": "minute",
@@ -153,7 +153,7 @@ def _ability(item: Mapping, clean: Cleaner, glossary: Collection[str]) -> str:
     system = item["system"]
     kind = _get(system, "actionType", "value")
     cost = _get(system, "actions", "value")
-    activity = _ACTION_COSTS.get(cost, "") if kind == "action" else _ACTIVITIES.get(kind, "")
+    activity = ACTION_COSTS.get(cost, "") if kind == "action" else ACTIVITIES.get(kind, "")
     head = " ".join(part for part in (item["name"].strip(), activity) if part) + _traits(system)
     html = _GLOSSARY.sub(
         lambda match: "" if match.group(2) in glossary else match.group(0),
@@ -230,7 +230,7 @@ def _strike(item: Mapping, actions: list[Mapping], clean: Cleaner) -> str:
         ranged.append(f"range increment {increment} feet")
     elif isinstance(maximum, int):
         ranged.append(f"range {maximum} feet")
-    head = f"{'Ranged' if ranged else 'Melee'} [Single Action] {item['name'].strip()}"
+    head = f"{'Ranged' if ranged else 'Melee'} {ACTION_COSTS[1]} {item['name'].strip()}"
     bonus = _get(system, "bonus", "value")
     if isinstance(bonus, int):
         head += f" {bonus:+d}"

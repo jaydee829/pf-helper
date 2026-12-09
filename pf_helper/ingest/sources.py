@@ -576,7 +576,7 @@ class FoundrySource(Source):
         embedded = embedded if isinstance(embedded, list) else []
         # By the document's type, not its category: a class feature is laid
         # out as a feat and keeps a feat's header.
-        stats = extract_stats(base_category, system, embedded)
+        stats = extract_stats(base_category, system, embedded, kind=doc_type, name=name)
         if doc_type == "npc":
             text = creature_text(doc, self._clean, stats, self._glossary_keys())
         elif doc_type == "hazard":
