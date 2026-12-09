@@ -21,12 +21,13 @@ from discord.ext import commands
 from pf_helper.answer import AnswerError, ask
 from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.service import AnswerResources, open_resources
+from pf_helper.bot.autocomplete import NameIndex, category_choices, known_category
 from pf_helper.bot.concurrency import FALLBACK_CAP, ask_concurrency
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.embeds import (
     about_embed,
-    answer_embed,
-    lookup_embed,
+    answer_embeds,
+    lookup_embeds,
     lookup_miss_embed,
     search_embeds,
 )
@@ -43,7 +44,9 @@ _NO_INDEX = (
     "The rules index is not available right now. "
     "The bot's owner can find the reason in the bot's log."
 )
-_VALID_CATEGORIES = frozenset(c.value for c in Category)
+# Less than the three seconds Discord waits for autocomplete choices: past it
+# the reply would be refused, so an empty list is sent while it still counts.
+_AUTOCOMPLETE_BUDGET = 2.0
 _SUGGEST_CUTOFF = 0.6  # difflib ratio for a "did you mean" suggestion (very close only)
 # What a Discord user is told when /ask fails. The reason itself (which token to set,
 # which extra to install) is for whoever runs the bot, and goes to the log instead.
@@ -78,9 +81,33 @@ def _close_names(
     return [names[lowered.index(m)] for m in matches]
 
 
-def _category_filter(category: str | None) -> str | None:
-    """Pass through a known category; treat anything else (incl. None) as no filter."""
-    return category if category in _VALID_CATEGORIES else None
+def _unknown_category(category: str) -> str:
+    """What to tell someone whose `category:` is not one. It is never just ignored."""
+    values = [c.value for c in Category]
+    close = _close_names(category, values, n=1)
+    hint = f" Did you mean `{close[0]}`?" if close else ""
+    shown = category if len(category) <= 60 else category[:60] + "…"
+    return (
+        f"`{shown}` is not a category.{hint} Pick one from the list that appears as you "
+        f"type, or leave `category` out. The categories are: {', '.join(values)}."
+    )
+
+
+async def _category_or_refusal(
+    interaction: discord.Interaction, category: str | None
+) -> tuple[bool, str | None]:
+    """Resolve a command's `category:` option, refusing one that names no category.
+
+    Returns:
+        Whether the command should go on, and the category to filter by (None
+        for no filter). When it should not go on, the user has been told why.
+    """
+    if category is None or not category.strip():
+        return True, None
+    known = known_category(category)
+    if known is None:
+        await interaction.response.send_message(_unknown_category(category), ephemeral=True)
+    return known is not None, known
 
 
 @dataclass
@@ -94,6 +121,9 @@ class BotResources:
     retriever: Retriever | None  # None: there is no usable rules index
     answering: AnswerResources | None = None  # None: /ask cannot run (ask_error says why)
     ask_error: AnswerError | None = None
+    names: NameIndex | None = None  # None: /lookup offers no names while typing
+    # Autocomplete runs on every keystroke; a fault in it is logged the first time only.
+    autocomplete_fault_logged: bool = False
 
     @classmethod
     def open(cls, answer_cfg: AnswerConfig) -> BotResources:
@@ -104,15 +134,24 @@ class BotResources:
         except IndexUnavailableError as exc:
             _log.error("%s", exc)
             return cls(retriever=None)
+        names = None
         try:
+            try:
+                names = NameIndex(answer_cfg.core.db_path)
+            except IndexUnavailableError as exc:
+                # The retriever opened it a moment ago, so this is not expected;
+                # the commands work without suggestions all the same.
+                _log.warning("/lookup will not suggest names: %s", exc)
             answering = open_resources(answer_cfg, retriever)
         except AnswerError as exc:
             _log.error("/ask is unavailable: %s", exc)
-            return cls(retriever=retriever, ask_error=exc)
+            return cls(retriever=retriever, ask_error=exc, names=names)
         except BaseException:
             retriever.close()
+            if names is not None:
+                names.close()
             raise
-        return cls(retriever=retriever, answering=answering)
+        return cls(retriever=retriever, answering=answering, names=names)
 
     def close(self) -> None:
         """Close the shared connections. Safe to call twice."""
@@ -120,6 +159,8 @@ class BotResources:
             self.answering.close()  # closes the retriever too: it took it over
         elif self.retriever is not None:
             self.retriever.close()
+        if self.names is not None:
+            self.names.close()
 
 
 async def _query[T](interaction: discord.Interaction, call: Callable[..., T], *args, **kwargs) -> T:
@@ -145,20 +186,37 @@ async def run_lookup(
     name: str,
     category: str | None = None,
 ) -> None:
-    """Answer /lookup: the entry with this exact name, or the closest matches."""
+    """Answer /lookup: the entry with this exact name, or the closest matches.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        resources: The shared index, cache and engines.
+        name: A name as typed, or the id an autocomplete choice submits.
+        category: Restrict a lookup by name to this category. One that is not a
+            category is refused, privately, before anything is looked up.
+    """
     r = resources.retriever
     if r is None:
         await interaction.response.send_message(_NO_INDEX, ephemeral=True)
+        return
+    go_on, category = await _category_or_refusal(interaction, category)
+    if not go_on:
         return
     # Acknowledged before the index is read: Discord drops a command that has had no
     # reply within three seconds, and a query on a small host with a cold disk can
     # take longer than that.
     await interaction.response.defer()
-    detail = await _query(interaction, r.get, name, category=_category_filter(category))
+    detail = None
+    if ":" in name:
+        # What a picked autocomplete choice submits: the id of exactly that entry
+        # (every id holds a colon). The category option is not applied to it: the
+        # choice is the more specific of the two. A typed name with a colon in it
+        # finds nothing here and is looked up by name as usual.
+        detail = await _query(interaction, r.get_by_id, name)
     if detail is None:
-        hits = await _query(
-            interaction, r.search, name, category=_category_filter(category), limit=6
-        )
+        detail = await _query(interaction, r.get, name, category=category)
+    if detail is None:
+        hits = await _query(interaction, r.search, name, category=category, limit=6)
         suggestions = _close_names(name, [h.name for h in hits])
         # A miss is for the asker alone, but the first follow-up takes the visibility
         # of the deferral, which had to be public for a hit. With the placeholder
@@ -170,7 +228,9 @@ async def run_lookup(
             embed=lookup_miss_embed(name, suggestions, hits), ephemeral=True
         )
         return
-    await interaction.followup.send(embed=lookup_embed(detail))
+    # One message per embed: Discord's 6,000-character limit is per message.
+    for embed in lookup_embeds(detail):
+        await interaction.followup.send(embed=embed)
 
 
 async def run_search(
@@ -179,14 +239,25 @@ async def run_search(
     query: str,
     category: str | None = None,
 ) -> None:
-    """Answer /search with the best-matching entries."""
+    """Answer /search with the best-matching entries.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        resources: The shared index, cache and engines.
+        query: The search text.
+        category: Restrict the search to this category. One that is not a
+            category is refused, privately, before anything is searched.
+    """
     r = resources.retriever
     if r is None:
         await interaction.response.send_message(_NO_INDEX, ephemeral=True)
         return
+    go_on, category = await _category_or_refusal(interaction, category)
+    if not go_on:
+        return
     # Deferred for the same reason as /lookup.
     await interaction.response.defer()
-    hits = await _query(interaction, r.search, query, category=_category_filter(category), limit=6)
+    hits = await _query(interaction, r.search, query, category=category, limit=6)
     await interaction.followup.send(embed=search_embeds(hits))
 
 
@@ -244,7 +315,48 @@ async def run_ask(
         _log.exception("ask failed")
         await interaction.followup.send("Something went wrong answering that.")
         return
-    await interaction.followup.send(embed=answer_embed(answer))
+    for embed in answer_embeds(answer):
+        await interaction.followup.send(embed=embed)
+
+
+async def complete_name(
+    interaction: discord.Interaction, resources: BotResources, current: str
+) -> list[app_commands.Choice[str]]:
+    """Offer entries for /lookup's `name` as it is typed.
+
+    Never raises and never takes long: Discord asks on every keystroke, shows
+    nothing for a reply that comes after three seconds, and has no way to show
+    an error. Whatever goes wrong, the user gets no suggestions and can still
+    type the name out.
+
+    Args:
+        interaction: The autocomplete interaction; its namespace holds the
+            other options filled in so far.
+        resources: The shared index, cache and engines.
+        current: The text typed so far.
+
+    Returns:
+        At most 25 choices, each submitting the id of one entry.
+    """
+    try:
+        names = resources.names
+        prefix = current.lstrip()
+        # Half-typed or misspelt, the category is no filter yet; the command
+        # itself is what refuses a category that is not one.
+        category = known_category(getattr(interaction.namespace, "category", None))
+        # With nothing typed and no category, the first names of the whole
+        # index are of no use to anyone.
+        if names is None or not (prefix or category):
+            return []
+        # Off the event loop, as every index read is.
+        return await asyncio.wait_for(
+            asyncio.to_thread(names.choices, prefix, category), _AUTOCOMPLETE_BUDGET
+        )
+    except Exception:  # noqa: BLE001 - there is nobody to report an autocomplete fault to
+        if not resources.autocomplete_fault_logged:
+            resources.autocomplete_fault_logged = True
+            _log.warning("name autocomplete failed; logged once per bot run", exc_info=True)
+        return []
 
 
 async def run_about(interaction: discord.Interaction) -> None:
@@ -361,13 +473,33 @@ def build_bot(
     async def setup_hook():
         await _sync_commands(bot.tree, bot_cfg.guild_id)
 
+    async def name_choices(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return await complete_name(interaction, resources, current)
+
+    # Suggestions rather than fixed choices: Discord allows 25 of those on an
+    # option and there are more categories than that. A category typed past
+    # the suggestions is checked by the command.
+    async def categories(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return category_choices(current)
+
     @bot.tree.command(name="lookup", description="Look up a PF2e rules entry by exact name.")
-    @app_commands.describe(name="Exact entry name", category="Optional category filter")
+    @app_commands.describe(
+        name="Entry name: pick a suggestion, or type the exact name",
+        category="Optional category filter: pick one from the list",
+    )
+    @app_commands.autocomplete(name=name_choices, category=categories)
     async def lookup(interaction: discord.Interaction, name: str, category: str | None = None):
         await run_lookup(interaction, resources, name, category)
 
     @bot.tree.command(name="search", description="Search PF2e rules.")
-    @app_commands.describe(query="Search text", category="Optional category filter")
+    @app_commands.describe(
+        query="Search text", category="Optional category filter: pick one from the list"
+    )
+    @app_commands.autocomplete(category=categories)
     async def search(interaction: discord.Interaction, query: str, category: str | None = None):
         await run_search(interaction, resources, query, category)
 
