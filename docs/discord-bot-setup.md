@@ -11,7 +11,9 @@ The bot has five slash commands:
   entries share it, the bot shows the likeliest one and lists the others, and a
   misspelt name gets "did you mean" suggestions.
 - `/search <query>` — search the rules (instant, local, no AI). The reply shows
-  the six best matches and, when there are more, how many matched in all.
+  the six best matches and, when there are more, how many matched in all. A
+  misspelt word that is in no entry (`firebal`) is searched as the word it
+  most likely means, and the reply starts by saying what was searched for.
 - `/browse` — list the entries of a category, a level range, a set of traits or
   a book, ten to a page, by level and then by name (instant, local, no AI).
   It shows names, levels, traits and books, not rules text.

@@ -464,8 +464,13 @@ async def run_search(
         _SEARCH_SHOWN,
         filters=narrowing.filters,
     )
+    # The index may have searched for another spelling of a word no entry holds;
+    # the hits are then for that query, and the reply has to say so.
+    searched = (query, page.corrected_query) if page.corrected_query else None
     await interaction.followup.send(
-        embed=search_embeds(page.result, total=page.total, filtered=narrowing.narrows)
+        embed=search_embeds(
+            page.result, total=page.total, filtered=narrowing.narrows, searched=searched
+        )
     )
 
 

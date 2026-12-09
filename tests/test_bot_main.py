@@ -57,7 +57,8 @@ DETAIL = EntryDetail(
 
 
 class FakeRetriever:
-    def __init__(self, hits=(HIT,), details=None, exc=None, total=None, entries=()):
+    def __init__(self, hits=(HIT,), details=None, exc=None, total=None, entries=(), corrected=None):
+        self._corrected = corrected
         self._hits = list(hits)
         self._details = {"Heal": DETAIL} if details is None else details
         self._exc = exc
@@ -83,7 +84,9 @@ class FakeRetriever:
             {"query": query, "category": category, "limit": limit, "filters": filters}
         )
         total = len(self._hits) if self._total is None else self._total
-        return SearchResults(result=self._hits[:limit], total=total, offset=offset)
+        return SearchResults(
+            result=self._hits[:limit], total=total, offset=offset, corrected_query=self._corrected
+        )
 
     def list_entries(self, category, limit, *, offset=0, filters=NO_FILTERS):
         self._called()
@@ -1083,6 +1086,17 @@ async def test_search_says_how_many_matched_when_there_are_more_than_it_shows():
     few = FakeInteraction()
     await run_search(few, _filtering(FakeRetriever(hits=[HIT] * 2)), "heal")
     assert "Showing" not in few.last[2]["embed"].description
+
+
+async def test_search_says_so_when_the_index_searched_for_another_spelling():
+    # The hits are for "heal"; shown under what was typed they would look wrong.
+    interaction = FakeInteraction()
+    await run_search(interaction, _filtering(FakeRetriever(corrected="heal")), "heel")
+    description = interaction.last[2]["embed"].description
+    assert description.startswith("Searched for **heal**: `heel`")
+    plain = FakeInteraction()
+    await run_search(plain, _filtering(FakeRetriever()), "heal")
+    assert "Searched for" not in plain.last[2]["embed"].description
 
 
 async def test_a_filtered_search_that_finds_nothing_points_at_the_filters():

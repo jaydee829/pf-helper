@@ -58,6 +58,8 @@ _LISTED_URL_LIMIT = 120
 _LISTED_TRAITS_LIMIT = 60
 _LISTED_BOOK_LIMIT = 50
 _NARROW_HINT = "Add `category`, `min_level`, `max_level`, `traits` or `source` to narrow it."
+# A query quoted back above the hits it led to; Discord takes one of 6,000 characters.
+_QUOTED_QUERY_LIMIT = 100
 
 
 def truncate(text: str, limit: int) -> str:
@@ -285,7 +287,11 @@ def lookup_embeds(detail: EntryDetail) -> list[discord.Embed]:
 
 
 def search_embeds(
-    hits: list[SearchHit], *, total: int | None = None, filtered: bool = False
+    hits: list[SearchHit],
+    *,
+    total: int | None = None,
+    filtered: bool = False,
+    searched: tuple[str, str] | None = None,
 ) -> discord.Embed:
     """Embed listing search hits, or a "no matches" embed when there are none.
 
@@ -295,6 +301,8 @@ def search_embeds(
             mentioned only when it is more than the embed shows.
         filtered: Whether the search was narrowed by a category or a filter,
             which is then the first thing to change when nothing matched.
+        searched: Set when a misspelt word was searched as the word it most
+            likely means: the query as typed, and the query the hits are for.
     """
     if not hits:
         advice = (
@@ -304,7 +312,14 @@ def search_embeds(
         )
         return discord.Embed(title="No matches", description=advice)
     lines = [_hit_line(h) for h in hits]
-    room = _DESC_LIMIT - len(_NOTICE_SUFFIX)
+    respelt = ""
+    if searched is not None:
+        # A backtick typed in the query would end the code span it is quoted in.
+        typed, instead = (
+            truncate(text.replace("`", "'"), _QUOTED_QUERY_LIMIT) for text in searched
+        )
+        respelt = f"Searched for **{instead}**: `{typed}` has a word that is in no entry.\n\n"
+    room = _DESC_LIMIT - len(respelt) - len(_NOTICE_SUFFIX)
     shown = _fitting(lines, room)
     count = ""
     if total is not None and total > len(shown):
@@ -314,7 +329,7 @@ def search_embeds(
         shown = _fitting(lines, room - len(wording.format(len(lines), total)))
         count = wording.format(len(shown), total)
     embed = discord.Embed(
-        title="Search results", description="\n".join(shown) + count + _NOTICE_SUFFIX
+        title="Search results", description=respelt + "\n".join(shown) + count + _NOTICE_SUFFIX
     )
     embed.set_footer(text=footer_text())
     return embed

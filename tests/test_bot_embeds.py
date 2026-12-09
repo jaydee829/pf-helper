@@ -619,6 +619,24 @@ def test_search_embed_counts_what_it_really_shows_and_stays_in_the_limit():
     assert len(embed.description) <= 4096 and len(embed) <= 6000
 
 
+def test_search_embed_says_what_was_searched_when_the_query_was_respelt():
+    embed = search_embeds(_hits(2), searched=("firebal", "fireball"))
+    first, blank, hit = embed.description.splitlines()[:3]
+    assert first == "Searched for **fireball**: `firebal` has a word that is in no entry."
+    assert blank == "" and hit.startswith("- **Spell 0**")
+    assert "Searched for" not in search_embeds(_hits(2)).description
+
+
+def test_search_embed_with_a_respelt_query_and_a_count_still_fits():
+    long = _hits(6, name="N" * 600, source_url="https://2e.aonprd.com/" + "u" * 300)
+    embed = search_embeds(long, total=50, searched=("q" * 500, "c" * 500))
+    shown = embed.description.count("- [N")
+    assert 0 < shown < 6 and f"Showing {shown} of 50 matches." in embed.description
+    # What was typed is quoted at a length that cannot crowd out the hits.
+    assert embed.description.startswith("Searched for **" + "c" * 97 + "...**")
+    assert len(embed.description) <= 4096 and len(embed) <= 6000
+
+
 def test_search_embed_for_no_match_says_when_filters_were_the_reason():
     assert "different terms" in search_embeds([]).description
     filtered = search_embeds([], filtered=True).description
