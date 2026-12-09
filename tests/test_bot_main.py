@@ -347,11 +347,50 @@ def _record_syncs(bot, monkeypatch, fail_for_guild=False):
     return syncs
 
 
+def _guilds_at_discord(bot, monkeypatch, commands_by_guild, refuse=()):
+    """Stand in for Discord's own record: the bot's guilds and the commands each holds."""
+
+    async def fake_fetch_guilds(**kwargs):
+        for guild_id in commands_by_guild:
+            yield discord.Object(id=guild_id)
+
+    async def fake_fetch_commands(*, guild=None):
+        if guild.id in refuse:
+            raise discord.HTTPException(SimpleNamespace(status=403, reason="Forbidden"), "no")
+        return [SimpleNamespace(name=name) for name in commands_by_guild[guild.id]]
+
+    monkeypatch.setattr(bot, "fetch_guilds", fake_fetch_guilds)
+    monkeypatch.setattr(bot.tree, "fetch_commands", fake_fetch_commands)
+
+
 async def test_without_a_guild_the_commands_are_synced_globally_once(tmp_path, monkeypatch):
     bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
     syncs = _record_syncs(bot, monkeypatch)
+    _guilds_at_discord(bot, monkeypatch, {7: []})
     await bot.setup_hook()
     assert syncs == [(None, _COMMAND_NAMES)]
+
+
+async def test_without_a_guild_a_guilds_old_copies_are_removed(tmp_path, monkeypatch, caplog):
+    # An earlier start with a guild id left that guild its own /search, with the options
+    # of that day. Discord offers it beside the global one, and whoever picks it is
+    # never shown the options added since.
+    bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
+    syncs = _record_syncs(bot, monkeypatch)
+    _guilds_at_discord(bot, monkeypatch, {7: [], 42: ["lookup", "search"]})
+    with caplog.at_level("INFO", logger="pf_helper.bot.main"):
+        await bot.setup_hook()
+    assert syncs == [(None, _COMMAND_NAMES), (42, [])]
+    assert "lookup, search" in caplog.text
+
+
+async def test_a_guild_that_cannot_be_read_does_not_stop_the_bot(tmp_path, monkeypatch, caplog):
+    bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
+    syncs = _record_syncs(bot, monkeypatch)
+    _guilds_at_discord(bot, monkeypatch, {7: ["search"], 42: ["search"]}, refuse={7})
+    await bot.setup_hook()
+    assert syncs == [(None, _COMMAND_NAMES), (42, [])]
+    assert "old guild commands" in caplog.text
 
 
 async def test_with_a_guild_the_global_copies_are_removed_after_the_guild_has_its_own(
