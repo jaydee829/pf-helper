@@ -134,6 +134,7 @@ the Phase 4 planning features build on.
 | #14 | Structured filters (level/traits/rarity/source), traits in hits, pagination, browse tool |
 | #32 | ✅ Done (PR #97). Discord: category choices + name autocomplete |
 | #33 | ✅ Done (PR #97). Discord: paginate long entries/answers (wire up or remove `split_message`) |
+| #91 | ✅ Done (PR #99). Weapon, armour and shield statistics in equipment headers (1,379 entries: damage, hands, range, reload, group, traits with values; AC bonus, Dex cap, penalties, Strength; Hardness, HP and BT; base item and runes); action glyphs in descriptions written as their cost (`[Two Actions]`, not `2`; 10,082 glyphs); hazard BT, creature shields, Strike bonuses on later attacks, elite/weak flag |
 
 **Exit criteria:** "level 3–5 fire spells", "uncommon dwarf feats", and "list
 all conditions" are single tool calls; Discord users get autocomplete and
