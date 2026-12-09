@@ -130,9 +130,7 @@ def test_dc_embed_for_a_simple_dc():
 
 def test_encounter_embed_prices_each_participant_and_names_the_threat():
     evaluation = gm.evaluate_encounter(4, 3, [1, 1, 5], simple_hazard_levels=[3])
-    embed = encounter_embed(
-        evaluation.budget, evaluation, ["Giant Rat", "Giant Rat", None, None]
-    )
+    embed = encounter_embed(evaluation.budget, evaluation, ["Giant Rat", "Giant Rat", None, None])
     assert embed.title == "Severe threat: 128 XP"
     description = embed.description
     assert "Party: 4 characters of level 3" in description

@@ -266,3 +266,57 @@ def test_every_choice_offered_is_a_filter_that_finds_something(filter_index, val
             assert found.total > 0, choice.value
     finally:
         retriever.close()
+
+
+# --- names for /encounter's lists (#37) ---
+
+
+@pytest.fixture
+def creatures(tmp_path):
+    path = tmp_path / "pf2e.db"
+    conn = db.connect(path)
+    db.create_schema(conn)
+    entries = [
+        _entry("creature:goblin-dog", "Goblin Dog", "creature", level=1),
+        _entry("creature:goblin-warrior", "Goblin Warrior", "creature", level=-1),
+        # Two of one name: it is offered once, as a name is all a list can hold.
+        _entry("creature:guard-1", "Goblin Guard", "creature", level=2),
+        _entry("creature:guard-2", "Goblin Guard", "creature", level=5),
+        _entry("hazard:goblin-trap", "Goblin Trap", "hazard", level=1),
+        _entry("creature:tarrasque", "Tarrasque, The Armageddon Engine", "creature", level=25),
+        _entry("creature:long", "Thing " * 20, "creature", level=1),
+    ]
+    db.insert_entries(conn, entries)
+    conn.close()
+    index = NameIndex(path)
+    yield index
+    index.close()
+
+
+def test_listed_choices_complete_the_first_item_to_a_name_of_the_category(creatures):
+    assert _pairs(creatures.listed_choices("gob", "creature")) == [
+        ("Goblin Dog", "Goblin Dog"),
+        ("Goblin Guard", "Goblin Guard"),
+        ("Goblin Warrior", "Goblin Warrior"),
+    ]
+    assert _pairs(creatures.listed_choices("gob", "hazard")) == [("Goblin Trap", "Goblin Trap")]
+
+
+def test_listed_choices_complete_the_last_item_and_keep_the_rest_and_its_count(creatures):
+    choices = creatures.listed_choices("3,  -1 , 2x goblin w", "creature")
+    assert _pairs(choices) == [("3, -1, 2x Goblin Warrior", "3, -1, 2x Goblin Warrior")]
+    assert [c.value for c in creatures.listed_choices("2 tarr", "creature")] == [
+        "2 Tarrasque, The Armageddon Engine"
+    ]
+
+
+@pytest.mark.parametrize(
+    "typed", ["", "3, ", "3", "goblin warrior, -1", "2x 3", "2x ", "goblin, 2x"]
+)
+def test_listed_choices_offer_nothing_for_a_level_or_before_a_name_is_begun(creatures, typed):
+    assert creatures.listed_choices(typed, "creature") == []
+
+
+def test_listed_choices_leave_out_a_list_too_long_to_submit(creatures):
+    assert creatures.listed_choices("thing", "creature") == []
+    assert creatures.listed_choices("1, " * 35 + "gob", "creature") == []

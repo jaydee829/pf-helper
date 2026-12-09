@@ -324,12 +324,22 @@ def test_open_keeps_lookup_working_when_ask_cannot_be_set_up(tmp_path, monkeypat
     cfg.core.db_path.unlink()
 
 
-def test_build_bot_registers_the_five_commands(tmp_path):
+def test_build_bot_registers_the_nine_commands(tmp_path):
     bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
     assert {c.name for c in bot.tree.get_commands()} == set(_COMMAND_NAMES)
 
 
-_COMMAND_NAMES = ["about", "ask", "browse", "lookup", "search"]
+_COMMAND_NAMES = [
+    "about",
+    "ask",
+    "browse",
+    "condition",
+    "dc",
+    "encounter",
+    "lookup",
+    "roll",
+    "search",
+]
 
 
 def _record_syncs(bot, monkeypatch, fail_for_guild=False):
@@ -1011,6 +1021,10 @@ def test_the_commands_declare_their_autocompleted_options(tmp_path):
         "browse": {"category", "traits", "source"},
         "ask": set(),
         "about": set(),
+        "roll": set(),
+        "dc": set(),
+        "condition": {"name"},
+        "encounter": {"creatures", "hazards", "complex_hazards"},
     }
 
 
