@@ -285,7 +285,11 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 ## Discord bot (optional)
 
 A Discord front-end with `/lookup`, `/search`, `/browse` (instant, local, no LLM;
-`/search` and `/browse` filter by level range, traits and book), and
+`/search` and `/browse` filter by level range, traits and book), the table
+tools `/roll` (dice, with fortune and misfortune), `/dc` (level-based,
+spell-rank and simple DCs), `/condition` and `/encounter` (XP budget and
+threat; creatures by level or by name), which are local too and cite the rule
+behind each number, and
 `/ask` (natural-language, powered by the Claude Agent SDK on your Claude
 subscription — no API key). `/ask` answers are grounded in the index and cite
 Archives of Nethys links; frequently-asked questions are cached. `/about`

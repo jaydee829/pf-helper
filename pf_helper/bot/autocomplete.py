@@ -1,4 +1,6 @@
-"""What Discord offers while a `/lookup`, `/search` or `/browse` option is being typed.
+"""What Discord offers while an option of a command that reads the index is being typed.
+
+That is `/lookup`, `/search`, `/browse`, `/condition` and the lists of `/encounter`.
 
 Discord asks again on every keystroke and waits three seconds for at most 25
 choices, so everything here is either pure or one indexed read. The traits and
