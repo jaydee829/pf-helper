@@ -22,19 +22,29 @@ import pf_helper.bot.main as botmain
 from pf_helper.answer import Answer, AnswerConfig, AnswerError
 from pf_helper.answer.service import AnswerResources
 from pf_helper.attribution import COMMUNITY_USE_NOTICE, CONTACT_URL, NOTICE_URL
+from pf_helper.bot.autocomplete import FilterValues, NameIndex
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.main import (
     BotResources,
     build_bot,
     run_about,
     run_ask,
+    run_browse,
     run_lookup,
     run_search,
 )
 from pf_helper.config import Config
 from pf_helper.ingest.build import IngestError, build_index
 from pf_helper.ingest.sources import FoundrySource
-from pf_helper.models import EntryDetail, SearchHit
+from pf_helper.models import (
+    NO_FILTERS,
+    EntryDetail,
+    EntryList,
+    EntrySummary,
+    Filters,
+    SearchHit,
+    SearchResults,
+)
 
 FIXTURE_PACKS = Path(__file__).parent / "fixtures" / "foundry"
 
@@ -47,12 +57,17 @@ DETAIL = EntryDetail(
 
 
 class FakeRetriever:
-    def __init__(self, hits=(HIT,), details=None, exc=None):
+    def __init__(self, hits=(HIT,), details=None, exc=None, total=None, entries=(), corrected=None):
+        self._corrected = corrected
         self._hits = list(hits)
         self._details = {"Heal": DETAIL} if details is None else details
         self._exc = exc
+        self._total = total
+        self._entries = list(entries)
         self.threads = []
         self.closed = 0
+        # What each `search_page` and `list_entries` call was given.
+        self.asked = []
 
     def _called(self):
         self.threads.append(threading.get_ident())
@@ -62,6 +77,24 @@ class FakeRetriever:
     def search(self, query, category, limit):
         self._called()
         return self._hits
+
+    def search_page(self, query, category, limit, *, offset=0, filters=NO_FILTERS):
+        self._called()
+        self.asked.append(
+            {"query": query, "category": category, "limit": limit, "filters": filters}
+        )
+        total = len(self._hits) if self._total is None else self._total
+        return SearchResults(
+            result=self._hits[:limit], total=total, offset=offset, corrected_query=self._corrected
+        )
+
+    def list_entries(self, category, limit, *, offset=0, filters=NO_FILTERS):
+        self._called()
+        self.asked.append(
+            {"category": category, "limit": limit, "offset": offset, "filters": filters}
+        )
+        page = self._entries[offset : offset + limit]
+        return EntryList(result=page, total=len(self._entries), offset=offset)
 
     def get(self, name, category):
         self._called()
@@ -291,12 +324,12 @@ def test_open_keeps_lookup_working_when_ask_cannot_be_set_up(tmp_path, monkeypat
     cfg.core.db_path.unlink()
 
 
-def test_build_bot_registers_the_four_commands(tmp_path):
+def test_build_bot_registers_the_five_commands(tmp_path):
     bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
-    assert {c.name for c in bot.tree.get_commands()} == {"lookup", "search", "ask", "about"}
+    assert {c.name for c in bot.tree.get_commands()} == set(_COMMAND_NAMES)
 
 
-_COMMAND_NAMES = ["about", "ask", "lookup", "search"]
+_COMMAND_NAMES = ["about", "ask", "browse", "lookup", "search"]
 
 
 def _record_syncs(bot, monkeypatch, fail_for_guild=False):
@@ -789,6 +822,10 @@ class RecordingRetriever(FakeRetriever):
         self.calls.append(("search", query, category))
         return super().search(query, category, limit)
 
+    def search_page(self, query, category, limit, **kwargs):
+        self.calls.append(("search_page", query, category))
+        return super().search_page(query, category, limit, **kwargs)
+
     def get(self, name, category):
         self.calls.append(("get", name, category))
         return super().get(name, category)
@@ -821,7 +858,7 @@ async def test_a_category_typed_loosely_is_the_filter(handler):
 async def test_no_category_means_no_filter():
     retriever = RecordingRetriever()
     await run_search(FakeInteraction(), _resources(retriever), "heal")
-    assert retriever.calls == [("search", "heal", None)]
+    assert retriever.calls == [("search_page", "heal", None)]
 
 
 async def test_lookup_of_a_picked_choice_fetches_exactly_that_entry():
@@ -931,7 +968,8 @@ def test_the_commands_declare_their_autocompleted_options(tmp_path):
     }
     assert completed == {
         "lookup": {"name", "category"},
-        "search": {"category"},
+        "search": {"category", "traits", "source"},
+        "browse": {"category", "traits", "source"},
         "ask": set(),
         "about": set(),
     }
@@ -993,3 +1031,347 @@ async def test_a_long_answer_is_sent_as_one_message_per_embed_in_order(tmp_path,
     first, last = (kw["embed"] for _, _, kw in interaction.sent)
     assert first.description.startswith("Point 0") and not first.fields
     assert last.description.endswith("So: yes.") and last.fields
+
+
+# --- /search takes filters and gives a total; /browse lists by filter (#103) ---
+
+
+def _values(*rows):
+    return FilterValues(
+        rows
+        or [
+            ("fire,concentrate", "Pathfinder Player Core"),
+            ("fire,manipulate", "Player Core"),
+            ("fighter", "Pathfinder GM Core"),
+        ]
+    )
+
+
+def _filtering(retriever=None, values=None):
+    resources = _resources(retriever or FakeRetriever())
+    resources.filter_values = values
+    return resources
+
+
+async def test_search_hands_the_filters_to_the_index():
+    retriever = FakeRetriever()
+    await run_search(
+        FakeInteraction(),
+        _filtering(retriever),
+        "bolt",
+        "spell",
+        min_level=1,
+        max_level=3,
+        traits=" Fire ,concentrate,, fire",
+        source=" Player Core ",
+    )
+    (asked,) = retriever.asked
+    assert (asked["query"], asked["category"]) == ("bolt", "spell")
+    assert asked["filters"] == Filters(
+        min_level=1, max_level=3, traits=("Fire", "concentrate"), source="Player Core"
+    )
+
+
+async def test_search_without_filters_asks_for_none():
+    retriever = FakeRetriever()
+    # Discord sends nothing for an option left out; a blank one is the same thing.
+    await run_search(FakeInteraction(), _filtering(retriever), "bolt", traits="  ", source=" ")
+    assert retriever.asked[0]["filters"] == NO_FILTERS and retriever.asked[0]["category"] is None
+
+
+async def test_search_says_how_many_matched_when_there_are_more_than_it_shows():
+    interaction = FakeInteraction()
+    await run_search(interaction, _filtering(FakeRetriever(hits=[HIT] * 6, total=214)), "heal")
+    assert "Showing 6 of 214 matches." in interaction.last[2]["embed"].description
+    few = FakeInteraction()
+    await run_search(few, _filtering(FakeRetriever(hits=[HIT] * 2)), "heal")
+    assert "Showing" not in few.last[2]["embed"].description
+
+
+async def test_search_says_so_when_the_index_searched_for_another_spelling():
+    # The hits are for "heal"; shown under what was typed they would look wrong.
+    interaction = FakeInteraction()
+    await run_search(interaction, _filtering(FakeRetriever(corrected="heal")), "heel")
+    description = interaction.last[2]["embed"].description
+    assert description.startswith("Searched for **heal**: `heel`")
+    plain = FakeInteraction()
+    await run_search(plain, _filtering(FakeRetriever()), "heal")
+    assert "Searched for" not in plain.last[2]["embed"].description
+
+
+async def test_a_filtered_search_that_finds_nothing_points_at_the_filters():
+    interaction = FakeInteraction()
+    await run_search(interaction, _filtering(FakeRetriever(hits=[])), "heal", min_level=20)
+    kind, _, kwargs = interaction.last
+    assert kind == "followup" and "filters" in kwargs["embed"].description
+
+
+async def _search(interaction, resources, **options):
+    await run_search(interaction, resources, "heal", **options)
+
+
+async def _browse(interaction, resources, **options):
+    await run_browse(interaction, resources, **options)
+
+
+_BOTH = pytest.mark.parametrize("command", [_search, _browse], ids=["search", "browse"])
+
+
+@_BOTH
+async def test_a_level_range_the_wrong_way_round_is_refused_privately(command):
+    retriever = FakeRetriever()
+    interaction = FakeInteraction()
+    await command(interaction, _filtering(retriever), min_level=5, max_level=3)
+    kind, args, kwargs = interaction.last
+    assert kind == "response" and kwargs["ephemeral"] is True and len(interaction.sent) == 1
+    assert "`min_level` (5) is above `max_level` (3)" in args[0]
+    # Refused before anything is acknowledged or read: there is no placeholder to remove.
+    assert not interaction.deferred and retriever.asked == []
+
+
+@_BOTH
+async def test_a_level_range_of_one_level_is_a_range(command):
+    retriever = FakeRetriever()
+    await command(FakeInteraction(), _filtering(retriever), min_level=3, max_level=3)
+    assert retriever.asked[0]["filters"] == Filters(min_level=3, max_level=3)
+
+
+@_BOTH
+@pytest.mark.parametrize("junk", [",", " , ,, "])
+async def test_traits_that_name_no_trait_are_refused_privately(command, junk):
+    retriever = FakeRetriever()
+    interaction = FakeInteraction()
+    await command(interaction, _filtering(retriever), traits=junk)
+    kind, args, kwargs = interaction.last
+    assert kind == "response" and kwargs["ephemeral"] is True
+    assert "names no trait" in args[0] and "`fire, concentrate`" in args[0]
+    assert not interaction.deferred and retriever.asked == []
+
+
+@_BOTH
+async def test_a_trait_or_book_the_index_does_not_have_is_refused_with_the_close_ones(command):
+    # Without this the reply would be "No matches", as if nothing in the game fitted.
+    retriever = FakeRetriever()
+    interaction = FakeInteraction()
+    await command(
+        interaction, _filtering(retriever, _values()), traits="fire, fier", source="Player Cor"
+    )
+    kind, args, kwargs = interaction.last
+    assert kind == "response" and kwargs["ephemeral"] is True and len(interaction.sent) == 1
+    assert "`fier` is not a trait" in args[0] and "Did you mean `fire`?" in args[0]
+    assert "`Player Cor` is not a book" in args[0] and "`Pathfinder Player Core`" in args[0]
+    assert "`fire` is not" not in args[0]
+    assert not interaction.deferred and retriever.asked == []
+
+
+@_BOTH
+async def test_known_traits_and_books_are_filtered_by_as_the_index_spells_them(command):
+    retriever = FakeRetriever()
+    await command(
+        FakeInteraction(), _filtering(retriever, _values()), traits="FIRE", source="gm core"
+    )
+    assert retriever.asked[0]["filters"] == Filters(traits=("fire",), source="Pathfinder GM Core")
+
+
+@_BOTH
+async def test_without_the_lists_a_trait_and_a_book_are_taken_as_typed(command):
+    # The lists could not be read at start: the filters still work, unchecked.
+    retriever = FakeRetriever()
+    interaction = FakeInteraction()
+    await command(interaction, _filtering(retriever, None), traits="fier", source="Player Cor")
+    assert interaction.deferred
+    assert retriever.asked[0]["filters"] == Filters(traits=("fier",), source="Player Cor")
+
+
+@_BOTH
+async def test_every_problem_is_reported_in_one_reply_that_fits_a_message(command):
+    interaction = FakeInteraction()
+    long = "x" * 100
+    await command(
+        interaction,
+        _filtering(None, _values()),
+        category=long,
+        min_level=9,
+        max_level=1,
+        traits=",".join(f"nope{i}" for i in range(16)),
+        source=long,
+    )
+    (only,) = interaction.sent
+    text = only[1][0]
+    assert only[0] == "response" and only[2]["ephemeral"] is True
+    for part in ("is not a category", "`min_level` (9)", "`nope0` is not a trait", "is not a book"):
+        assert part in text
+    assert "class-feature" in text and len(text) <= 2000
+    # Sixteen misspellings are not sixteen lines.
+    assert "`nope7`" not in text and "13 more" in text
+
+
+async def test_a_broken_index_under_a_filtered_search_still_removes_the_placeholder():
+    resources = _filtering(FakeRetriever(exc=sqlite3.DatabaseError("file is not a database")))
+    interaction = FakeInteraction()
+    with pytest.raises(sqlite3.DatabaseError):
+        await run_search(interaction, resources, "heal", min_level=1)
+    assert interaction.deferred and interaction.deleted_original and interaction.sent == []
+
+
+ENTRIES = [
+    EntrySummary(id=f"spell:{i}", name=f"Spell {i:02}", category="spell", level=3)
+    for i in range(25)
+]
+
+
+async def test_browse_lists_the_entries_that_meet_the_filters_off_the_event_loop():
+    retriever = FakeRetriever(entries=ENTRIES)
+    interaction = FakeInteraction()
+    await run_browse(interaction, _filtering(retriever), "Spell", min_level=3, traits="fire")
+    (asked,) = retriever.asked
+    assert asked["category"] == "spell" and asked["offset"] == 0 and asked["limit"] == 10
+    assert asked["filters"] == Filters(min_level=3, traits=("fire",))
+    kind, _, kwargs = interaction.last
+    assert interaction.deferred and kind == "followup" and not kwargs.get("ephemeral")
+    embed = kwargs["embed"]
+    assert embed.title == "Entries 1–10 of 25" and "Spell 09" in embed.description
+    assert "Spell 10" not in embed.description and "`page:2`" in embed.description
+    assert threading.get_ident() not in retriever.threads
+
+
+async def test_browse_pages_through_the_listing():
+    retriever = FakeRetriever(entries=ENTRIES)
+    interaction = FakeInteraction()
+    await run_browse(interaction, _filtering(retriever), "spell", page=3)
+    assert retriever.asked[0]["offset"] == 20
+    embed = interaction.last[2]["embed"]
+    assert embed.title == "Entries 21–25 of 25" and "`page:" not in embed.description
+    past = FakeInteraction()
+    await run_browse(past, _filtering(retriever), "spell", page=9)
+    assert past.last[2]["embed"].title == "No such page"
+    assert "3 pages" in past.last[2]["embed"].description
+
+
+async def test_browse_with_nothing_to_go_on_is_refused_privately():
+    # The whole index, by level and name, is of no use to anyone.
+    retriever = FakeRetriever(entries=ENTRIES)
+    interaction = FakeInteraction()
+    await run_browse(interaction, _filtering(retriever), traits=" ", page=2)
+    kind, args, kwargs = interaction.last
+    assert kind == "response" and kwargs["ephemeral"] is True
+    assert "at least one of" in args[0] and "`/search`" in args[0]
+    assert not interaction.deferred and retriever.asked == []
+
+
+async def test_browse_without_an_index_and_with_a_broken_one():
+    interaction = FakeInteraction()
+    await run_browse(interaction, BotResources(retriever=None), "spell")
+    assert "rules index is not available" in interaction.last[1][0]
+    assert interaction.last[2]["ephemeral"] is True
+    broken = FakeInteraction()
+    resources = _filtering(FakeRetriever(exc=sqlite3.DatabaseError("file is not a database")))
+    with pytest.raises(sqlite3.DatabaseError):
+        await run_browse(broken, resources, "spell")
+    assert broken.deferred and broken.deleted_original and broken.sent == []
+
+
+def _options(bot, name):
+    return {p.name: p for p in bot.tree.get_command(name).parameters}
+
+
+def test_search_and_browse_declare_the_filters_as_discord_options(tmp_path):
+    bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
+    search, browse = _options(bot, "search"), _options(bot, "browse")
+    filters = ["category", "min_level", "max_level", "traits", "source"]
+    assert list(search) == ["query", *filters] and list(browse) == [*filters, "page"]
+    assert [name for name, option in search.items() if option.required] == ["query"]
+    assert not any(option.required for option in browse.values())
+    for options in (search, browse):
+        for name in ("min_level", "max_level"):
+            level = options[name]
+            assert level.type is discord.AppCommandOptionType.integer
+            # Creatures start at -1; the index goes up to 28.
+            assert (level.min_value, level.max_value) == (-1, 30)
+        for name in ("traits", "source"):
+            assert options[name].type is discord.AppCommandOptionType.string
+            assert options[name].max_value == 100
+        # Discord refuses a command with a description over 100 characters.
+        assert all(0 < len(option.description) <= 100 for option in options.values())
+    assert browse["page"].type is discord.AppCommandOptionType.integer
+    assert browse["page"].min_value == 1
+    # What is sent to Discord when the commands are registered.
+    sent = {o["name"]: o for o in bot.tree.get_command("search").to_dict(bot.tree)["options"]}
+    assert (sent["min_level"]["min_value"], sent["min_level"]["max_value"]) == (-1, 30)
+    assert sent["traits"]["autocomplete"] and sent["source"]["autocomplete"]
+
+
+async def test_the_commands_pass_each_option_to_its_own_filter(tmp_path):
+    retriever = FakeRetriever(entries=ENTRIES)
+    resources = _filtering(retriever, _values())
+    bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), resources)
+    await bot.tree.get_command("search").callback(
+        FakeInteraction(), "bolt", "spell", 1, 3, "fire", "player core"
+    )
+    await bot.tree.get_command("browse").callback(
+        FakeInteraction(), "feat", 2, 4, "fighter", "gm core", 2
+    )
+    search, browse = retriever.asked
+    assert (search["query"], search["category"]) == ("bolt", "spell")
+    assert search["filters"] == Filters(1, 3, ("fire",), "Pathfinder Player Core")
+    assert (browse["category"], browse["offset"]) == ("feat", 10)
+    assert browse["filters"] == Filters(2, 4, ("fighter",), "Pathfinder GM Core")
+
+
+@pytest.mark.parametrize("command", ["search", "browse"])
+async def test_traits_and_source_are_each_completed_from_their_own_list(tmp_path, command):
+    resources = _filtering(None, _values())
+    bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), resources)
+    # discord.py keeps an option's autocomplete callback on its private parameter.
+    params = bot.tree.get_command(command)._params
+    traits = await params["traits"].autocomplete(_typing(), "fire, f")
+    assert [c.value for c in traits] == ["fire, fighter"]
+    books = await params["source"].autocomplete(_typing(), "gm")
+    assert [c.value for c in books] == ["Pathfinder GM Core"]
+    # Nothing to offer when the lists could not be read: the options still take text.
+    resources.filter_values = None
+    assert await params["traits"].autocomplete(_typing(), "f") == []
+    assert await params["source"].autocomplete(_typing(), "gm") == []
+
+
+async def test_the_filters_work_from_suggestion_to_reply_over_a_real_index(tmp_path):
+    cfg = _answer_cfg(tmp_path)
+    _make_index(cfg.core)
+    resources = BotResources.open(cfg)
+    try:
+        values = resources.filter_values
+        assert values is not None and values.traits and values.books
+        trait = values.trait_choices("")[0].value
+        book = values.book_choices("")[0].value
+        for options in ({"traits": trait.upper()}, {"source": book.lower()}):
+            interaction = FakeInteraction()
+            await run_browse(interaction, resources, **options)
+            embed = interaction.last[2]["embed"]
+            assert interaction.last[0] == "followup" and "entr" in embed.title.lower(), options
+            assert embed.description.startswith("- ") and len(embed) <= 6000
+        refused = FakeInteraction()
+        await run_search(refused, resources, "a", traits=trait + "zz")
+        assert refused.last[0] == "response" and "is not a trait" in refused.last[1][0]
+    finally:
+        resources.close()
+    cfg.core.db_path.unlink()  # Windows: nothing may still hold the file
+
+
+def test_open_serves_the_commands_when_the_traits_and_books_cannot_be_read(
+    tmp_path, monkeypatch, caplog
+):
+    cfg = _answer_cfg(tmp_path)
+    _make_index(cfg.core)
+
+    def fail(self):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(NameIndex, "filter_values", fail)
+    with caplog.at_level("WARNING", logger=botmain.__name__):
+        resources = BotResources.open(cfg)
+    try:
+        assert resources.filter_values is None
+        assert resources.retriever is not None and resources.names is not None
+        assert "disk I/O error" in caplog.text and "traits" in caplog.text
+    finally:
+        resources.close()

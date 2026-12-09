@@ -3,7 +3,9 @@ import pytest
 from pf_helper.answer.base import Answer
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.embeds import (
+    LIST_PAGE_SIZE,
     answer_embeds,
+    list_embed,
     lookup_embeds,
     lookup_miss_embed,
     search_embeds,
@@ -11,7 +13,14 @@ from pf_helper.bot.embeds import (
     truncate,
 )
 from pf_helper.bot.main import _close_names
-from pf_helper.models import EntryDetail, EntryRef, RemasteredIn, SearchHit
+from pf_helper.models import (
+    EntryDetail,
+    EntryList,
+    EntryRef,
+    EntrySummary,
+    RemasteredIn,
+    SearchHit,
+)
 
 
 def lookup_embed(detail: EntryDetail):
@@ -577,3 +586,123 @@ def test_answer_embeds_of_an_answer_too_long_for_three_messages_say_so():
 def test_answer_embeds_of_a_short_answer_are_one_embed():
     (only,) = answer_embeds(Answer(text="Yes.", sources=[("n", "https://u")], engine="agent"))
     assert only.description == "Yes." and only.fields
+
+
+# --- totals, and the listing /browse shows (#103) ---
+
+
+def _hits(count: int, **overrides) -> list[SearchHit]:
+    base = dict(category="spell", excerpt="x")
+    base.update(overrides)
+    return [SearchHit(**{"id": f"spell:{i}", "name": f"Spell {i}"} | base) for i in range(count)]
+
+
+def test_search_embed_says_how_many_matched_when_not_all_are_shown():
+    description = search_embeds(_hits(6), total=1702).description
+    assert "Showing 6 of 1,702 matches." in description
+    # The way to fewer results is named, since there is no next page to ask for.
+    assert "`traits`" in description and "`min_level`" in description
+    assert description.endswith(search_embeds(_hits(6)).description[-40:])  # notices link last
+
+
+@pytest.mark.parametrize("total", [None, 6, 0])
+def test_search_embed_says_nothing_of_a_total_that_adds_nothing(total):
+    assert "Showing" not in search_embeds(_hits(6), total=total).description
+
+
+def test_search_embed_counts_what_it_really_shows_and_stays_in_the_limit():
+    # Six hits whose lines cannot all fit: the count is of the lines kept.
+    long = _hits(6, name="N" * 900, source_url="https://2e.aonprd.com/" + "u" * 300)
+    embed = search_embeds(long, total=50)
+    shown = embed.description.count("- [N")
+    assert 0 < shown < 6 and f"Showing {shown} of 50 matches." in embed.description
+    assert len(embed.description) <= 4096 and len(embed) <= 6000
+
+
+def test_search_embed_says_what_was_searched_when_the_query_was_respelt():
+    embed = search_embeds(_hits(2), searched=("firebal", "fireball"))
+    first, blank, hit = embed.description.splitlines()[:3]
+    assert first == "Searched for **fireball**: `firebal` has a word that is in no entry."
+    assert blank == "" and hit.startswith("- **Spell 0**")
+    assert "Searched for" not in search_embeds(_hits(2)).description
+
+
+def test_search_embed_with_a_respelt_query_and_a_count_still_fits():
+    long = _hits(6, name="N" * 600, source_url="https://2e.aonprd.com/" + "u" * 300)
+    embed = search_embeds(long, total=50, searched=("q" * 500, "c" * 500))
+    shown = embed.description.count("- [N")
+    assert 0 < shown < 6 and f"Showing {shown} of 50 matches." in embed.description
+    # What was typed is quoted at a length that cannot crowd out the hits.
+    assert embed.description.startswith("Searched for **" + "c" * 97 + "...**")
+    assert len(embed.description) <= 4096 and len(embed) <= 6000
+
+
+def test_search_embed_for_no_match_says_when_filters_were_the_reason():
+    assert "different terms" in search_embeds([]).description
+    filtered = search_embeds([], filtered=True).description
+    assert "filters" in filtered and "different terms" not in filtered
+
+
+def _listing(count: int, total: int, offset: int = 0, **overrides) -> EntryList:
+    base = dict(category="spell", level=3, source_url="https://2e.aonprd.com/Spells.aspx?ID=1")
+    base.update(overrides)
+    return EntryList(
+        total=total,
+        offset=offset,
+        result=[
+            EntrySummary(**{"id": f"spell:{i}", "name": f"Spell {i}"} | base) for i in range(count)
+        ],
+    )
+
+
+def test_list_embed_shows_what_tells_entries_apart_and_no_rules_text():
+    listing = _listing(
+        2, 2, traits=["fire", "concentrate"], source_book="Player Core", license="ORC"
+    )
+    embed = list_embed(listing)
+    first = embed.description.splitlines()[0]
+    assert first == (
+        "- [Spell 0](https://2e.aonprd.com/Spells.aspx?ID=1) · spell · level 3 · ORC"
+        " · fire, concentrate · Player Core"
+    )
+    assert embed.title == "2 entries"
+    bare = list_embed(_listing(1, 1, level=None, source_url="")).description.splitlines()[0]
+    assert bare == "- **Spell 0** · spell"
+
+
+def test_list_embed_says_where_the_page_is_and_how_to_get_the_next():
+    embed = list_embed(_listing(LIST_PAGE_SIZE, 431, offset=LIST_PAGE_SIZE))
+    assert embed.title == "Entries 11–20 of 431"
+    assert "`page:3`" in embed.description
+    last = list_embed(_listing(1, 21, offset=20))
+    assert last.title == "Entry 21 of 21" and "`page:" not in last.description
+
+
+def test_list_embed_always_has_room_for_a_whole_page():
+    # A page that dropped a line would lose that entry for good: the next page
+    # starts where this one was meant to end.
+    worst = _listing(
+        LIST_PAGE_SIZE,
+        31687,
+        offset=31000,
+        name="N" * 300,
+        category="familiar-ability",
+        level=-1,
+        license="ORC",
+        traits=[f"trait-number-{i}" for i in range(40)],
+        source_book="B" * 300,
+        source_url="https://2e.aonprd.com/" + "u" * 98,
+    )
+    embed = list_embed(worst)
+    assert embed.description.count("- [") == LIST_PAGE_SIZE
+    assert len(embed.description) <= 4096 and len(embed) <= 6000
+    # A link too long to keep whole is left out, not cut: half a link goes nowhere.
+    unlinked = list_embed(_listing(1, 1, source_url="https://2e.aonprd.com/" + "u" * 400))
+    assert unlinked.description.startswith("- **Spell 0** · spell")
+
+
+def test_list_embed_for_nothing_says_whether_it_is_the_filters_or_the_page():
+    nothing = list_embed(_listing(0, 0))
+    assert nothing.title == "No matches" and "filters" in nothing.description
+    past = list_embed(_listing(0, 21, offset=90))
+    assert "21" in past.description and "3 pages" in past.description

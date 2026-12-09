@@ -1,4 +1,4 @@
-"""discord.py client wiring /lookup, /search, /ask to the retriever and answerer.
+"""discord.py client wiring /lookup, /search, /browse, /ask to the retriever and answerer.
 
 /about is wired here too; it needs neither.
 """
@@ -11,6 +11,8 @@ import difflib
 import logging
 import math
 import os
+import sqlite3
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -21,18 +23,26 @@ from discord.ext import commands
 from pf_helper.answer import AnswerError, ask
 from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.service import AnswerResources, open_resources
-from pf_helper.bot.autocomplete import NameIndex, category_choices, known_category
+from pf_helper.bot.autocomplete import (
+    FilterValues,
+    NameIndex,
+    category_choices,
+    known_category,
+)
 from pf_helper.bot.concurrency import FALLBACK_CAP, ask_concurrency
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.embeds import (
+    LIST_PAGE_SIZE,
     about_embed,
     answer_embeds,
+    list_embed,
     lookup_embeds,
     lookup_miss_embed,
     search_embeds,
+    truncate,
 )
 from pf_helper.ingest.build import IngestError, ensure_index
-from pf_helper.models import Category
+from pf_helper.models import NO_FILTERS, Category, Filters
 from pf_helper.retrieval.base import Retriever
 from pf_helper.retrieval.factory import build_retriever
 from pf_helper.store.db import IndexUnavailableError
@@ -70,6 +80,23 @@ _FRESH_REFUSED = (
     "`fresh:True` skips the answer cache, so it is limited to members with the "
     "Manage Server permission. Ask again without it."
 )
+_SEARCH_SHOWN = 6  # hits in one /search reply
+# Bounds Discord holds `min_level` and `max_level` to. Creatures start at -1; the
+# index goes up to 28, and a few levels are left for what is published next.
+MIN_LEVEL, MAX_LEVEL = -1, 30
+_Level = app_commands.Range[int, MIN_LEVEL, MAX_LEVEL]
+# Discord would take 6,000 characters. A hundred is also the most a suggestion
+# can submit, and no book's name in the index comes near it.
+_FilterText = app_commands.Range[str, 1, 100]
+# Enough for the whole index, ten entries at a time, several times over.
+_Page = app_commands.Range[int, 1, 10_000]
+_MESSAGE_LIMIT = 2000  # Discord's cap on the text of one message
+_UNKNOWN_TRAITS_NAMED = 3  # misspelt traits explained one by one; the rest are counted
+_BROWSE_NEEDS_A_FILTER = (
+    "Give `/browse` at least one of `category`, `min_level`, `max_level`, `traits` or "
+    "`source`: it lists the entries that meet them. To find entries by their text, "
+    "use `/search`."
+)
 
 
 def _close_names(
@@ -91,6 +118,136 @@ def _unknown_category(category: str) -> str:
         f"`{shown}` is not a category.{hint} Pick one from the list that appears as you "
         f"type, or leave `category` out. The categories are: {', '.join(values)}."
     )
+
+
+def _shown(text: str) -> str:
+    """What someone typed, short enough to quote back to them."""
+    return truncate(text.strip(), 60)
+
+
+def _traits_asked(text: str | None, values: FilterValues | None, problems: list[str]) -> list[str]:
+    """Split a `traits:` option into its traits, noting what is wrong with it.
+
+    Discord has no option that takes a list, so the traits come as one text
+    with commas between them.
+
+    Args:
+        text: The option as typed, or None when it was left out.
+        values: The traits the index has, to check against, if they are known.
+        problems: Gains a sentence for the user for each thing wrong.
+
+    Returns:
+        The traits, each once, spelt as the index spells them when ``values``
+        is known and as typed otherwise.
+    """
+    if text is None or not text.strip():
+        return []
+    once: dict[str, str] = {}
+    for part in text.split(","):
+        if part.strip():
+            once.setdefault(part.strip().lower(), part.strip())
+    typed = list(once.values())
+    if not typed:
+        problems.append(
+            f"`{_shown(text)}` names no trait. Give `traits` as trait names with commas "
+            "between them, such as `fire, concentrate`."
+        )
+        return []
+    if values is None:
+        return typed
+    unknown = [t for t in typed if values.known_trait(t) is None]
+    for trait in unknown[:_UNKNOWN_TRAITS_NAMED]:
+        close = values.close_traits(trait)
+        hint = f" Did you mean `{close[0]}`?" if close else ""
+        problems.append(f"`{_shown(trait)}` is not a trait any entry has.{hint}")
+    if unknown:
+        rest = len(unknown) - _UNKNOWN_TRAITS_NAMED
+        also = f"Nor are {rest} more of the traits given. " if rest > 0 else ""
+        problems.append(
+            f"{also}Pick traits from the list that appears as you type, with a comma "
+            "after each one but the last."
+        )
+    return [values.known_trait(t) or t for t in typed]
+
+
+def _book_asked(text: str | None, values: FilterValues | None, problems: list[str]) -> str | None:
+    """Resolve a `source:` option to a book, noting it in ``problems`` if it names none.
+
+    Args:
+        text: The option as typed, or None when it was left out.
+        values: The books the index has, to check against, if they are known.
+        problems: Gains a sentence for the user when the index has no such book.
+
+    Returns:
+        The book, spelt as the index spells it when ``values`` is known and as
+        typed otherwise; None for no filter.
+    """
+    if text is None or not text.strip():
+        return None
+    if values is None:
+        return text.strip()
+    book = values.known_book(text)
+    if book is None:
+        close = values.close_books(text)
+        hint = f" Did you mean {' or '.join(f'`{b}`' for b in close)}?" if close else ""
+        problems.append(
+            f"`{_shown(text)}` is not a book in the index.{hint} Pick one from the list "
+            "that appears as you type, or leave `source` out."
+        )
+    return book
+
+
+@dataclass(frozen=True)
+class _Narrowing:
+    """What a command's `category:` and filter options came to, once checked."""
+
+    category: str | None
+    filters: Filters
+
+    @property
+    def narrows(self) -> bool:
+        """Whether there is any category or filter at all."""
+        return self.category is not None or self.filters != NO_FILTERS
+
+
+async def _narrowing_or_refusal(
+    interaction: discord.Interaction,
+    resources: BotResources,
+    category: str | None,
+    min_level: int | None,
+    max_level: int | None,
+    traits: str | None,
+    source: str | None,
+) -> _Narrowing | None:
+    """Check a command's category and filter options, refusing any that cannot be meant.
+
+    Everything wrong is reported at once, so that the command does not have to
+    be sent again for each mistake.
+
+    Returns:
+        The category and filters to apply, or None when the command should not
+        go on: the user has then been told why, privately, and nothing has
+        been read from the index.
+    """
+    problems: list[str] = []
+    known = None
+    if category is not None and category.strip():
+        known = known_category(category)
+        if known is None:
+            problems.append(_unknown_category(category))
+    if min_level is not None and max_level is not None and min_level > max_level:
+        problems.append(
+            f"`min_level` ({min_level}) is above `max_level` ({max_level}), so nothing "
+            "could match. Swap them, or leave one out."
+        )
+    values = resources.filter_values
+    wanted = _traits_asked(traits, values, problems)
+    book = _book_asked(source, values, problems)
+    if problems:
+        text = truncate("\n".join(problems), _MESSAGE_LIMIT)
+        await interaction.response.send_message(text, ephemeral=True)
+        return None
+    return _Narrowing(known, Filters(min_level, max_level, tuple(wanted), book))
 
 
 async def _category_or_refusal(
@@ -122,6 +279,8 @@ class BotResources:
     answering: AnswerResources | None = None  # None: /ask cannot run (ask_error says why)
     ask_error: AnswerError | None = None
     names: NameIndex | None = None  # None: /lookup offers no names while typing
+    # None: `traits` and `source` get no suggestions and are not checked before use.
+    filter_values: FilterValues | None = None
     # Autocomplete runs on every keystroke; a fault in it is logged the first time only.
     autocomplete_fault_logged: bool = False
 
@@ -135,6 +294,7 @@ class BotResources:
             _log.error("%s", exc)
             return cls(retriever=None)
         names = None
+        values = None
         try:
             try:
                 names = NameIndex(answer_cfg.core.db_path)
@@ -142,16 +302,17 @@ class BotResources:
                 # The retriever opened it a moment ago, so this is not expected;
                 # the commands work without suggestions all the same.
                 _log.warning("/lookup will not suggest names: %s", exc)
+            values = _read_filter_values(names)
             answering = open_resources(answer_cfg, retriever)
         except AnswerError as exc:
             _log.error("/ask is unavailable: %s", exc)
-            return cls(retriever=retriever, ask_error=exc, names=names)
+            return cls(retriever=retriever, ask_error=exc, names=names, filter_values=values)
         except BaseException:
             retriever.close()
             if names is not None:
                 names.close()
             raise
-        return cls(retriever=retriever, answering=answering, names=names)
+        return cls(retriever=retriever, answering=answering, names=names, filter_values=values)
 
     def close(self) -> None:
         """Close the shared connections. Safe to call twice."""
@@ -161,6 +322,30 @@ class BotResources:
             self.retriever.close()
         if self.names is not None:
             self.names.close()
+
+
+def _read_filter_values(names: NameIndex | None) -> FilterValues | None:
+    """Read the traits and books of the index, for `traits` and `source` to draw on.
+
+    This is the one read of the whole index the bot makes, so it is made here,
+    once, before the bot has connected to Discord: no command and no keystroke
+    waits for it, and from then on both options are served from memory.
+    """
+    if names is None:
+        return None
+    started = time.monotonic()
+    try:
+        values = names.filter_values()
+    except sqlite3.Error as exc:
+        _log.warning("traits and books will be neither suggested nor checked: %s", exc)
+        return None
+    _log.info(
+        "read %d traits and %d books from the index in %.1f s",
+        len(values.traits),
+        len(values.books),
+        time.monotonic() - started,
+    )
+    return values
 
 
 async def _query[T](interaction: discord.Interaction, call: Callable[..., T], *args, **kwargs) -> T:
@@ -238,27 +423,106 @@ async def run_search(
     resources: BotResources,
     query: str,
     category: str | None = None,
+    *,
+    min_level: int | None = None,
+    max_level: int | None = None,
+    traits: str | None = None,
+    source: str | None = None,
 ) -> None:
-    """Answer /search with the best-matching entries.
+    """Answer /search with the best-matching entries, and how many matched in all.
+
+    An option that cannot be meant (a category, trait or book the index does
+    not have, a level range the wrong way round) is refused, privately, before
+    anything is searched.
 
     Args:
         interaction: The Discord interaction to reply to.
         resources: The shared index, cache and engines.
         query: The search text.
-        category: Restrict the search to this category. One that is not a
-            category is refused, privately, before anything is searched.
+        category: Restrict the search to this category.
+        min_level: Lowest level or spell rank wanted, inclusive.
+        max_level: Highest level or spell rank wanted, inclusive.
+        traits: Traits every hit must have, with commas between them.
+        source: The book every hit must be from.
     """
     r = resources.retriever
     if r is None:
         await interaction.response.send_message(_NO_INDEX, ephemeral=True)
         return
-    go_on, category = await _category_or_refusal(interaction, category)
-    if not go_on:
+    narrowing = await _narrowing_or_refusal(
+        interaction, resources, category, min_level, max_level, traits, source
+    )
+    if narrowing is None:
         return
     # Deferred for the same reason as /lookup.
     await interaction.response.defer()
-    hits = await _query(interaction, r.search, query, category=category, limit=6)
-    await interaction.followup.send(embed=search_embeds(hits))
+    page = await _query(
+        interaction,
+        r.search_page,
+        query,
+        narrowing.category,
+        _SEARCH_SHOWN,
+        filters=narrowing.filters,
+    )
+    # The index may have searched for another spelling of a word no entry holds;
+    # the hits are then for that query, and the reply has to say so.
+    searched = (query, page.corrected_query) if page.corrected_query else None
+    await interaction.followup.send(
+        embed=search_embeds(
+            page.result, total=page.total, filtered=narrowing.narrows, searched=searched
+        )
+    )
+
+
+async def run_browse(
+    interaction: discord.Interaction,
+    resources: BotResources,
+    category: str | None = None,
+    *,
+    min_level: int | None = None,
+    max_level: int | None = None,
+    traits: str | None = None,
+    source: str | None = None,
+    page: int = 1,
+) -> None:
+    """Answer /browse: the entries that meet the filters, by level and then by name.
+
+    The options are checked as `run_search` checks them, and at least one of
+    them has to be given.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        resources: The shared index, cache and engines.
+        category: List only this category.
+        min_level: Lowest level or spell rank wanted, inclusive.
+        max_level: Highest level or spell rank wanted, inclusive.
+        traits: Traits every entry must have, with commas between them.
+        source: The book every entry must be from.
+        page: Which page of the listing to show, from 1.
+    """
+    r = resources.retriever
+    if r is None:
+        await interaction.response.send_message(_NO_INDEX, ephemeral=True)
+        return
+    narrowing = await _narrowing_or_refusal(
+        interaction, resources, category, min_level, max_level, traits, source
+    )
+    if narrowing is None:
+        return
+    if not narrowing.narrows:
+        await interaction.response.send_message(_BROWSE_NEEDS_A_FILTER, ephemeral=True)
+        return
+    # Deferred for the same reason as /lookup.
+    await interaction.response.defer()
+    listing = await _query(
+        interaction,
+        r.list_entries,
+        narrowing.category,
+        LIST_PAGE_SIZE,
+        offset=(max(page, 1) - 1) * LIST_PAGE_SIZE,
+        filters=narrowing.filters,
+    )
+    await interaction.followup.send(embed=list_embed(listing))
 
 
 async def run_ask(
@@ -448,7 +712,7 @@ def build_bot(
     resources: BotResources,
     ask_concurrency: int = FALLBACK_CAP,
 ) -> commands.Bot:
-    """Build the bot and its four slash commands over one shared set of resources.
+    """Build the bot and its five slash commands over one shared set of resources.
 
     Args:
         bot_cfg: Discord token and guild, and the per-user /ask limits.
@@ -495,13 +759,81 @@ def build_bot(
     async def lookup(interaction: discord.Interaction, name: str, category: str | None = None):
         await run_lookup(interaction, resources, name, category)
 
+    # Served from memory (see `_read_filter_values`), so neither needs a thread
+    # or a time limit as the name suggestions do.
+    async def trait_lists(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        values = resources.filter_values
+        return values.trait_choices(current) if values else []
+
+    async def books(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        values = resources.filter_values
+        return values.book_choices(current) if values else []
+
+    filter_options = {
+        "category": "Optional category filter: pick one from the list",
+        "min_level": "Lowest level or spell rank to include",
+        "max_level": "Highest level or spell rank to include",
+        "traits": "Traits it must have, with commas between them: fire, concentrate",
+        "source": "Book it must be from: pick one from the list",
+    }
+    filter_suggestions = {"category": categories, "traits": trait_lists, "source": books}
+
     @bot.tree.command(name="search", description="Search PF2e rules.")
-    @app_commands.describe(
-        query="Search text", category="Optional category filter: pick one from the list"
+    @app_commands.describe(query="Search text", **filter_options)
+    @app_commands.autocomplete(**filter_suggestions)
+    async def search(
+        interaction: discord.Interaction,
+        query: str,
+        category: str | None = None,
+        min_level: _Level | None = None,
+        max_level: _Level | None = None,
+        traits: _FilterText | None = None,
+        source: _FilterText | None = None,
+    ):
+        await run_search(
+            interaction,
+            resources,
+            query,
+            category,
+            min_level=min_level,
+            max_level=max_level,
+            traits=traits,
+            source=source,
+        )
+
+    # A command of its own, not /search with the text left out: Discord asks for
+    # a command's required options first, so `query` would have to stop being
+    # one, and every plain search would then begin by picking the option.
+    @bot.tree.command(
+        name="browse", description="List PF2e entries by category, level, traits or book."
     )
-    @app_commands.autocomplete(category=categories)
-    async def search(interaction: discord.Interaction, query: str, category: str | None = None):
-        await run_search(interaction, resources, query, category)
+    @app_commands.describe(
+        page=f"Page of the list to show ({LIST_PAGE_SIZE} entries a page)", **filter_options
+    )
+    @app_commands.autocomplete(**filter_suggestions)
+    async def browse(
+        interaction: discord.Interaction,
+        category: str | None = None,
+        min_level: _Level | None = None,
+        max_level: _Level | None = None,
+        traits: _FilterText | None = None,
+        source: _FilterText | None = None,
+        page: _Page = 1,
+    ):
+        await run_browse(
+            interaction,
+            resources,
+            category,
+            min_level=min_level,
+            max_level=max_level,
+            traits=traits,
+            source=source,
+            page=page,
+        )
 
     @bot.tree.command(name="ask", description="Ask a PF2e rules question (uses Claude).")
     @app_commands.describe(

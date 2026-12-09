@@ -3,22 +3,57 @@
 A step-by-step guide to get the bot running and verify it, assuming you've
 **never set up a Discord bot before**. Should take ~15 minutes.
 
-The bot has four slash commands:
+The bot has five slash commands:
 - `/lookup <name>` — look up one rules entry (instant, local, no AI). As you
   type the name, Discord suggests entries that start with it, each with its
   category (`Grab (action)`, `Grab (trait)`); pick one to get exactly that
   entry. You can also ignore the suggestions and type a name out: when several
   entries share it, the bot shows the likeliest one and lists the others, and a
   misspelt name gets "did you mean" suggestions.
-- `/search <query>` — search the rules (instant, local, no AI).
+- `/search <query>` — search the rules (instant, local, no AI). The reply shows
+  the six best matches and, when there are more, how many matched in all. A
+  misspelt word that is in no entry (`firebal`) is searched as the word it
+  most likely means, and the reply starts by saying what was searched for.
+- `/browse` — list the entries of a category, a level range, a set of traits or
+  a book, ten to a page, by level and then by name (instant, local, no AI).
+  It shows names, levels, traits and books, not rules text.
 - `/ask <question>` — natural-language rules answer (uses Claude on your
   subscription).
 
-`/lookup` and `/search` take an optional `category`. Discord suggests the
+`/lookup`, `/search` and `/browse` take an optional `category`. Discord suggests the
 categories as you type (there are more of them than Discord allows as a fixed
 list); something that is not a category, such as `spel`, is refused with a
 private message that lists them, rather than being ignored. With a category
 chosen, `/lookup` suggests names from that category only.
+
+`/search` and `/browse` also take these filters, all optional. An entry has to
+meet every one that is given:
+
+| Option | What it takes | Example |
+|---|---|---|
+| `min_level`, `max_level` | Whole numbers from -1 to 30: the level, or the rank of a spell. Either can be given alone. With either one set, entries that have no level are left out. | `min_level:3 max_level:5` |
+| `traits` | One or more traits, with commas between them (Discord has no option that takes a list). The entry must have all of them. Discord suggests traits as you type, and after each comma. Rarity is a trait too. | `traits:fire, concentrate` |
+| `source` | The book. Discord suggests the books in the index as you type, biggest first. "Player Core" and "Pathfinder Player Core" are the same book. | `source:Player Core` |
+| `page` (`/browse` only) | Which page of the list to show. | `page:2` |
+
+So `/search query:bolt category:spell max_level:3 traits:fire` searches the fire
+spells of rank 3 and below, and `/browse category:feat traits:uncommon, dwarf`
+lists the uncommon dwarf feats. `/browse` needs at least one of `category` and
+the filters. Listing is a command of its own, rather than `/search` with the
+text left out, because Discord asks for required options first: `query` would
+have to become optional, and every ordinary search would then start by
+picking it.
+
+A filter that cannot be meant is refused with a message only you can see,
+before anything is searched: a `min_level` above the `max_level`, a `traits`
+that holds no trait (`,`), and a trait or book that nothing in the index has
+(`fier`, `Player Cor`), with the closest real one suggested. Everything wrong
+is reported in one reply.
+
+The bot reads the list of traits and books once, when it starts (it logs how
+many it read and how long that took), and suggests and checks them from memory
+after that. If that read fails, the bot logs a warning and the filters still
+work, without suggestions and without the check.
 
 An entry or an answer too long for one Discord embed continues in up to two
 further messages, split between paragraphs. Past that (about 12,000
@@ -181,7 +216,22 @@ In any channel the bot can see, type each command and confirm the result:
       statblock embed, followed by one or two messages titled
       **… (continued, 2/3)**, ending with the creature's description.
 - [ ] **`/search status penalty`** → an embed listing several matching entries,
-      each name linking to its AON page.
+      each name linking to its AON page, ending with a line such as
+      **Showing 6 of 2,390 matches.**
+- [ ] **`/search`, pick `query`, type `bolt`, then add `category:spell`,
+      `max_level:3` and `traits`** → as you type `fi` under `traits`, Discord
+      suggests **fire**; after `fire, c` it suggests **fire, concentrate**.
+      The reply lists only fire spells of rank 3 or lower.
+- [ ] **`/search heal` with `min_level:5` and `max_level:3`** → a reply only you
+      can see, saying `min_level` is above `max_level`.
+- [ ] **`/search heal` with `traits` typed as `fier`** → a reply only you can
+      see: `fier` is not a trait, did you mean `fire`?
+- [ ] **`/browse` with `category:spell` and `source`** → typing `pl` under
+      `source` suggests **Pathfinder Player Core**; the reply is titled
+      **Entries 1–10 of …** and ends by naming `page:2`. Run it again with
+      `page:2` → the next ten.
+- [ ] **`/browse` with no options** → a reply only you can see, asking for at
+      least one filter.
 - [ ] **`/ask How does flanking work?`** → an answer embed, with a **Sources
       (Archives of Nethys)** field of links and a footer like *answered via
       agent*. (First run may take a few seconds — that's normal.)
@@ -246,8 +296,8 @@ If all of those behave as described, the bot is verified. 🎉
 ## Limits on `/ask`
 
 `/ask` spends the bot owner's LLM quota (and, on the Claude provider, starts a
-program per question), so the bot limits it. `/lookup` and `/search` are local
-and are never limited.
+program per question), so the bot limits it. `/lookup`, `/search` and `/browse`
+are local and are never limited.
 
 | Setting (environment variable) | In `config.toml` | Default | What it does |
 |---|---|---|---|

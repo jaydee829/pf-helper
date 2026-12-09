@@ -1,15 +1,17 @@
-"""What Discord offers while a `/lookup` or `/search` option is being typed.
+"""What Discord offers while a `/lookup`, `/search` or `/browse` option is being typed.
 
 Discord asks again on every keystroke and waits three seconds for at most 25
-choices, so everything here is either pure or one indexed read.
+choices, so everything here is either pure or one indexed read. The traits and
+books of the index are the one exception, and are read once, when the bot starts.
 """
 
 from __future__ import annotations
 
+import difflib
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from discord import app_commands
@@ -103,6 +105,130 @@ def entry_choices(rows: Sequence[sqlite3.Row]) -> list[app_commands.Choice[str]]
     return list(choices.values())[:MAX_CHOICES]
 
 
+# difflib ratio for a "did you mean": only what is very close to what was typed.
+_CLOSE_CUTOFF = 0.6
+
+# The sources spell one book "Pathfinder Player Core" and "Player Core". The
+# index treats the two as one when it filters by book (`db._conditions`), so
+# they are one book here too.
+_BOOK_PREFIX = "pathfinder "
+
+
+def _book_key(text: str) -> str:
+    return text.strip().lower().removeprefix(_BOOK_PREFIX).strip()
+
+
+def _most_used_first(counts: Counter[str]) -> list[str]:
+    return sorted(counts, key=lambda value: (-counts[value], value))
+
+
+class FilterValues:
+    """The traits and the books the index holds, kept in memory.
+
+    What `/search` and `/browse` suggest for `traits` and `source`, and what
+    they check those options against. Nothing here reads the index: a keystroke
+    costs a pass over a few hundred short strings.
+
+    Attributes:
+        traits: Every trait, lower-case, the most used first.
+        books: Every book once, the one with the most entries first.
+    """
+
+    def __init__(self, rows: Iterable[tuple[str | None, str | None]]) -> None:
+        """Count the traits and books of every entry.
+
+        Args:
+            rows: Each entry's traits (comma-separated, as the index stores
+                them) and its book, as `pf_helper.store.db.traits_and_books`
+                yields them.
+        """
+        traits: Counter[str] = Counter()
+        spellings: dict[str, Counter[str]] = {}
+        for entry_traits, book in rows:
+            # Lower-cased because the sources differ: Foundry has "fire", AON "Fire".
+            traits.update(t.strip().lower() for t in (entry_traits or "").split(",") if t.strip())
+            if book and _book_key(book):
+                spellings.setdefault(_book_key(book), Counter())[book.strip()] += 1
+        self._traits = frozenset(traits)
+        self.traits: tuple[str, ...] = tuple(_most_used_first(traits))
+        size = Counter({key: sum(counts.values()) for key, counts in spellings.items()})
+        # A book is shown the way most of its entries spell it.
+        self._books = {key: _most_used_first(spellings[key])[0] for key in _most_used_first(size)}
+        self.books: tuple[str, ...] = tuple(self._books.values())
+
+    def known_trait(self, text: str) -> str | None:
+        """The trait ``text`` names, lower-case, or None when no entry has it."""
+        trait = text.strip().lower()
+        return trait if trait in self._traits else None
+
+    def known_book(self, text: str) -> str | None:
+        """The book ``text`` names, as the index spells it, or None when it holds none.
+
+        Case and a leading "Pathfinder" make no difference, as for the filter.
+        """
+        return self._books.get(_book_key(text))
+
+    def close_traits(self, text: str, n: int = 1) -> list[str]:
+        """Traits very close to a misspelt one, the closest first."""
+        return difflib.get_close_matches(
+            text.strip().lower(), self.traits, n=n, cutoff=_CLOSE_CUTOFF
+        )
+
+    def close_books(self, text: str, n: int = 2) -> list[str]:
+        """Books whose name is very close to a misspelt one, the closest first."""
+        keys = difflib.get_close_matches(_book_key(text), self._books, n=n, cutoff=_CLOSE_CUTOFF)
+        return [self._books[key] for key in keys]
+
+    def trait_choices(self, current: str) -> list[app_commands.Choice[str]]:
+        """Traits to offer for a comma-separated list as it is typed.
+
+        Discord has no option that takes several values, so `traits` is one
+        text. The trait after the last comma is the one being typed; a choice
+        submits the whole list with that trait completed.
+
+        Args:
+            current: The text typed so far; may be empty.
+
+        Returns:
+            At most `MAX_CHOICES` choices: traits that start with what is being
+            typed, then those that contain it, the most used first. Traits
+            already in the list are left out, and so is a list too long to submit.
+        """
+        *before, typing = (part.strip() for part in current.split(","))
+        chosen = [part for part in before if part]
+        taken = {part.lower() for part in chosen}
+        typed = typing.lower()
+        free = [t for t in self.traits if t not in taken]
+        starts = [t for t in free if t.startswith(typed)]
+        contains = [t for t in free if typed in t and not t.startswith(typed)]
+        lists = (", ".join([*chosen, trait]) for trait in starts + contains)
+        fitting = [text for text in lists if len(text) <= _CHOICE_TEXT_LIMIT]
+        return [app_commands.Choice(name=text, value=text) for text in fitting[:MAX_CHOICES]]
+
+    def book_choices(self, current: str) -> list[app_commands.Choice[str]]:
+        """Books to offer for what has been typed so far.
+
+        Args:
+            current: The text typed so far; may be empty.
+
+        Returns:
+            At most `MAX_CHOICES` choices: books whose name starts with the
+            text (with or without "Pathfinder"), then those that contain it,
+            each group with the biggest book first.
+        """
+        typed = current.strip().lower()
+        key = _book_key(current)
+        starts, contains = [], []
+        for book_key, book in self._books.items():
+            if len(book) > _CHOICE_TEXT_LIMIT:
+                continue
+            if book_key.startswith(key) or book.lower().startswith(typed):
+                starts.append(book)
+            elif key in book_key or typed in book.lower():
+                contains.append(book)
+        return [app_commands.Choice(name=b, value=b) for b in (starts + contains)[:MAX_CHOICES]]
+
+
 class NameIndex:
     """The entry names autocomplete reads, on a connection of its own.
 
@@ -134,6 +260,15 @@ class NameIndex:
         with self._lock:
             rows = db.names_with_prefix(self._conn, prefix, category, _ROWS_READ)
         return entry_choices(rows)
+
+    def filter_values(self) -> FilterValues:
+        """Read the traits and books of the whole index. For once, at start.
+
+        Raises:
+            sqlite3.Error: The index could not be read, or has been closed.
+        """
+        with self._lock:
+            return FilterValues(db.traits_and_books(self._conn))
 
     def close(self) -> None:
         """Close the connection, waiting for a read in progress. Safe to call twice."""

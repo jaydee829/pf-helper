@@ -11,7 +11,14 @@ from pf_helper.attribution import (
     NOTICE_LINK,
     footer_text,
 )
-from pf_helper.models import EntryDetail, EntryRef, RemasteredIn, SearchHit
+from pf_helper.models import (
+    EntryDetail,
+    EntryList,
+    EntryRef,
+    EntrySummary,
+    RemasteredIn,
+    SearchHit,
+)
 
 _DESC_LIMIT = 4096
 _FIELD_LIMIT = 1024
@@ -42,6 +49,17 @@ _NOTICE_SUFFIX = f"\n\n{NOTICE_LINK}"
 _NO_SOURCES_NOTE = "No rules-index sources — verify against AON."
 # A note above the entry text (former names, the pointer to remastered rules).
 _NOTE_LIMIT = 300
+# Entries on one page of a listing. Every part of a line is cut to a fixed
+# length (below), so that this many lines always fit in a description: a line
+# dropped for want of room would be an entry no page shows.
+LIST_PAGE_SIZE = 10
+_LISTED_NAME_LIMIT = 60
+_LISTED_URL_LIMIT = 120
+_LISTED_TRAITS_LIMIT = 60
+_LISTED_BOOK_LIMIT = 50
+_NARROW_HINT = "Add `category`, `min_level`, `max_level`, `traits` or `source` to narrow it."
+# A query quoted back above the hits it led to; Discord takes one of 6,000 characters.
+_QUOTED_QUERY_LIMIT = 100
 
 
 def truncate(text: str, limit: int) -> str:
@@ -107,8 +125,8 @@ def split_message(
     return parts
 
 
-def _fit_lines(lines: list[str], limit: int) -> str:
-    """Join as many whole lines as fit in ``limit``, so no link is cut mid-way."""
+def _fitting(lines: list[str], limit: int) -> list[str]:
+    """The lines from the start that fit in ``limit`` once joined by line breaks."""
     kept: list[str] = []
     used = 0
     for line in lines:
@@ -117,7 +135,12 @@ def _fit_lines(lines: list[str], limit: int) -> str:
             break
         kept.append(line)
         used += cost
-    return "\n".join(kept)
+    return kept
+
+
+def _fit_lines(lines: list[str], limit: int) -> str:
+    """Join as many whole lines as fit in ``limit``, so no link is cut mid-way."""
+    return "\n".join(_fitting(lines, limit))
 
 
 def _hit_line(hit: SearchHit) -> str:
@@ -263,14 +286,115 @@ def lookup_embeds(detail: EntryDetail) -> list[discord.Embed]:
     return embeds
 
 
-def search_embeds(hits: list[SearchHit]) -> discord.Embed:
-    """Embed listing search hits, or a "no matches" embed when there are none."""
+def search_embeds(
+    hits: list[SearchHit],
+    *,
+    total: int | None = None,
+    filtered: bool = False,
+    searched: tuple[str, str] | None = None,
+) -> discord.Embed:
+    """Embed listing search hits, or a "no matches" embed when there are none.
+
+    Args:
+        hits: The hits to show, best first.
+        total: How many entries matched in all, when that is known. It is
+            mentioned only when it is more than the embed shows.
+        filtered: Whether the search was narrowed by a category or a filter,
+            which is then the first thing to change when nothing matched.
+        searched: Set when a misspelt word was searched as the word it most
+            likely means: the query as typed, and the query the hits are for.
+    """
     if not hits:
-        return discord.Embed(title="No matches", description="Nothing found. Try different terms.")
+        advice = (
+            "Nothing matched both the text and the filters. Try fewer or wider filters."
+            if filtered
+            else "Nothing found. Try different terms."
+        )
+        return discord.Embed(title="No matches", description=advice)
     lines = [_hit_line(h) for h in hits]
+    respelt = ""
+    if searched is not None:
+        # A backtick typed in the query would end the code span it is quoted in.
+        typed, instead = (
+            truncate(text.replace("`", "'"), _QUOTED_QUERY_LIMIT) for text in searched
+        )
+        respelt = f"Searched for **{instead}**: `{typed}` has a word that is in no entry.\n\n"
+    room = _DESC_LIMIT - len(respelt) - len(_NOTICE_SUFFIX)
+    shown = _fitting(lines, room)
+    count = ""
+    if total is not None and total > len(shown):
+        wording = "\n\nShowing {} of {:,} matches. " + _NARROW_HINT
+        # Room for the count is set aside before the hits are fitted, so that
+        # the number it gives is the number of hits really shown.
+        shown = _fitting(lines, room - len(wording.format(len(lines), total)))
+        count = wording.format(len(shown), total)
     embed = discord.Embed(
-        title="Search results",
-        description=_fit_lines(lines, _DESC_LIMIT - len(_NOTICE_SUFFIX)) + _NOTICE_SUFFIX,
+        title="Search results", description=respelt + "\n".join(shown) + count + _NOTICE_SUFFIX
+    )
+    embed.set_footer(text=footer_text())
+    return embed
+
+
+def _summary_line(entry: EntrySummary) -> str:
+    """One line of a listing. Its length is bounded whatever the entry holds."""
+    name = truncate(entry.name, _LISTED_NAME_LIMIT)
+    # A link is kept whole or left out: one cut short shows as raw markdown.
+    linked = entry.source_url and len(entry.source_url) <= _LISTED_URL_LIMIT
+    tags = [f"[{name}]({entry.source_url})" if linked else f"**{name}**", entry.category]
+    if entry.level is not None:
+        tags.append(f"level {entry.level}")
+    if entry.license:
+        tags.append(entry.license)
+    if entry.traits:
+        tags.append(truncate(", ".join(entry.traits), _LISTED_TRAITS_LIMIT))
+    if entry.source_book:
+        tags.append(truncate(entry.source_book, _LISTED_BOOK_LIMIT))
+    return "- " + " · ".join(tags)
+
+
+def list_embed(listing: EntryList, *, page_size: int = LIST_PAGE_SIZE) -> discord.Embed:
+    """Embed for one page of a listing: names, levels, traits and books, no rules text.
+
+    Args:
+        listing: The page, with at most ``page_size`` entries, and the total.
+        page_size: How many entries a full page has, which is what says which
+            page this is and whether another follows.
+
+    Returns:
+        The embed. When the page is empty it says whether nothing meets the
+        filters or the page is past the last one.
+    """
+    if not listing.result:
+        if listing.total == 0:
+            return discord.Embed(
+                title="No matches",
+                description="No entry meets those filters. Try fewer or wider ones.",
+            )
+        pages = -(-listing.total // page_size)
+        return discord.Embed(
+            title="No such page",
+            description=(
+                f"There are {listing.total:,} entries, which is "
+                f"{pages:,} page{'' if pages == 1 else 's'}."
+            ),
+        )
+    first, last = listing.offset + 1, listing.offset + len(listing.result)
+    if first == 1 and last == listing.total:
+        title = f"{last:,} entr{'y' if last == 1 else 'ies'}"
+    elif first == last:
+        title = f"Entry {first:,} of {listing.total:,}"
+    else:
+        title = f"Entries {first:,}–{last:,} of {listing.total:,}"
+    more = ""
+    if last < listing.total:
+        next_page = listing.offset // page_size + 2
+        more = f"\n\nBy level, then name. `page:{next_page}` shows the next ones. {_NARROW_HINT}"
+    lines = [_summary_line(entry) for entry in listing.result]
+    embed = discord.Embed(
+        title=title,
+        description=_fit_lines(lines, _DESC_LIMIT - len(more) - len(_NOTICE_SUFFIX))
+        + more
+        + _NOTICE_SUFFIX,
     )
     embed.set_footer(text=footer_text())
     return embed
