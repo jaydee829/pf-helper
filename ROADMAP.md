@@ -152,7 +152,7 @@ never lose truncated text.
 | Issue | Summary |
 |---|---|
 | #44 | ✅ Done (PR #114). MCP tools `dc_by_level`, `encounter_budget`, `treasure_by_level`, `earn_income` and `roll`, over pure functions in `pf_helper/gm/` (Remaster tables checked against Archives of Nethys, each result citing its rule; own dice parser with caps, keep-highest/lowest and fortune/misfortune). They need no index. #37 builds its Discord commands on the same functions |
-| #37 | Discord: `/roll`, `/dc`, `/condition`, `/encounter` (all local, zero LLM cost) |
+| #37 | ✅ Done (PR #115). Discord `/roll` (every die shown, fortune and misfortune), `/dc` (level, spell rank or proficiency; fixed choices for the adjustment), `/condition` (`/lookup` held to conditions) and `/encounter` (XP per participant, total, threat and the budgets; creatures and hazards by level, or by exact name looked up in the index and never guessed). All local, no LLM, over `pf_helper/gm/`; each reply cites its rule |
 | #46 | ✅ Done (PR #113). MCP prompts `encounter_prep`, `session_prep` and `build_plan`: each walks the model through the task with the tools (the #44 calculators by name, `list_entries` for the legal feats and spells) and tells it to take every number from a tool result. Not yet tried in a real client's prompt picker |
 
 **Exit criteria:** a GM can budget and populate an encounter, and a player can

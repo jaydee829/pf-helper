@@ -3,7 +3,7 @@
 A step-by-step guide to get the bot running and verify it, assuming you've
 **never set up a Discord bot before**. Should take ~15 minutes.
 
-The bot has five slash commands:
+The bot has nine slash commands:
 - `/lookup <name>` — look up one rules entry (instant, local, no AI). As you
   type the name, Discord suggests entries that start with it, each with its
   category (`Grab (action)`, `Grab (trait)`); pick one to get exactly that
@@ -18,8 +18,28 @@ The bot has five slash commands:
   a book, ten to a page, by level and then by name (instant, local, no AI).
   It shows names, levels, traits and books, and what a feat requires, not
   rules text.
+- `/condition <name>` — `/lookup` held to conditions, the category most asked
+  for at a table. Discord suggests conditions as you type.
+- `/roll <expression>` — roll dice (instant, local, no AI, no rules index
+  needed): `2d6+3`, `d20+7`, `4d6kh3` (keep the highest 3), `2d20kl1` (keep the
+  lowest). The reply is public and shows every die, the ones dropped struck
+  through, the modifier and the total. `fortune` rolls the expression's one d20
+  twice and keeps the higher (`fortune`) or the lower (`misfortune`).
+- `/dc` — a DC from the GM Core tables (instant, local, no AI, no rules index
+  needed). Give exactly one of `level` (0 to 25), `spell_rank` (1 to 10) or
+  `proficiency` (a simple DC: untrained to legendary). `adjustment` is a
+  difficulty (`hard`, `very easy`, …) or the subject's rarity; left out, the
+  reply lists what every adjustment would make of the DC. A simple DC takes none.
+- `/encounter <party_level>` — price an encounter against the party's XP budget
+  (instant, local, no AI): the XP of each creature and hazard, the total, the
+  threat it amounts to, and the budgets of every threat for comparison.
+  See [the lists of `/encounter`](#the-lists-of-encounter) below.
 - `/ask <question>` — natural-language rules answer (uses Claude on your
   subscription).
+
+`/roll`, `/dc` and `/encounter` name the rule each number comes from (the rule,
+its book and a link to its Archives of Nethys page). A mistake in what you
+typed, such as dice that cannot be read, is explained in a reply only you can see.
 
 `/lookup`, `/search` and `/browse` take an optional `category`. Discord suggests the
 categories as you type (there are more of them than Discord allows as a fixed
@@ -55,6 +75,36 @@ The bot reads the list of traits and books once, when it starts (it logs how
 many it read and how long that took), and suggests and checks them from memory
 after that. If that read fails, the bot logs a warning and the filters still
 work, without suggestions and without the check.
+
+### The lists of `/encounter`
+
+`/encounter` takes `party_level` (1 to 20), `party_size` (default 4) and three
+optional lists: `creatures`, `hazards` (simple hazards) and `complex_hazards`.
+With no list it shows the party's budgets alone.
+
+A list is items with commas between them. An item is:
+
+- a level: `3`, `-1`;
+- or the exact name of a creature (of a hazard, in the two hazard lists), which
+  the bot looks up in the rules index for its level: `goblin warrior`. Case
+  does not matter. Discord suggests names for the item being typed;
+- either one with a count: `2x 3`, `2x goblin warrior`, `goblin warrior x2`.
+
+So `/encounter party_level:3 creatures:2x goblin warrior, ogre warrior, 4
+hazards:2` is two Goblin Warriors, an Ogre Warrior, a level 4 creature and a
+level 2 simple hazard. Levels alone work when the rules index is not available.
+
+The bot never guesses at a name. One that no creature has is refused, in a
+reply only you can see, with the closest names; so is a name shared by
+creatures of different levels (two from different adventures), with the level
+of each. Type the level instead. A name shared by creatures of one level (a
+legacy creature and its remaster) is taken as that level. A creature or
+hazard more than 4 levels from the party has no XP in the rules: it is listed
+without one and left out of the total, and when it is above the party no threat
+is given.
+
+The reply is public, like the other commands'. To keep an encounter from your
+players, run it in a channel they cannot see.
 
 An entry or an answer too long for one Discord embed continues in up to two
 further messages, split between paragraphs. Past that (about 12,000
@@ -233,6 +283,24 @@ In any channel the bot can see, type each command and confirm the result:
       `page:2` → the next ten.
 - [ ] **`/browse` with no options** → a reply only you can see, asking for at
       least one filter.
+- [ ] **`/condition`, then type `fr`** → **Frightened (condition)** is
+      suggested; pick it → the same embed as `/lookup Frightened`.
+- [ ] **`/roll 4d6kh3`** → a public embed titled like **4d6kh3 = 13**, listing
+      the four dice with the lowest struck through. **`/roll d20+7` with
+      `fortune:fortune`** → two d20s, the lower struck through, and a
+      **Rules: Fortune trait (Player Core)** line.
+- [ ] **`/roll 2d6+banana`** → a reply only you can see, saying how to write dice.
+- [ ] **`/dc level:5`** → **DC 20**, followed by the DC under each adjustment
+      and rarity and a **Rules: Level-Based DCs (GM Core)** line.
+      **`/dc level:5 adjustment:rare`** → **DC 25**. **`/dc` with no options**
+      → a reply only you can see, asking for one of the three.
+- [ ] **`/encounter party_level:3 creatures:1, 1, 5`** → **Severe threat: 120
+      XP**, a line per kind of creature, the total and the five budgets with
+      severe in bold.
+- [ ] **`/encounter party_level:1` with `creatures` typed as `2x gob`** →
+      Discord suggests creature names; pick **2x Goblin Warrior** → two Goblin
+      Warriors at 20 XP each. **`creatures:goblin warior`** → a reply only you
+      can see, asking whether you meant **Goblin Warrior**.
 - [ ] **`/ask How does flanking work?`** → an answer embed, with a **Sources
       (Archives of Nethys)** field of links and a footer like *answered via
       agent*. (First run may take a few seconds — that's normal.)
@@ -297,8 +365,8 @@ If all of those behave as described, the bot is verified. 🎉
 ## Limits on `/ask`
 
 `/ask` spends the bot owner's LLM quota (and, on the Claude provider, starts a
-program per question), so the bot limits it. `/lookup`, `/search` and `/browse`
-are local and are never limited.
+program per question), so the bot limits it. The other commands are local and
+are never limited.
 
 | Setting (environment variable) | In `config.toml` | Default | What it does |
 |---|---|---|---|

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Mapping, Sequence
+
 import discord
 
 from pf_helper.answer.base import Answer
@@ -10,6 +13,15 @@ from pf_helper.attribution import (
     CONTACT_URL,
     NOTICE_LINK,
     footer_text,
+)
+from pf_helper.gm import (
+    Citation,
+    DCResult,
+    DiceTerm,
+    EncounterBudget,
+    EncounterEvaluation,
+    RollResult,
+    Threat,
 )
 from pf_helper.models import (
     EntryDetail,
@@ -66,6 +78,9 @@ _LISTED_PREREQUISITES_FLOOR = 35
 _NARROW_HINT = "Add `category`, `min_level`, `max_level`, `traits` or `source` to narrow it."
 # A query quoted back above the hits it led to; Discord takes one of 6,000 characters.
 _QUOTED_QUERY_LIMIT = 100
+# Room in an /encounter reply for the notes on what has no XP. Each level out
+# of the table's reach has a note of its own, and the creatures need the rest.
+_ENCOUNTER_NOTES_LIMIT = 1000
 
 
 def truncate(text: str, limit: int) -> str:
@@ -500,3 +515,208 @@ def about_embed() -> discord.Embed:
             )
         ),
     )
+
+
+def _rules_suffix(citations: Sequence[Citation]) -> str:
+    """What closes a reply that states a number from the books: where it is printed.
+
+    The rules are named in the body, not the footer: a footer shows no links,
+    and each rule links to its page. The notices link follows, as under any
+    other rules content.
+    """
+    if not citations:
+        return ""
+    rules = " · ".join(f"[{c.rule}]({c.source_url}) ({c.book})" for c in dict.fromkeys(citations))
+    return f"\n\nRules: {rules}{_NOTICE_SUFFIX}"
+
+
+def _reference_embed(title: str, lines: list[str], citations: Sequence[Citation]) -> discord.Embed:
+    """An embed whose lines give way to the rules line that closes it."""
+    suffix = _rules_suffix(citations)
+    embed = discord.Embed(
+        title=truncate(title, _TITLE_LIMIT),
+        description=_fit_lines(lines, _DESC_LIMIT - len(suffix)) + suffix,
+    )
+    if citations:
+        embed.set_footer(text=footer_text())
+    return embed
+
+
+def _term_line(term: DiceTerm, fortune: str | None, *, listed: bool) -> str:
+    """One dice term of a roll: its dice, the dropped ones struck through, its sum."""
+    keep = f"k{term.keep[0]}{term.keep_count}" if term.keep else ""
+    label = f"**{'- ' if term.negative else ''}{term.count}d{term.sides}{keep}**"
+    if fortune and len(term.rolls) != term.count:
+        which = "higher" if fortune == "fortune" else "lower"
+        label += f" ({fortune}: rolled twice, {which} kept)"
+    if not listed:
+        dropped = f", {len(term.dropped)} dropped" if term.dropped else ""
+        return f"{label}: {len(term.rolls)} dice, not listed{dropped} = **{term.subtotal}**"
+    # Which of two equal dice was dropped is not recorded. The roll keeps the
+    # earlier one, so the first of them here is shown as kept.
+    left = Counter(term.kept)
+    shown = []
+    for value in term.rolls:
+        shown.append(str(value) if left[value] > 0 else f"~~{value}~~")
+        left[value] -= 1
+    dropped = f" (dropped: {', '.join(map(str, term.dropped))})" if term.dropped else ""
+    return f"{label}: {', '.join(shown)} = **{term.subtotal}**{dropped}"
+
+
+def roll_embed(result: RollResult) -> discord.Embed:
+    """Embed for /roll: every die, what was dropped, the modifier and the total.
+
+    Args:
+        result: The roll.
+
+    Returns:
+        The embed. A term with more dice than there is room to list gives
+        their number and its sum; the total is always shown. A plain roll
+        states no rule and so carries no rules line and no footer.
+    """
+    tail = [f"**Total: {result.total}**"]
+    if result.modifier:
+        tail.insert(0, f"Modifier: {result.modifier:+d}")
+    room = _DESC_LIMIT - len(_rules_suffix(result.citations)) - sum(len(line) + 1 for line in tail)
+    lines = [_term_line(term, result.fortune, listed=True) for term in result.dice]
+    if sum(len(line) + 1 for line in lines) > room:
+        # Every term has the same share of the room; one that needs more is summed up.
+        share = room // len(lines) - 1
+        lines = [
+            line if len(line) <= share else _term_line(term, result.fortune, listed=False)
+            for term, line in zip(result.dice, lines, strict=True)
+        ]
+    total = f" = {result.total}"
+    return _reference_embed(
+        truncate(result.expression, _TITLE_LIMIT - len(total)) + total,
+        lines + tail,
+        result.citations,
+    )
+
+
+def dc_embed(
+    result: DCResult,
+    *,
+    asked: str | None = None,
+    adjusted: Mapping[str, DCResult] | None = None,
+) -> discord.Embed:
+    """Embed for /dc: the DC, how it was reached, and the rule it is printed in.
+
+    Args:
+        result: The DC.
+        asked: The adjustment as it was asked for. A rarity is shown with the
+            difficulty it stands for; ``result`` alone names only the latter.
+        adjusted: The same DC under each adjustment, by the adjustment's name,
+            to list under a DC that was asked for without one.
+    """
+    if result.level is not None:
+        subject = f"Level {result.level}"
+    elif result.spell_rank is not None:
+        subject = f"Spell rank {result.spell_rank}"
+    else:
+        subject = f"Simple DC, {result.proficiency}"
+    if result.adjustment:
+        how = f"{result.adjustment} ({result.modifier:+d})"
+        if asked and asked != result.adjustment:
+            how = f"{asked} ({result.adjustment}, {result.modifier:+d})"
+        lines = [f"{subject}, {how}: **DC {result.dc}** (base DC {result.base_dc})"]
+    else:
+        lines = [f"{subject}: **DC {result.dc}**"]
+    citations = list(result.citations)
+    if adjusted:
+        by_difficulty = [f"{n} {r.dc}" for n, r in adjusted.items() if r.adjustment == n]
+        by_rarity = [f"{n} {r.dc}" for n, r in adjusted.items() if r.adjustment != n]
+        if by_difficulty:
+            lines.append("Adjusted: " + " · ".join(by_difficulty))
+        if by_rarity:
+            lines.append("By rarity: " + " · ".join(by_rarity))
+        citations += [c for r in adjusted.values() for c in r.citations]
+    return _reference_embed(f"DC {result.dc}", lines, citations)
+
+
+def _counted(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _participant_lines(evaluation: EncounterEvaluation, names: Sequence[str | None]) -> list[str]:
+    """One line per kind of participant: how many, their level and what they cost."""
+    padded = [*names, *[None] * len(evaluation.participants)]
+    counts = Counter(
+        (name, participant)
+        for participant, name in zip(evaluation.participants, padded, strict=False)
+    )
+    lines = []
+    for (name, participant), count in counts.items():
+        relative = f"party level {participant.relative_level:+d}"
+        what = f"{participant.kind.capitalize()} {participant.level} ({relative})"
+        if name:
+            shown = truncate(name, _LISTED_NAME_LIMIT)
+            what = f"{shown} ({participant.kind} {participant.level}, {relative})"
+        if participant.xp is None:
+            cost = "no XP in the rules"
+        elif count == 1:
+            cost = f"{participant.xp} XP"
+        else:
+            cost = f"{participant.xp} XP each, {participant.xp * count} XP"
+        lines.append(f"- {f'{count} × ' if count > 1 else ''}{what}: {cost}")
+    return lines
+
+
+def _fit_or_count(lines: list[str], limit: int, left_out: str) -> list[str]:
+    """The lines that fit, closed by ``left_out`` (given how many) when some do not."""
+    if len("\n".join(lines)) <= limit:
+        return lines
+    kept = _fitting(lines, limit - len(left_out.format(len(lines))) - 1)
+    return [*kept, left_out.format(len(lines) - len(kept))]
+
+
+def encounter_embed(
+    budget: EncounterBudget,
+    evaluation: EncounterEvaluation | None = None,
+    names: Sequence[str | None] = (),
+) -> discord.Embed:
+    """Embed for /encounter: what each participant costs, the total, the threat, the budgets.
+
+    Args:
+        budget: The party's XP budgets, shown for comparison.
+        evaluation: The encounter, priced. None shows the budgets alone.
+        names: The name each participant was given by, in the order of
+            ``evaluation.participants``; None for one given by level.
+
+    Returns:
+        The embed. Participants alike in name, kind and level share a line.
+        The total, the budgets and the rules line are always shown; the list
+        of participants is what gives way, and says how many it left out.
+    """
+    threat = evaluation.threat if evaluation else None
+    rows = []
+    for row in budget.budgets:
+        text = f"{row.threat} {row.xp}{' or less' if row.threat is Threat.TRIVIAL else ''}"
+        # The row the title's threat was read from.
+        rows.append(f"**{text}**" if row.threat is threat else text)
+    budgets = f"Budgets for {_counted(budget.party_size, 'character')}: {' · '.join(rows)}"
+    if evaluation is None:
+        return _reference_embed(
+            f"Encounter budgets for {_counted(budget.party_size, 'character')}",
+            [budgets],
+            budget.citations,
+        )
+    total = evaluation.total_xp
+    title = f"No threat level: {total} XP counted"
+    if threat is not None:
+        title = f"{threat.capitalize()} threat: {total} XP"
+    head = [
+        f"Party: {_counted(evaluation.party_size, 'character')} of level {evaluation.party_level}"
+    ]
+    notes = _fit_or_count(
+        list(evaluation.notes), _ENCOUNTER_NOTES_LIMIT, "…and {} more notes like these."
+    )
+    tail = ["", f"**Total: {total} XP** (each character earns {total} XP)", budgets, *notes]
+    suffix = _rules_suffix(evaluation.citations)
+    room = _DESC_LIMIT - len(suffix) - sum(len(line) + 1 for line in head + tail)
+    listed = _fit_or_count(
+        _participant_lines(evaluation, names),
+        room,
+        "…and {} more not listed. They are counted in the total.",
+    )
+    return _reference_embed(title, head + listed + tail, evaluation.citations)

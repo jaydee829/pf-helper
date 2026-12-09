@@ -1,6 +1,8 @@
 """discord.py client wiring /lookup, /search, /browse, /ask to the retriever and answerer.
 
-/about is wired here too; it needs neither.
+/condition is a lookup too. /roll, /dc and /encounter are arithmetic over
+`pf_helper.gm` and need neither (an /encounter that names a creature reads its
+level from the index). /about is wired here as well; it needs nothing.
 """
 
 from __future__ import annotations
@@ -11,15 +13,18 @@ import difflib
 import logging
 import math
 import os
+import random
 import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from pf_helper import gm
 from pf_helper.answer import AnswerError, ask
 from pf_helper.answer.config import AnswerConfig
 from pf_helper.answer.service import AnswerResources, open_resources
@@ -35,12 +40,32 @@ from pf_helper.bot.embeds import (
     LIST_PAGE_SIZE,
     about_embed,
     answer_embeds,
+    dc_embed,
+    encounter_embed,
     list_embed,
     lookup_embeds,
     lookup_miss_embed,
+    roll_embed,
     search_embeds,
     truncate,
 )
+from pf_helper.bot.encounter_input import (
+    EncounterInputError,
+    Listed,
+    Participant,
+    needs_index,
+    parse_listed,
+    resolve_listed,
+)
+from pf_helper.gm.dcs import (
+    DC_ADJUSTMENTS,
+    LEVEL_DCS,
+    RARITY_DIFFICULTY,
+    SIMPLE_DC_BY_RANK,
+    SPELL_RANK_DCS,
+)
+from pf_helper.gm.dice import MAX_EXPRESSION_LENGTH
+from pf_helper.gm.encounters import BASE_PARTY_SIZE, MAX_PARTY_SIZE
 from pf_helper.ingest.build import IngestError, ensure_index
 from pf_helper.models import NO_FILTERS, Category, Filters
 from pf_helper.retrieval.base import Retriever
@@ -92,6 +117,38 @@ _FilterText = app_commands.Range[str, 1, 100]
 _Page = app_commands.Range[int, 1, 10_000]
 _MESSAGE_LIMIT = 2000  # Discord's cap on the text of one message
 _UNKNOWN_TRAITS_NAMED = 3  # misspelt traits explained one by one; the rest are counted
+# The bounds of the tables in `pf_helper.gm`, so that Discord refuses a number
+# outside them before the command is sent. The functions check them as well.
+_DCLevel = app_commands.Range[int, min(LEVEL_DCS), max(LEVEL_DCS)]
+_SpellRank = app_commands.Range[int, min(SPELL_RANK_DCS), max(SPELL_RANK_DCS)]
+_PartyLevel = app_commands.Range[int, 1, 20]  # the levels a character can have
+_PartySize = app_commands.Range[int, 1, MAX_PARTY_SIZE]
+_DiceText = app_commands.Range[str, 1, MAX_EXPRESSION_LENGTH]
+# Room for some thirty names. Every name is a read of the index.
+_ListText = app_commands.Range[str, 1, 600]
+# Every adjustment `pf_helper.gm` takes: eleven, within the 25 fixed choices
+# Discord allows on an option. The value is the name the functions know.
+_DC_ADJUSTMENT_LABELS = {
+    **{name: f"{name} ({modifier:+d})" for name, modifier in DC_ADJUSTMENTS.items()},
+    **{
+        rarity: f"{rarity} ({difficulty}, {DC_ADJUSTMENTS[difficulty]:+d})"
+        for rarity, difficulty in RARITY_DIFFICULTY.items()
+    },
+}
+_DC_NEEDS_ONE = (
+    "Give `/dc` exactly one of `level`, `spell_rank` or `proficiency`: the level of the "
+    "thing the check is about, the rank of the spell, or the proficiency a simple task calls for."
+)
+_SIMPLE_DC_TAKES_NO_ADJUSTMENT = (
+    "A simple DC takes no `adjustment`: pick the proficiency rank that fits the task, "
+    "or use `level` for a DC that can be adjusted."
+)
+# The category each list of /encounter looks its names up in.
+_ENCOUNTER_LISTS = {"creatures": "creature", "hazards": "hazard", "complex_hazards": "hazard"}
+_NAMES_NEED_THE_INDEX = (
+    "Looking a creature or hazard up by name needs the rules index, which is not "
+    "available right now. Give levels instead, such as `creatures: 3, 3, 5`."
+)
 _BROWSE_NEEDS_A_FILTER = (
     "Give `/browse` at least one of `category`, `min_level`, `max_level`, `traits` or "
     "`source`: it lists the entries that meet them. To find entries by their text, "
@@ -583,10 +640,254 @@ async def run_ask(
         await interaction.followup.send(embed=embed)
 
 
-async def complete_name(
-    interaction: discord.Interaction, resources: BotResources, current: str
+async def _refuse(interaction: discord.Interaction, text: str) -> None:
+    """Tell only the asker why a command will not run, before or after it was deferred."""
+    text = truncate(text, _MESSAGE_LIMIT)
+    if not interaction.response.is_done():
+        await interaction.response.send_message(text, ephemeral=True)
+        return
+    # As for a /lookup miss: the first follow-up would take the public
+    # placeholder's place, so the placeholder goes first.
+    with contextlib.suppress(discord.HTTPException):
+        await interaction.delete_original_response()
+    await interaction.followup.send(text, ephemeral=True)
+
+
+async def run_roll(
+    interaction: discord.Interaction,
+    expression: str,
+    fortune: str | None = None,
+    *,
+    rng: random.Random | None = None,
+) -> None:
+    """Answer /roll: roll a dice expression and show every die.
+
+    The reply is public: a roll is for the table to see. An expression that
+    cannot be rolled is explained to the asker alone.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        expression: The dice, such as `2d6+3` or `4d6kh3`.
+        fortune: "fortune" or "misfortune" to roll the d20 twice, else None.
+        rng: Source of the rolls, for a test. Defaults to the system's generator.
+    """
+    try:
+        result = gm.roll(expression, fortune=fortune, rng=rng)
+    except gm.GMInputError as exc:
+        await _refuse(interaction, str(exc))
+        return
+    await interaction.response.send_message(embed=roll_embed(result))
+
+
+async def run_dc(
+    interaction: discord.Interaction,
+    level: int | None = None,
+    spell_rank: int | None = None,
+    proficiency: str | None = None,
+    adjustment: str | None = None,
+) -> None:
+    """Answer /dc: a level-based, spell-rank or simple DC, with its rule cited.
+
+    Exactly one of ``level``, ``spell_rank`` and ``proficiency`` has to be
+    given, as for the MCP tool `dc_by_level`. Without an adjustment, a level
+    or spell-rank DC is shown with what each adjustment would make of it.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        level: Level of the subject, for a level-based DC.
+        spell_rank: Rank of the spell, for a spell-rank DC.
+        proficiency: Proficiency rank, for a simple DC.
+        adjustment: A difficulty or a rarity. A simple DC takes none.
+    """
+    if sum(given is not None for given in (level, spell_rank, proficiency)) != 1:
+        await _refuse(interaction, _DC_NEEDS_ONE)
+        return
+    adjusted = None
+    try:
+        if proficiency is not None:
+            if adjustment is not None:
+                await _refuse(interaction, _SIMPLE_DC_TAKES_NO_ADJUSTMENT)
+                return
+            result = gm.simple_dc(proficiency)
+        else:
+            table = (
+                partial(gm.dc_by_level, level)
+                if level is not None
+                else partial(gm.dc_by_spell_rank, spell_rank)
+            )
+            result = table(adjustment)
+            if adjustment is None:
+                every = {name: table(name) for name in _DC_ADJUSTMENT_LABELS}
+                # "normal" and "common" change nothing: the base DC says it already.
+                adjusted = {name: dc for name, dc in every.items() if dc.modifier}
+    except gm.GMInputError as exc:
+        await _refuse(interaction, str(exc))
+        return
+    await interaction.response.send_message(
+        embed=dc_embed(result, asked=adjustment, adjusted=adjusted)
+    )
+
+
+async def run_condition(
+    interaction: discord.Interaction, resources: BotResources, name: str
+) -> None:
+    """Answer /condition: `/lookup` held to conditions, the category most asked for at a table.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        resources: The shared index, cache and engines.
+        name: A condition's name as typed, or the id an autocomplete choice submits.
+    """
+    await run_lookup(interaction, resources, name, Category.CONDITION.value)
+
+
+def _resolve_lists(
+    retriever: Retriever | None, lists: dict[str, list[Listed]]
+) -> tuple[dict[str, list[Participant]], list[str]]:
+    """Resolve each list of /encounter, gathering what is wrong with any of them.
+
+    Returns:
+        The participants of each list, and a sentence for the user per name
+        that could not be used. Nothing is raised for those, so that every
+        list is gone through and the user is told everything at once.
+    """
+    resolved: dict[str, list[Participant]] = {}
+    problems: list[str] = []
+    for option, items in lists.items():
+        try:
+            resolved[option] = resolve_listed(items, option, _ENCOUNTER_LISTS[option], retriever)
+        except EncounterInputError as exc:
+            problems += exc.problems
+    return resolved, problems
+
+
+async def run_encounter(
+    interaction: discord.Interaction,
+    resources: BotResources,
+    party_level: int,
+    creatures: str | None = None,
+    party_size: int = BASE_PARTY_SIZE,
+    *,
+    hazards: str | None = None,
+    complex_hazards: str | None = None,
+) -> None:
+    """Answer /encounter: what an encounter costs of a party's XP budget, and its threat.
+
+    Each list is levels or exact names with commas between them, an item
+    optionally with a count (`2x 3`, `goblin warrior x2`). Levels alone need no
+    index. A name is looked up for its level and never guessed at: one that no
+    entry has, or that several share, is refused privately with what to type.
+    With no list at all the reply is the party's budgets.
+
+    Args:
+        interaction: The Discord interaction to reply to.
+        resources: The shared index, cache and engines.
+        party_level: The party's level.
+        creatures: The creatures.
+        party_size: Number of characters.
+        hazards: The simple hazards.
+        complex_hazards: The complex hazards.
+    """
+    typed = {"creatures": creatures, "hazards": hazards, "complex_hazards": complex_hazards}
+    lists: dict[str, list[Listed]] = {}
+    problems: list[str] = []
+    for option, text in typed.items():
+        try:
+            lists[option] = parse_listed(text, option)
+        except EncounterInputError as exc:
+            problems += exc.problems
+    if problems:
+        await _refuse(interaction, "\n".join(problems))
+        return
+    try:
+        budget = gm.encounter_budget(party_size)
+        # Checked before the index is read, and when there is no encounter to
+        # check it against: a level no party can have is a mistake either way.
+        gm.creature_xp(party_level, party_level)
+    except gm.GMInputError as exc:
+        await _refuse(interaction, str(exc))
+        return
+    if not any(lists.values()):
+        await interaction.response.send_message(embed=encounter_embed(budget))
+        return
+    if any(needs_index(items) for items in lists.values()):
+        if resources.retriever is None:
+            await _refuse(interaction, _NAMES_NEED_THE_INDEX)
+            return
+        # Deferred for the same reason as /lookup.
+        await interaction.response.defer()
+        resolved, problems = await _query(interaction, _resolve_lists, resources.retriever, lists)
+    else:
+        resolved, problems = _resolve_lists(None, lists)
+    if problems:
+        await _refuse(interaction, "\n".join(problems))
+        return
+    levels = {option: [p.level for p in found] for option, found in resolved.items()}
+    try:
+        evaluation = gm.evaluate_encounter(
+            party_size,
+            party_level,
+            levels["creatures"],
+            simple_hazard_levels=levels["hazards"],
+            complex_hazard_levels=levels["complex_hazards"],
+        )
+    except gm.GMInputError as exc:
+        await _refuse(interaction, str(exc))
+        return
+    # In the order `evaluate_encounter` lists its participants, which is the
+    # order of `_ENCOUNTER_LISTS`.
+    names = [p.name for option in _ENCOUNTER_LISTS for p in resolved[option]]
+    embed = encounter_embed(evaluation.budget, evaluation, names)
+    if interaction.response.is_done():
+        await interaction.followup.send(embed=embed)
+    else:
+        await interaction.response.send_message(embed=embed)
+
+
+def _autocomplete_fault(resources: BotResources) -> None:
+    """Log a fault in autocomplete, the first time only: it recurs on every keystroke."""
+    if not resources.autocomplete_fault_logged:
+        resources.autocomplete_fault_logged = True
+        _log.warning("name autocomplete failed; logged once per bot run", exc_info=True)
+
+
+async def complete_listed_name(
+    interaction: discord.Interaction, resources: BotResources, current: str, category: str
 ) -> list[app_commands.Choice[str]]:
-    """Offer entries for /lookup's `name` as it is typed.
+    """Offer names for the last item of one of /encounter's lists as it is typed.
+
+    Like `complete_name`, it never raises and never takes long.
+
+    Args:
+        interaction: The autocomplete interaction.
+        resources: The shared index, cache and engines.
+        current: The list typed so far.
+        category: The category the list's names are in.
+
+    Returns:
+        At most 25 choices, each submitting the whole list with its last item
+        completed to a name.
+    """
+    try:
+        names = resources.names
+        if names is None:
+            return []
+        return await asyncio.wait_for(
+            asyncio.to_thread(names.listed_choices, current, category), _AUTOCOMPLETE_BUDGET
+        )
+    except Exception:  # noqa: BLE001 - there is nobody to report an autocomplete fault to
+        _autocomplete_fault(resources)
+        return []
+
+
+async def complete_name(
+    interaction: discord.Interaction,
+    resources: BotResources,
+    current: str,
+    *,
+    category: str | None = None,
+) -> list[app_commands.Choice[str]]:
+    """Offer entries for /lookup's or /condition's `name` as it is typed.
 
     Never raises and never takes long: Discord asks on every keystroke, shows
     nothing for a reply that comes after three seconds, and has no way to show
@@ -598,6 +899,8 @@ async def complete_name(
             other options filled in so far.
         resources: The shared index, cache and engines.
         current: The text typed so far.
+        category: The category the command is held to. None for a command
+            with a `category` option of its own, which is then read.
 
     Returns:
         At most 25 choices, each submitting the id of one entry.
@@ -605,9 +908,10 @@ async def complete_name(
     try:
         names = resources.names
         prefix = current.lstrip()
-        # Half-typed or misspelt, the category is no filter yet; the command
-        # itself is what refuses a category that is not one.
-        category = known_category(getattr(interaction.namespace, "category", None))
+        if category is None:
+            # Half-typed or misspelt, the category is no filter yet; the command
+            # itself is what refuses a category that is not one.
+            category = known_category(getattr(interaction.namespace, "category", None))
         # With nothing typed and no category, the first names of the whole
         # index are of no use to anyone.
         if names is None or not (prefix or category):
@@ -617,9 +921,7 @@ async def complete_name(
             asyncio.to_thread(names.choices, prefix, category), _AUTOCOMPLETE_BUDGET
         )
     except Exception:  # noqa: BLE001 - there is nobody to report an autocomplete fault to
-        if not resources.autocomplete_fault_logged:
-            resources.autocomplete_fault_logged = True
-            _log.warning("name autocomplete failed; logged once per bot run", exc_info=True)
+        _autocomplete_fault(resources)
         return []
 
 
@@ -754,7 +1056,7 @@ def build_bot(
     resources: BotResources,
     ask_concurrency: int = FALLBACK_CAP,
 ) -> commands.Bot:
-    """Build the bot and its five slash commands over one shared set of resources.
+    """Build the bot and its nine slash commands over one shared set of resources.
 
     Args:
         bot_cfg: Discord token and guild, and the per-user /ask limits.
@@ -891,6 +1193,105 @@ def build_bot(
         fresh: bool = False,
     ):
         await run_ask(interaction, answer_cfg, resources, ask_limiter, question, fuzzy, fresh)
+
+    # The four below are local arithmetic and lookups: no LLM, so no `limit_ask`.
+    def fixed(values: dict[str, str]) -> list[app_commands.Choice[str]]:
+        return [app_commands.Choice(name=label, value=value) for value, label in values.items()]
+
+    @bot.tree.command(name="roll", description="Roll dice, such as 2d6+3 or 4d6kh3.")
+    @app_commands.describe(
+        expression="Dice to roll: 2d6+3, d20+7, 4d6kh3 (keep the highest 3), 2d20kl1",
+        fortune="Roll the d20 twice: fortune keeps the higher, misfortune the lower",
+    )
+    @app_commands.choices(fortune=fixed({"fortune": "fortune", "misfortune": "misfortune"}))
+    async def roll(
+        interaction: discord.Interaction,
+        expression: _DiceText,
+        fortune: app_commands.Choice[str] | None = None,
+    ):
+        await run_roll(interaction, expression, fortune.value if fortune else None)
+
+    @bot.tree.command(
+        name="dc", description="The DC for a level, a spell rank or a proficiency rank."
+    )
+    @app_commands.describe(
+        level="Level of the creature, item, hazard or task the check is about",
+        spell_rank="Rank of the spell the check is about (Identify a Spell, Learn a Spell)",
+        proficiency="Simple DC: the proficiency rank a task with no level calls for",
+        adjustment="How much harder or easier, or the subject's rarity (not for a simple DC)",
+    )
+    @app_commands.choices(
+        proficiency=fixed({rank: rank for rank in SIMPLE_DC_BY_RANK}),
+        adjustment=fixed(_DC_ADJUSTMENT_LABELS),
+    )
+    async def dc(
+        interaction: discord.Interaction,
+        level: _DCLevel | None = None,
+        spell_rank: _SpellRank | None = None,
+        proficiency: app_commands.Choice[str] | None = None,
+        adjustment: app_commands.Choice[str] | None = None,
+    ):
+        await run_dc(
+            interaction,
+            level,
+            spell_rank,
+            proficiency.value if proficiency else None,
+            adjustment.value if adjustment else None,
+        )
+
+    async def condition_choices(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return await complete_name(
+            interaction, resources, current, category=Category.CONDITION.value
+        )
+
+    @bot.tree.command(name="condition", description="Look up a PF2e condition by name.")
+    @app_commands.describe(name="Condition: pick a suggestion, or type the exact name")
+    @app_commands.autocomplete(name=condition_choices)
+    async def condition(interaction: discord.Interaction, name: str):
+        await run_condition(interaction, resources, name)
+
+    async def creature_lists(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return await complete_listed_name(interaction, resources, current, "creature")
+
+    async def hazard_lists(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return await complete_listed_name(interaction, resources, current, "hazard")
+
+    @bot.tree.command(
+        name="encounter", description="Price an encounter against the party's XP budget."
+    )
+    @app_commands.describe(
+        party_level="The party's level",
+        creatures="Levels or exact names, with commas: 3, -1, 2x goblin warrior",
+        party_size="Number of characters (default: 4)",
+        hazards="Simple hazards, as levels or exact names with commas: 2, 2x 4",
+        complex_hazards="Complex hazards, as levels or exact names with commas",
+    )
+    @app_commands.autocomplete(
+        creatures=creature_lists, hazards=hazard_lists, complex_hazards=hazard_lists
+    )
+    async def encounter(
+        interaction: discord.Interaction,
+        party_level: _PartyLevel,
+        creatures: _ListText | None = None,
+        party_size: _PartySize = BASE_PARTY_SIZE,
+        hazards: _ListText | None = None,
+        complex_hazards: _ListText | None = None,
+    ):
+        await run_encounter(
+            interaction,
+            resources,
+            party_level,
+            creatures,
+            party_size,
+            hazards=hazards,
+            complex_hazards=complex_hazards,
+        )
 
     # Not under `limit_ask`: it costs nothing, and the notice must stay reachable.
     @bot.tree.command(name="about", description="About this bot: notices, licences and contact.")

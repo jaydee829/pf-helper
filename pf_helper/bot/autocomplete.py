@@ -1,4 +1,6 @@
-"""What Discord offers while a `/lookup`, `/search` or `/browse` option is being typed.
+"""What Discord offers while an option of a command that reads the index is being typed.
+
+That is `/lookup`, `/search`, `/browse`, `/condition` and the lists of `/encounter`.
 
 Discord asks again on every keystroke and waits three seconds for at most 25
 choices, so everything here is either pure or one indexed read. The traits and
@@ -8,6 +10,7 @@ books of the index are the one exception, and are read once, when the bot starts
 from __future__ import annotations
 
 import difflib
+import re
 import sqlite3
 import threading
 from collections import Counter
@@ -229,6 +232,12 @@ class FilterValues:
         return [app_commands.Choice(name=b, value=b) for b in (starts + contains)[:MAX_CHOICES]]
 
 
+# The count that may lead an item of one of /encounter's lists ("2x ", "2 "),
+# and an item that is a level and so has no name to complete.
+_LISTED_COUNT = re.compile(r"\d+\s*[x×]?\s+", re.IGNORECASE)
+_LISTED_LEVEL = re.compile(r"[+-]?\d*")
+
+
 class NameIndex:
     """The entry names autocomplete reads, on a connection of its own.
 
@@ -260,6 +269,38 @@ class NameIndex:
         with self._lock:
             rows = db.names_with_prefix(self._conn, prefix, category, _ROWS_READ)
         return entry_choices(rows)
+
+    def listed_choices(self, current: str, category: str) -> list[app_commands.Choice[str]]:
+        """Choices that complete the last item of a comma-separated list to a name.
+
+        For `/encounter`, whose lists hold levels and names. A choice submits
+        the whole list, as `FilterValues.trait_choices` does, with the count
+        typed before the name kept. A name several entries share is offered
+        once: text is all the list holds, and the command sorts them out.
+
+        Args:
+            current: The list typed so far.
+            category: Offer only names of this category.
+
+        Returns:
+            At most `MAX_CHOICES` choices; none while the last item is empty
+            or a level, and none for a list too long to submit.
+
+        Raises:
+            sqlite3.Error: The index could not be read, or has been closed.
+        """
+        *before, typing = (part.strip() for part in current.split(","))
+        count = _LISTED_COUNT.match(typing)
+        lead = count.group() if count else ""
+        prefix = typing[len(lead) :]
+        if not prefix or _LISTED_LEVEL.fullmatch(prefix):
+            return []
+        with self._lock:
+            rows = db.names_with_prefix(self._conn, prefix, category, _ROWS_READ)
+        kept = [part for part in before if part]
+        lists = (", ".join([*kept, lead + name]) for name in dict.fromkeys(r["name"] for r in rows))
+        fitting = [text for text in lists if len(text) <= _CHOICE_TEXT_LIMIT]
+        return [app_commands.Choice(name=text, value=text) for text in fitting[:MAX_CHOICES]]
 
     def filter_values(self) -> FilterValues:
         """Read the traits and books of the whole index. For once, at start.
