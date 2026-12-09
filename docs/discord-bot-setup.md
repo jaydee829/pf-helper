@@ -95,9 +95,10 @@ hazards:2` is two Goblin Warriors, an Ogre Warrior, a level 4 creature and a
 level 2 simple hazard. Levels alone work when the rules index is not available.
 
 The bot never guesses at a name. One that no creature has is refused, in a
-reply only you can see, with the closest names; so is a name that several
-creatures share (a legacy and a remastered creature, or two from different
-adventures), with the level of each. Type the level instead. A creature or
+reply only you can see, with the closest names; so is a name shared by
+creatures of different levels (two from different adventures), with the level
+of each. Type the level instead. A name shared by creatures of one level (a
+legacy creature and its remaster) is taken as that level. A creature or
 hazard more than 4 levels from the party has no XP in the rules: it is listed
 without one and left out of the total, and when it is above the party no threat
 is given.

@@ -138,6 +138,17 @@ def _namesake(level: int | None, book: str | None) -> str:
     return ", ".join(tags)
 
 
+def _same_level(detail: EntryDetail) -> bool:
+    """Whether every entry of this name is known and has the one level.
+
+    A legacy creature and its remaster twin (the two Barghests) differ in ways
+    that do not touch the XP, so which one was meant does not matter here.
+    """
+    if detail.level is None or detail.other_match_count > len(detail.other_matches):
+        return False
+    return all(ref.level == detail.level for ref in detail.other_matches)
+
+
 def _shared_name(detail: EntryDetail, typed: str, option: str) -> str:
     """What to say of a name that several entries have."""
     count = 1 + max(detail.other_match_count, len(detail.other_matches))
@@ -200,8 +211,8 @@ def resolve_listed(
         repeated that often.
 
     Raises:
-        EncounterInputError: A name is that of no entry, of several, or of one
-            without a level. Every such name is reported, once.
+        EncounterInputError: A name is that of no entry, of several of
+            different levels, or of one without a level. Every such name is reported, once.
     """
     found: dict[str, EntryDetail | None] = {}
 
@@ -234,7 +245,7 @@ def resolve_listed(
                 break
         if detail is None:
             problems.setdefault(name.lower(), (name, None))
-        elif detail.other_matches or detail.other_match_count:
+        elif (detail.other_matches or detail.other_match_count) and not _same_level(detail):
             problems.setdefault(name.lower(), (name, _shared_name(detail, name, option)))
         elif detail.level is None:
             no_level = (

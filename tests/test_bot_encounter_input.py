@@ -219,11 +219,10 @@ def test_a_name_that_several_creatures_share_is_refused_and_never_guessed():
     assert "`2`" in problem and "`5`" in problem
 
 
-def test_namesakes_of_one_level_are_refused_too_with_the_level_to_type():
-    with pytest.raises(EncounterInputError) as caught:
-        _resolve("barghest", Index(TWINS))
-    (problem,) = caught.value.problems
-    assert "2 creatures" in problem and "`4`" in problem
+def test_namesakes_of_one_level_count_as_that_level():
+    # The legacy and remaster Barghest are both level 4: the XP is the same
+    # whichever was meant, so there is nothing to ask.
+    assert [p.level for p in _resolve("2x barghest", Index(TWINS))] == [4, 4]
 
 
 def test_an_entry_without_a_level_is_refused():
