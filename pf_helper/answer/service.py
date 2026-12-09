@@ -204,6 +204,7 @@ async def _answer(
                 "ts": datetime.now(UTC).isoformat(),
                 "question": question,
                 "served_by": served_by,
+                "cached_engine": (ans.cached_engine or None) if ans else None,
                 "match_score": ans.match_score if ans else None,
                 "matched_question": ans.matched_question if ans else None,
                 "threshold": cfg.cache_similarity,
