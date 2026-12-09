@@ -18,9 +18,15 @@ _FIELD_LIMIT = 1024
 _FIELD_NAME_LIMIT = 256
 # Discord's cap on the number of fields in one embed.
 _MAX_FIELDS = 25
-_MSG_LIMIT = 2000
-# Discord's cap on title + description + field names and values + footer.
+_TITLE_LIMIT = 256
+# Discord's cap on title + description + field names and values + footer. It
+# holds for all the embeds of one message together, so text too long for one
+# embed goes out as further messages, not as further embeds of the same one.
 _EMBED_LIMIT = 6000
+# The most messages one entry or one answer is spread over. Three hold about
+# 12,000 characters, which is all but the very longest entries; a channel
+# should not get a wall of embeds for one command.
+_MAX_PARTS = 3
 # Room for statblock fields in a lookup embed. With every other part at its
 # largest, a full list of same-named entries included, this still leaves the
 # description over a thousand characters.
@@ -42,8 +48,63 @@ def truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: max(0, limit - 3)].rstrip() + "..."
 
 
-def split_message(text: str, limit: int = _MSG_LIMIT) -> list[str]:
-    return [text[i : i + limit] for i in range(0, len(text), limit)] or [""]
+def _cut(text: str, limit: int) -> tuple[str, str]:
+    """Split ``text`` into at most ``limit`` characters and the rest.
+
+    The cut is made at the last paragraph break that fits, else the last line
+    break, else the last space. A break in the first half of the room is passed
+    over for the next kind: it would leave a part mostly empty.
+    """
+    if len(text) <= limit:
+        return text, ""
+    if limit <= 0:
+        return "", text
+    for separator in ("\n\n", "\n", " "):
+        at = text.rfind(separator, limit // 2, limit + len(separator))
+        if at != -1:
+            return text[:at].rstrip(), text[at:].lstrip()
+    return text[:limit], text[limit:]
+
+
+def split_message(
+    text: str,
+    limit: int = _DESC_LIMIT,
+    *,
+    first_limit: int | None = None,
+    max_parts: int = _MAX_PARTS,
+    cut_note: str = "",
+) -> list[str]:
+    """Split text too long for one embed description into parts that each fit.
+
+    Parts end on a paragraph break where there is one, so a statblock line or
+    a sentence is not broken across two messages.
+
+    Args:
+        text: The text to split.
+        limit: The most characters in a part.
+        first_limit: The most characters in the first part, when it has less
+            room than the others. May be 0.
+        max_parts: The most parts to return.
+        cut_note: Appended to the last part, within its limit, when the text
+            does not fit in ``max_parts`` parts. The reader must be told that
+            there is more, and where.
+
+    Returns:
+        At least one part. Only the first can be empty.
+    """
+    parts: list[str] = []
+    rest = text.strip()
+    for number in range(1, max_parts + 1):
+        room = limit if parts or first_limit is None else first_limit
+        if number == max_parts and len(rest) > room:
+            head, _ = _cut(rest, max(0, room - len(cut_note)))
+            parts.append(head + cut_note)
+            break
+        head, rest = _cut(rest, room)
+        parts.append(head)
+        if not rest:
+            break
+    return parts
 
 
 def _fit_lines(lines: list[str], limit: int) -> str:
@@ -111,23 +172,37 @@ def _namesakes(detail: EntryDetail) -> str:
     return "\n".join(lines)
 
 
-def lookup_embed(detail: EntryDetail) -> discord.Embed:
-    """Embed for one entry: its text, statblock fields, links and licence.
+def _entry_cut_note(source_url: str) -> str:
+    """What closes the last part of an entry too long to show whole."""
+    linked = f"\n\n*(Cut short: [the full entry is on AON]({source_url}).)*"
+    if source_url and len(linked) <= _NOTE_LIMIT:
+        return linked
+    return "\n\n*(Cut short: the full entry is on Archives of Nethys.)*"
 
-    When other entries share the name it was looked up by, they are listed in a
-    field under the entry.
+
+def lookup_embeds(detail: EntryDetail) -> list[discord.Embed]:
+    """Embeds for one entry: its text, statblock fields, links and licence.
+
+    The first embed holds the fields and as much of the text as fits. When
+    other entries share the name it was looked up by, they are listed in a
+    field there. Text that does not fit continues in further embeds, each to
+    be sent as a message of its own (see `_EMBED_LIMIT`), up to `_MAX_PARTS`
+    in all; past that the last one says the entry was cut short and links to it.
+
+    Args:
+        detail: The entry to show.
+
+    Returns:
+        One embed per message, in the order to send them. Never empty.
     """
     notes = ""
     if detail.remastered_in:
         notes += _remastered_note(detail.remastered_in) + "\n\n"
     if detail.former_names:
         notes += truncate(f"*Formerly: {', '.join(detail.former_names)}*", _NOTE_LIMIT) + "\n\n"
-    body = truncate(detail.text, _DESC_LIMIT - 200 - len(notes))
-    embed = discord.Embed(
-        title=detail.name,
-        url=detail.source_url or None,
-        description=notes + body,
-    )
+    # The description is filled in last: how much of the text it can take
+    # depends on everything else in the embed.
+    embed = discord.Embed(title=detail.name, url=detail.source_url or None, description=notes)
     embed.add_field(name="Category", value=detail.category, inline=True)
     if detail.level is not None:
         embed.add_field(name="Level", value=str(detail.level), inline=True)
@@ -161,16 +236,31 @@ def lookup_embed(detail: EntryDetail) -> discord.Embed:
         links = with_entry if len(with_entry) <= _FIELD_LIMIT else NOTICE_LINK
     embed.add_field(name="Links", value=links, inline=False)
     embed.set_footer(text=footer_text(detail.license))
-    overflow = len(embed) - _EMBED_LIMIT
-    if overflow > 0:
-        # The description is what gives way: the fields hold the statblock and
-        # the notices link, and the footer is the attribution. Its text goes
-        # first, so that the notes above it (one may hold a link) stay whole.
-        embed.description = notes + truncate(body, max(0, len(body) - overflow))
-        overflow = len(embed) - _EMBED_LIMIT
-        if overflow > 0:
-            embed.description = truncate(notes, max(0, len(notes) - overflow))
-    return embed
+    # The description is what gives way to the total limit: the fields hold the
+    # statblock and the notices link, and the footer is the attribution. Its
+    # text goes first, so that the notes above it (one may hold a link) stay whole.
+    room = min(_DESC_LIMIT - len(notes), _EMBED_LIMIT - len(embed))
+    if room < 0:
+        embed.description = truncate(notes, max(0, len(notes) + room))
+        notes = embed.description
+    first, *more = split_message(
+        detail.text, first_limit=max(0, room), cut_note=_entry_cut_note(detail.source_url)
+    )
+    embed.description = notes + first
+    embeds = [embed]
+    for number, part in enumerate(more, start=2):
+        # Its position, so that a part read on its own (or after someone else's
+        # message has landed in between) is recognisably the rest of an entry.
+        position = f" (continued, {number}/{len(more) + 1})"
+        continued = discord.Embed(
+            title=truncate(detail.name, _TITLE_LIMIT - len(position)) + position,
+            url=detail.source_url or None,
+            description=part,
+        )
+        # Each message shows rules text, so each carries the attribution.
+        continued.set_footer(text=footer_text(detail.license))
+        embeds.append(continued)
+    return embeds
 
 
 def search_embeds(hits: list[SearchHit]) -> discord.Embed:
@@ -209,9 +299,27 @@ def lookup_miss_embed(name: str, suggestions: list[str], hits: list[SearchHit]) 
     return embed
 
 
-def answer_embed(answer: Answer) -> discord.Embed:
-    """Embed for an /ask answer: the text, its sources, and how it was answered."""
-    embed = discord.Embed(description=truncate(answer.text, _DESC_LIMIT - 200))
+_ANSWER_CUT_NOTE = "\n\n*(Cut short: the answer was too long to post whole.)*"
+
+
+def answer_embeds(answer: Answer) -> list[discord.Embed]:
+    """Embeds for an /ask answer: the text, its sources, and how it was answered.
+
+    A long answer is spread over up to `_MAX_PARTS` embeds, each to be sent as
+    a message of its own (see `_EMBED_LIMIT`). The sources, the notices link
+    and the footer close the last one, where a reader finishes.
+
+    Args:
+        answer: The answer to show.
+
+    Returns:
+        One embed per message, in the order to send them. Never empty.
+    """
+    embeds = [
+        discord.Embed(description=part)
+        for part in split_message(answer.text, cut_note=_ANSWER_CUT_NOTE)
+    ]
+    embed = embeds[-1]
     if answer.sources:
         links = _fit_lines([f"[{name}]({url})" for name, url in answer.sources], _FIELD_LIMIT)
         if links:
@@ -231,7 +339,7 @@ def answer_embed(answer: Answer) -> discord.Embed:
     elif answer.engine:
         footer.insert(0, f"answered via {via}")
     embed.set_footer(text=" · ".join(footer))
-    return embed
+    return embeds
 
 
 def about_embed() -> discord.Embed:
