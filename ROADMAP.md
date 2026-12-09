@@ -133,6 +133,10 @@ the Phase 4 planning features build on.
 | #13 | ✅ Done (PRs #71, #98). FTS quality: bm25 name weighting, `snippet()` excerpts, AND-first matching, drop `raw_json` from hits; the entry a question names ranks first |
 | #14 | ✅ Done (PR #100). Structured filters (level/traits/source), traits in hits, pagination with a total, `list_entries` browse tool. |
 | #101 | ✅ Done (PR #105). Rarity is a trait on Foundry entries too, so "uncommon dwarf feats" can be filtered |
+| #45 | Character build planning: prerequisites + spell-tradition columns, browse by class/tradition/level |
+| #102 | Spell headers: write the casting cost as `[Two Actions]`, not `Cast: 2` |
+| #103 | Discord `/search`: the level, trait and source filters from #14 |
+| #104 | Find a misspelt single word (`firebal`, `grappel`) |
 | #32 | ✅ Done (PR #97). Discord: category choices + name autocomplete |
 | #33 | ✅ Done (PR #97). Discord: paginate long entries/answers (wire up or remove `split_message`) |
 | #91 | ✅ Done (PR #99). Weapon, armour and shield statistics in equipment headers (1,379 entries: damage, hands, range, reload, group, traits with values; AC bonus, Dex cap, penalties, Strength; Hardness, HP and BT; base item and runes); action glyphs in descriptions written as their cost (`[Two Actions]`, not `2`; 10,082 glyphs); hazard BT, creature shields, Strike bonuses on later attacks, elite/weak flag |
@@ -149,7 +153,6 @@ never lose truncated text.
 |---|---|
 | #44 | MCP tools: `dc_by_level`, `encounter_budget`, treasure-by-level, earn income, dice roller |
 | #37 | Discord: `/roll`, `/dc`, `/condition`, `/encounter` (all local, zero LLM cost) |
-| #45 | Character build planning: prerequisites + spell-tradition columns, browse by class/tradition/level |
 | #46 | MCP prompts: encounter prep, session prep, character concept → build plan |
 
 **Exit criteria:** a GM can budget and populate an encounter, and a player can
