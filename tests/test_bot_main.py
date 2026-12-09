@@ -773,3 +773,223 @@ def test_main_with_a_broken_config_names_the_file_not_a_missing_token(tmp_path, 
     assert str(path) in message and "line 2" in message
     assert "DISCORD_BOT_TOKEN" not in message and "SECRET" not in message
     assert opened == []
+
+
+# --- category is checked, names are suggested (#32) ---
+
+
+class RecordingRetriever(FakeRetriever):
+    """A FakeRetriever that also records what each call was given."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.calls = []
+
+    def search(self, query, category, limit):
+        self.calls.append(("search", query, category))
+        return super().search(query, category, limit)
+
+    def get(self, name, category):
+        self.calls.append(("get", name, category))
+        return super().get(name, category)
+
+    def get_by_id(self, entry_id):
+        self.calls.append(("get_by_id", entry_id))
+        return super().get_by_id(entry_id)
+
+
+@pytest.mark.parametrize("handler", [run_lookup, run_search])
+async def test_a_misspelt_category_is_refused_privately_not_ignored(handler):
+    # It used to be dropped without a word, and the reply was an unfiltered one.
+    retriever = RecordingRetriever()
+    interaction = FakeInteraction()
+    await handler(interaction, _resources(retriever), "Heal", "spel")
+    kind, args, kwargs = interaction.last
+    assert kind == "response" and kwargs["ephemeral"] is True and len(interaction.sent) == 1
+    assert "`spel` is not a category" in args[0] and "Did you mean `spell`?" in args[0]
+    assert "class-feature" in args[0] and len(args[0]) <= 2000
+    assert not interaction.deferred and retriever.calls == []
+
+
+@pytest.mark.parametrize("handler", [run_lookup, run_search])
+async def test_a_category_typed_loosely_is_the_filter(handler):
+    retriever = RecordingRetriever()
+    await handler(FakeInteraction(), _resources(retriever), "Heal", "Class Feature")
+    assert retriever.calls and all(call[-1] == "class-feature" for call in retriever.calls)
+
+
+async def test_no_category_means_no_filter():
+    retriever = RecordingRetriever()
+    await run_search(FakeInteraction(), _resources(retriever), "heal")
+    assert retriever.calls == [("search", "heal", None)]
+
+
+async def test_lookup_of_a_picked_choice_fetches_exactly_that_entry():
+    trait = DETAIL.model_copy(update={"id": "trait:heal", "category": "trait"})
+    retriever = RecordingRetriever(details={"Heal": DETAIL, "other": trait})
+    interaction = FakeInteraction()
+    # A choice submits the entry's id; by name, "Heal" would be the spell.
+    await run_lookup(interaction, _resources(retriever), "trait:heal")
+    embed = interaction.last[2]["embed"]
+    assert [f.value for f in embed.fields if f.name == "Category"] == ["trait"]
+    assert retriever.calls == [("get_by_id", "trait:heal")]
+
+
+async def test_a_typed_name_with_a_colon_is_still_looked_up_by_name():
+    named = DETAIL.model_copy(update={"id": "rules:x", "name": "Step 1: Concept"})
+    retriever = RecordingRetriever(details={"Step 1: Concept": named})
+    interaction = FakeInteraction()
+    await run_lookup(interaction, _resources(retriever), "Step 1: Concept")
+    assert interaction.last[2]["embed"].title == "Step 1: Concept"
+    assert not interaction.last[2].get("ephemeral")
+
+
+async def test_a_typed_name_without_a_colon_is_not_tried_as_an_id():
+    retriever = RecordingRetriever()
+    await run_lookup(FakeInteraction(), _resources(retriever), "Heal")
+    assert retriever.calls == [("get", "Heal", None)]
+
+
+class FakeNames:
+    def __init__(self, exc=None, delay=0.0):
+        self.calls = []
+        self.threads = []
+        self._exc = exc
+        self._delay = delay
+
+    def choices(self, prefix, category):
+        self.calls.append((prefix, category))
+        self.threads.append(threading.get_ident())
+        if self._delay:
+            threading.Event().wait(self._delay)
+        if self._exc is not None:
+            raise self._exc
+        return [app_commands.Choice(name=f"{prefix} (spell)", value="s:heal")]
+
+
+def _typing(**options):
+    interaction = FakeInteraction()
+    interaction.namespace = SimpleNamespace(**options)
+    return interaction
+
+
+async def test_name_autocomplete_reads_the_index_off_the_event_loop():
+    names = FakeNames()
+    resources = BotResources(retriever=FakeRetriever(), names=names)
+    choices = await botmain.complete_name(_typing(), resources, "hea")
+    assert [(c.name, c.value) for c in choices] == [("hea (spell)", "s:heal")]
+    assert names.calls == [("hea", None)]
+    assert threading.get_ident() not in names.threads
+
+
+@pytest.mark.parametrize(
+    ("typed_category", "used"),
+    [("spell", "spell"), ("Class Feature", "class-feature"), ("spe", None), (None, None)],
+)
+async def test_name_autocomplete_respects_a_category_once_it_is_one(typed_category, used):
+    names = FakeNames()
+    resources = BotResources(retriever=FakeRetriever(), names=names)
+    await botmain.complete_name(_typing(category=typed_category), resources, "hea")
+    assert names.calls == [("hea", used)]
+
+
+async def test_name_autocomplete_offers_nothing_before_there_is_anything_to_go_on():
+    names = FakeNames()
+    resources = BotResources(retriever=FakeRetriever(), names=names)
+    assert await botmain.complete_name(_typing(), resources, "  ") == []
+    assert names.calls == []
+    # A category alone is something to go on.
+    assert await botmain.complete_name(_typing(category="spell"), resources, "") != []
+    assert await botmain.complete_name(_typing(), BotResources(retriever=None), "hea") == []
+
+
+async def test_name_autocomplete_never_raises_and_logs_a_fault_once(caplog):
+    resources = BotResources(
+        retriever=FakeRetriever(), names=FakeNames(exc=sqlite3.OperationalError("disk I/O error"))
+    )
+    with caplog.at_level("WARNING", logger=botmain.__name__):
+        for _ in range(3):  # one per keystroke
+            assert await botmain.complete_name(_typing(), resources, "hea") == []
+    assert caplog.text.count("name autocomplete failed") == 1 and "disk I/O error" in caplog.text
+
+
+async def test_name_autocomplete_gives_up_before_discord_does(monkeypatch):
+    # A reply after three seconds is refused; an empty one in time is not an error.
+    assert botmain._AUTOCOMPLETE_BUDGET < 3
+    monkeypatch.setattr(botmain, "_AUTOCOMPLETE_BUDGET", 0.05)
+    resources = BotResources(retriever=FakeRetriever(), names=FakeNames(delay=0.5))
+    started = asyncio.get_running_loop().time()
+    assert await botmain.complete_name(_typing(), resources, "hea") == []
+    assert asyncio.get_running_loop().time() - started < 0.4
+
+
+def test_the_commands_declare_their_autocompleted_options(tmp_path):
+    bot = build_bot(BotConfig(token="t"), _answer_cfg(tmp_path), _resources())
+    completed = {
+        command.name: {p.name for p in command.parameters if p.autocomplete}
+        for command in bot.tree.get_commands()
+    }
+    assert completed == {
+        "lookup": {"name", "category"},
+        "search": {"category"},
+        "ask": set(),
+        "about": set(),
+    }
+
+
+async def test_a_suggested_name_leads_lookup_to_that_very_entry(tmp_path):
+    # The whole path over a real index: what autocomplete offers is what /lookup shows.
+    cfg = _answer_cfg(tmp_path)
+    _make_index(cfg.core)
+    resources = BotResources.open(cfg)
+    try:
+        assert resources.names is not None
+        conn = sqlite3.connect(cfg.core.db_path)
+        entry_id, name, category = conn.execute(
+            "SELECT id, name, category FROM entries ORDER BY name LIMIT 1"
+        ).fetchone()
+        conn.close()
+        choices = await botmain.complete_name(_typing(), resources, name[:3].upper())
+        picked = next(c for c in choices if c.value == entry_id)
+        assert picked.name.startswith(f"{name} ({category}")
+        interaction = FakeInteraction()
+        await run_lookup(interaction, resources, picked.value)
+        embed = interaction.sent[0][2]["embed"]
+        assert embed.title == name and not interaction.sent[0][2].get("ephemeral")
+    finally:
+        resources.close()
+    assert await botmain.complete_name(_typing(), resources, name[:3]) == []  # closed: no error
+    cfg.core.db_path.unlink()  # Windows: the name index must have let go of the file
+
+
+# --- long entries and answers go out as several messages (#33) ---
+
+
+async def test_a_long_entry_is_sent_as_one_message_per_embed_in_order():
+    paragraphs = [f"Paragraph {i}: " + "word " * 150 for i in range(12)] + ["Lore last."]
+    long = DETAIL.model_copy(update={"text": "\n\n".join(paragraphs)})
+    interaction = FakeInteraction()
+    await run_lookup(interaction, _resources(FakeRetriever(details={"Heal": long})), "Heal")
+    assert interaction.deferred and not interaction.deleted_original
+    assert len(interaction.sent) > 1
+    assert all(kind == "followup" and not kw.get("ephemeral") for kind, _, kw in interaction.sent)
+    embeds = [kw["embed"] for _, _, kw in interaction.sent]
+    assert embeds[0].title == "Heal" and embeds[1].title.startswith("Heal (continued, 2/")
+    assert embeds[-1].description.endswith("Lore last.")
+    # Discord's total limit holds per message, so each embed travels alone.
+    assert all(len(embed) <= 6000 for embed in embeds)
+
+
+async def test_a_long_answer_is_sent_as_one_message_per_embed_in_order(tmp_path, monkeypatch):
+    text = "\n\n".join(f"Point {i}: " + "word " * 150 for i in range(8)) + "\n\nSo: yes."
+
+    async def fake_ask(question, cfg, **kwargs):
+        return Answer(text, [("Flanking", "https://x")], "agent")
+
+    monkeypatch.setattr(botmain, "ask", fake_ask)
+    interaction = FakeInteraction()
+    await run_ask(interaction, _answer_cfg(tmp_path), _resources(), asyncio.Semaphore(1), "q")
+    assert len(interaction.sent) == 2
+    first, last = (kw["embed"] for _, _, kw in interaction.sent)
+    assert first.description.startswith("Point 0") and not first.fields
+    assert last.description.endswith("So: yes.") and last.fields

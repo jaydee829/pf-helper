@@ -3,8 +3,8 @@ import pytest
 from pf_helper.answer.base import Answer
 from pf_helper.bot.config import BotConfig
 from pf_helper.bot.embeds import (
-    answer_embed,
-    lookup_embed,
+    answer_embeds,
+    lookup_embeds,
     lookup_miss_embed,
     search_embeds,
     split_message,
@@ -12,6 +12,16 @@ from pf_helper.bot.embeds import (
 )
 from pf_helper.bot.main import _close_names
 from pf_helper.models import EntryDetail, EntryRef, RemasteredIn, SearchHit
+
+
+def lookup_embed(detail: EntryDetail):
+    """The embed that holds the fields: the first message of an entry."""
+    return lookup_embeds(detail)[0]
+
+
+def answer_embed(answer: Answer):
+    """The embed that holds the sources and footer: the last message of an answer."""
+    return answer_embeds(answer)[-1]
 
 
 def test_bot_config_requires_token(monkeypatch):
@@ -28,10 +38,8 @@ def test_bot_config_reads_env(monkeypatch):
     assert cfg.guild_id == 123
 
 
-def test_truncate_and_split():
+def test_truncate():
     assert truncate("abcdef", 4).endswith("...") and len(truncate("abcdef", 4)) <= 4 + 3
-    chunks = split_message("x" * 4500, limit=2000)
-    assert all(len(c) <= 2000 for c in chunks) and "".join(chunks) == "x" * 4500
 
 
 def test_lookup_embed_links_title_and_shows_stats():
@@ -416,3 +424,156 @@ def test_lookup_embed_with_namesakes_stays_within_discord_limits():
     assert f"…and {29 - len(listed)} more" in field.value
     assert len(e.fields) <= 25 and len(e) <= 6000
     assert [f.name for f in e.fields][-1] == "Links"
+
+
+# --- long text is continued, not cut (#33) ---
+
+
+def _paragraphs(count: int, size: int = 700) -> list[str]:
+    # Distinct, so that a lost or repeated one shows.
+    return [f"Paragraph {i}: " + ("word " * (size // 5)).strip() for i in range(count)]
+
+
+def test_split_message_breaks_between_paragraphs_and_loses_nothing():
+    paragraphs = _paragraphs(12)
+    parts = split_message("\n\n".join(paragraphs), limit=2000, max_parts=10)
+    assert len(parts) > 1 and all(len(part) <= 2000 for part in parts)
+    # Every part is whole paragraphs, and together they are the text.
+    assert [p for part in parts for p in part.split("\n\n")] == paragraphs
+
+
+def test_split_message_falls_back_to_lines_then_words_then_a_hard_cut():
+    lines = [f"line {i} " + "x" * 90 for i in range(60)]
+    by_line = split_message("\n".join(lines), limit=1000, max_parts=10)
+    assert [line for part in by_line for line in part.split("\n")] == lines
+
+    words = [f"w{i}" for i in range(2000)]
+    by_word = split_message(" ".join(words), limit=1000, max_parts=20)
+    assert all(len(part) <= 1000 for part in by_word)
+    assert [w for part in by_word for w in part.split(" ")] == words
+
+    unbroken = "x" * 4500
+    hard = split_message(unbroken, limit=2000, max_parts=10)
+    assert all(len(part) <= 2000 for part in hard) and "".join(hard) == unbroken
+
+
+def test_split_message_gives_the_first_part_less_room():
+    paragraphs = _paragraphs(6)
+    parts = split_message("\n\n".join(paragraphs), limit=4096, first_limit=800)
+    assert len(parts[0]) <= 800 and parts[0] == paragraphs[0]
+    assert "\n\n".join(parts) == "\n\n".join(paragraphs)
+
+
+def test_split_message_says_so_when_the_text_does_not_fit_in_the_parts_allowed():
+    note = "\n\n(cut short)"
+    parts = split_message("\n\n".join(_paragraphs(40)), limit=2000, max_parts=3, cut_note=note)
+    assert len(parts) == 3 and all(len(part) <= 2000 for part in parts)
+    assert parts[-1].endswith(note) and not any(part.endswith(note) for part in parts[:-1])
+    # A text that just fits is not marked.
+    fits = split_message("\n\n".join(_paragraphs(3)), limit=4096, max_parts=3, cut_note=note)
+    assert not fits[-1].endswith(note)
+
+
+def test_split_message_of_short_or_empty_text_is_one_part():
+    assert split_message("short", cut_note="(cut)") == ["short"]
+    assert split_message("") == [""]
+
+
+def _creature(text: str, **overrides) -> EntryDetail:
+    base = dict(
+        id="creature:dragon",
+        name="Ancient Dragon",
+        category="creature",
+        level=20,
+        traits=["dragon", "fire"],
+        source_book="Monster Core",
+        stats={"AC": "45", "HP": "500", "Speed": "60 feet, fly 180 feet"},
+        text=text,
+        source_url="https://2e.aonprd.com/Monsters.aspx?ID=1",
+        license="ORC",
+    )
+    base.update(overrides)
+    return EntryDetail(**base)
+
+
+def test_lookup_embeds_continue_a_long_entry_so_its_last_paragraph_is_shown():
+    # Statblock first, lore last: with the text cut at one embed it was the lore
+    # that went missing, with nothing to say so.
+    paragraphs = _paragraphs(13) + ["Lore: it sleeps under the mountain."]
+    embeds = lookup_embeds(_creature("\n\n".join(paragraphs)))
+    assert 1 < len(embeds) <= 3
+    shown = "\n\n".join(e.description for e in embeds)
+    assert shown == "\n\n".join(paragraphs)
+    assert "Cut short" not in shown
+    first, *more = embeds
+    assert first.title == "Ancient Dragon" and "AC" in _field_text(first)
+    for number, e in enumerate(more, start=2):
+        assert e.title == f"Ancient Dragon (continued, {number}/{len(embeds)})"
+        assert e.url == first.url and not e.fields
+        # Rules text in a message of its own still carries the attribution.
+        assert e.footer.text == first.footer.text
+    assert all(len(e.description) <= 4096 and len(e) <= 6000 for e in embeds)
+
+
+def test_lookup_embeds_of_an_entry_too_long_for_three_messages_say_so_and_link_to_it():
+    embeds = lookup_embeds(_creature("\n\n".join(_paragraphs(60))))
+    assert len(embeds) == 3
+    assert embeds[-1].description.endswith(
+        "*(Cut short: [the full entry is on AON](https://2e.aonprd.com/Monsters.aspx?ID=1).)*"
+    )
+    assert all(len(e.description) <= 4096 and len(e) <= 6000 for e in embeds)
+    # No link to cut in half when the entry has none, or one too long to show.
+    for url in ("", "https://2e.aonprd.com/x?" + "q" * 400):
+        last = lookup_embeds(_creature("\n\n".join(_paragraphs(60)), source_url=url))[-1]
+        assert last.description.endswith("*(Cut short: the full entry is on Archives of Nethys.)*")
+        assert len(last.description) <= 4096
+
+
+def test_lookup_embeds_of_a_short_entry_are_one_embed():
+    (only,) = lookup_embeds(_creature("A dragon."))
+    assert only.description == "A dragon."
+
+
+def test_lookup_embeds_continue_the_text_when_the_fields_leave_it_little_room():
+    # The first embed's text gives way to a huge statblock (the 6,000 total);
+    # what it could not take moves to the next message instead of being dropped.
+    paragraphs = _paragraphs(8)
+    embeds = lookup_embeds(
+        _creature(
+            "\n\n".join(paragraphs),
+            name="A Very Long Entry Name " * 11,
+            traits=["huge"] * 200,
+            stats={f"Stat {i}": "x" * 100 for i in range(30)},
+        )
+    )
+    assert len(embeds[0].description) < 4096 and len(embeds[0]) <= 6000
+    assert "\n\n".join(e.description for e in embeds if e.description) == "\n\n".join(paragraphs)
+    assert all(len(e.title) <= 256 and len(e) <= 6000 for e in embeds)
+
+
+def test_answer_embeds_continue_a_long_answer_and_close_with_the_sources():
+    paragraphs = _paragraphs(10)
+    answer = Answer(
+        text="\n\n".join(paragraphs),
+        sources=[(f"Source {i}", f"https://2e.aonprd.com/Rules.aspx?ID={i}") for i in range(60)],
+        engine="agent",
+    )
+    embeds = answer_embeds(answer)
+    assert len(embeds) == 2
+    assert "\n\n".join(e.description for e in embeds) == answer.text
+    assert not embeds[0].fields and not embeds[0].footer.text
+    assert [f.name for f in embeds[-1].fields] == ["Sources (Archives of Nethys)", "Notices"]
+    assert embeds[-1].footer.text.startswith("answered via agent")
+    assert all(len(e.description) <= 4096 and len(e) <= 6000 for e in embeds)
+
+
+def test_answer_embeds_of_an_answer_too_long_for_three_messages_say_so():
+    embeds = answer_embeds(Answer(text="\n\n".join(_paragraphs(60)), sources=[], engine="agent"))
+    assert len(embeds) == 3
+    assert embeds[-1].description.endswith("*(Cut short: the answer was too long to post whole.)*")
+    assert all(len(e.description) <= 4096 and len(e) <= 6000 for e in embeds)
+
+
+def test_answer_embeds_of_a_short_answer_are_one_embed():
+    (only,) = answer_embeds(Answer(text="Yes.", sources=[("n", "https://u")], engine="agent"))
+    assert only.description == "Yes." and only.fields

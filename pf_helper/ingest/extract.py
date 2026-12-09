@@ -16,6 +16,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 from pf_helper.ingest.clean import clean_text
+from pf_helper.ingest.statblock import format_trait
 
 _TAG = re.compile(r"<[^>]*>")
 # What only the cleaner can read: an enricher or an inline roll.
@@ -275,8 +276,23 @@ def _format_gear(items: Sequence[object]) -> str | None:
             continue
         quantity = _g(item, "system", "quantity")
         many = isinstance(quantity, int) and quantity > 1
-        carried.append(f"{name.strip()} (×{quantity})" if many else name.strip())
+        listed = f"{name.strip()} (×{quantity})" if many else name.strip()
+        if _g(item, "type") == "shield":
+            listed += _shield_note(_g(item, "system"))
+        carried.append(listed)
     return ", ".join(carried) or None
+
+
+def _shield_note(system: object) -> str:
+    """` (Hardness 5, HP 20, BT 10)`, as a statblock lists a creature's shield."""
+    hardness, hp = _g(system, "hardness"), _g(system, "hp", "max")
+    if not isinstance(hardness, int) or not isinstance(hp, int) or hp <= 0:
+        return ""
+    # Some shields are stored with more Hit Points left than they can have;
+    # which number was meant is not for this code to guess.
+    if _g(system, "hp", "value") != hp:
+        return ""
+    return f" (Hardness {hardness}, HP {hp}, BT {hp // 2})"
 
 
 def _creature(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str], ...]:
@@ -296,8 +312,18 @@ def _creature(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str]
         hp = _g(s, "attributes", "hp", "value")
     # The order of a statblock, except that the lists that can run long come
     # last: a reader that shows only so many fields then drops those, not AC.
+    adjustment = _g(s, "attributes", "adjustment")
     return _pairs(
         ("Level", _g(s, "details", "level", "value")),
+        # Foundry stores an elite or weak creature as the creature it is made
+        # from and applies the adjustment in play, so every number here and in
+        # the entry's text is the unadjusted one.
+        (
+            "Adjustment",
+            f"{adjustment} (not applied: these are the statistics before it)"
+            if adjustment in ("elite", "weak")
+            else None,
+        ),
         ("Size", _g(s, "traits", "size", "value")),
         ("Perception", _format_perception(_g(s, "perception"))),
         (
@@ -338,12 +364,226 @@ def _spell(s: Mapping) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _equipment(s: Mapping) -> tuple[tuple[str, str], ...]:
+def _signed(value: object) -> str | None:
+    return f"{value:+d}" if isinstance(value, int) else None
+
+
+def _penalty(value: object, unit: str = "") -> str | None:
+    """`-3`, `-10 feet`, or the dash the armour table prints for no penalty."""
+    if not isinstance(value, int):
+        return None
+    return f"{value:+d}{unit}" if value else _NONE
+
+
+def _dice(number: object, die: object) -> str | None:
+    """`2d6`, or the bare number when no die is rolled; None for no amount."""
+    if not isinstance(number, int) or number <= 0:
+        return None
+    if isinstance(die, int) and die > 0:
+        die = f"d{die}"
+    return f"{number}{die}" if isinstance(die, str) and die else str(number)
+
+
+def _format_weapon_damage(s: Mapping) -> str | None:
+    """`1d8 fire plus 1 persistent fire plus 1 fire splash`, as a Strike is written.
+
+    The die is the weapon's own: what a striking rune adds is in `Runes`.
+    """
+    damage = _g(s, "damage")
+    kind = _g(damage, "damageType")
+    kind = kind if isinstance(kind, str) else ""
+    parts: list[str] = []
+    # An acid flask or a blowgun deals a flat 1; a glue bomb deals nothing.
+    amount = _dice(_g(damage, "dice"), _g(damage, "die"))
+    if amount:
+        parts.append(f"{amount} {kind}".strip())
+    persistent = _dice(_g(damage, "persistent", "number"), _g(damage, "persistent", "faces"))
+    if persistent:
+        lasting = _g(damage, "persistent", "type")
+        lasting = lasting if isinstance(lasting, str) else ""
+        parts.append(f"{persistent} persistent {lasting}".strip())
+    splash = _dice(_g(s, "splashDamage", "value"), None)
+    if splash:
+        parts.append(" ".join(part for part in (splash, kind, "splash") if part))
+    return " plus ".join(parts) or None
+
+
+def _trait_list(traits: object) -> str | None:
+    listed = traits if isinstance(traits, list) else []
+    return ", ".join(format_trait(t) for t in listed if isinstance(t, str) and t) or None
+
+
+def _format_melee_usage(s: Mapping) -> str | None:
+    """How a combination weapon is used in melee: `1d8 slashing; sword (versatile P)`."""
+    usage = _g(s, "meleeUsage")
+    if not isinstance(usage, Mapping):
+        return None
+    # It strikes with as many dice in melee as it fires.
+    amount = _dice(_g(s, "damage", "dice"), _g(usage, "damage", "die"))
+    kind = _g(usage, "damage", "type")
+    parts = [" ".join(part for part in (amount, kind) if isinstance(part, str) and part)]
+    group = _g(usage, "group")
+    traits = _trait_list(_g(usage, "traits"))
+    grouped = _words(group) if isinstance(group, str) else ""
+    parts.append(f"{grouped} ({traits})".strip() if traits else grouped)
+    return "; ".join(part for part in parts if part) or None
+
+
+def _format_reload(reload: object) -> str | None:
+    value = _g(reload, "value")
+    # A thrown weapon's reload is written "-", and a melee weapon has none.
+    if not isinstance(value, str) or not value.strip().isdigit():
+        return None
+    # Ten actions is how the data says what is printed as a minute.
+    return "1 minute" if int(value) == 10 else str(int(value))
+
+
+_HANDS = {"held-in-one-hand": "1", "held-in-one-plus-hands": "1+", "held-in-two-hands": "2"}
+# What the equipment tables print where an item has no penalty or requirement.
+_NONE = "\u2014"
+_FUNDAMENTAL_RUNES = {
+    "striking": {1: "striking", 2: "greater striking", 3: "major striking", 4: "mythic striking"},
+    "resilient": {
+        1: "resilient",
+        2: "greater resilient",
+        3: "major resilient",
+        4: "mythic resilient",
+    },
+    "reinforcing": {
+        1: "minor reinforcing",
+        2: "lesser reinforcing",
+        3: "moderate reinforcing",
+        4: "greater reinforcing",
+        5: "major reinforcing",
+        6: "supreme reinforcing",
+    },
+}
+_LOWER_TO_UPPER = re.compile(r"(?<=[a-z])(?=[A-Z])")
+_NOT_SLUG = re.compile(r"[^a-z0-9]+")
+
+
+def _format_runes(runes: object) -> str | None:
+    """`+2, greater striking, shock`: the runes a specific magic item is made with."""
+    parts: list[str] = []
+    potency = _g(runes, "potency")
+    if isinstance(potency, int) and potency > 0:
+        parts.append(f"+{potency}")
+    for key, names in _FUNDAMENTAL_RUNES.items():
+        grade = _g(runes, key)
+        if isinstance(grade, int) and grade in names:
+            parts.append(names[grade])
+    # A list, or a mapping by slot number with the empty slots left in.
+    properties = _g(runes, "property")
+    if isinstance(properties, Mapping):
+        properties = list(properties.values())
+    for rune in properties if isinstance(properties, list) else []:
+        if isinstance(rune, str) and rune:
+            # Foundry's keys for these are camel case: `greaterFlaming`.
+            parts.append(_LOWER_TO_UPPER.sub(" ", rune).lower())
+    return ", ".join(parts) or None
+
+
+def _base_item(s: Mapping, name: str) -> str | None:
+    """The item a specific one is made from, unless it is that item itself."""
+    base = _g(s, "baseItem")
+    if not isinstance(base, str) or not base:
+        return None
+    # Foundry's slugs drop an apostrophe: "Explorer's Clothing" is `explorers-clothing`.
+    own = _NOT_SLUG.sub("-", name.lower().replace("'", "").replace("\u2019", "")).strip("-")
+    return None if base == own else _words(base)
+
+
+def _durability(s: Mapping) -> tuple[tuple[str, object], ...]:
+    """Hardness, and Hit Points with the Broken Threshold, for an item that has them."""
+    hardness, hp = _g(s, "hardness"), _g(s, "hp", "max")
+    return (
+        ("Hardness", hardness if isinstance(hardness, int) and hardness > 0 else None),
+        # An item is broken at half its Hit Points, rounded down.
+        ("HP (BT)", f"{hp} ({hp // 2})" if isinstance(hp, int) and hp > 0 else None),
+    )
+
+
+def _category_and_group(s: Mapping) -> tuple[tuple[str, object], ...]:
+    category, group = _g(s, "category"), _g(s, "group")
+    return (
+        ("Category", _words(category) if isinstance(category, str) else None),
+        ("Group", _words(group) if isinstance(group, str) else None),
+    )
+
+
+def _weapon(s: Mapping, name: str) -> tuple[tuple[str, str], ...]:
+    usage = _g(s, "usage", "value")
+    hands = _HANDS.get(usage) if isinstance(usage, str) else None
+    distance = _g(s, "range")
+    ammunition = _g(s, "ammo", "baseType")
+    # The columns of the weapon tables, then what a specific weapon adds.
+    return _pairs(
+        ("Level", _g(s, "level", "value")),
+        ("Price", _format_price(_g(s, "price"))),
+        ("Damage", _format_weapon_damage(s)),
+        ("Melee Usage", _format_melee_usage(s)),
+        ("Bulk", _g(s, "bulk", "value")),
+        ("Hands", hands),
+        ("Range", f"{distance} feet" if isinstance(distance, int) else None),
+        ("Reload", _format_reload(_g(s, "reload"))),
+        ("Ammunition", _words(ammunition) if isinstance(ammunition, str) else None),
+        *_category_and_group(s),
+        ("Weapon Traits", _trait_list(_g(s, "traits", "value"))),
+        ("Base Weapon", _base_item(s, name)),
+        ("Runes", _format_runes(_g(s, "runes"))),
+        *_durability(s),
+        # Handwraps and the like are worn, not held.
+        ("Usage", None if hands else usage),
+    )
+
+
+def _armor(s: Mapping, name: str) -> tuple[tuple[str, str], ...]:
+    strength = _g(s, "strength")
+    return _pairs(
+        ("Level", _g(s, "level", "value")),
+        ("Price", _format_price(_g(s, "price"))),
+        ("AC Bonus", _signed(_g(s, "acBonus"))),
+        ("Dex Cap", _signed(_g(s, "dexCap"))),
+        ("Check Penalty", _penalty(_g(s, "checkPenalty"))),
+        ("Speed Penalty", _penalty(_g(s, "speedPenalty"), " feet")),
+        # Null for armour that asks for no Strength at all.
+        ("Strength", _signed(strength) if strength is not None else _NONE),
+        ("Bulk", _g(s, "bulk", "value")),
+        *_category_and_group(s),
+        ("Base Armor", _base_item(s, name)),
+        ("Runes", _format_runes(_g(s, "runes"))),
+        *_durability(s),
+    )
+
+
+def _shield(s: Mapping, name: str) -> tuple[tuple[str, str], ...]:
+    return _pairs(
+        ("Level", _g(s, "level", "value")),
+        ("Price", _format_price(_g(s, "price"))),
+        ("AC Bonus", _signed(_g(s, "acBonus"))),
+        ("Speed Penalty", _penalty(_g(s, "speedPenalty"), " feet")),
+        ("Bulk", _g(s, "bulk", "value")),
+        *_durability(s),
+        ("Base Shield", _base_item(s, name)),
+        ("Runes", _format_runes(_g(s, "runes"))),
+    )
+
+
+_EQUIPMENT_KINDS = {"weapon": _weapon, "armor": _armor, "shield": _shield}
+
+
+def _equipment(s: Mapping, kind: str = "", name: str = "") -> tuple[tuple[str, str], ...]:
+    # By the document's type and not by its fields: every consumable has a
+    # `damage` field as well.
+    specific = _EQUIPMENT_KINDS.get(kind)
+    if specific:
+        return specific(s, name)
     return _pairs(
         ("Level", _g(s, "level", "value")),
         ("Price", _format_price(_g(s, "price"))),
         ("Bulk", _g(s, "bulk", "value")),
         ("Usage", _g(s, "usage", "value")),
+        *_durability(s),
     )
 
 
@@ -380,6 +620,38 @@ def _format_stealth(s: Mapping) -> str | None:
     return f"{stealth} {note}" if note.startswith("(") else f"{stealth} ({note})"
 
 
+def _states_threshold(note: str) -> bool:
+    """Whether a hazard's Hit Point note gives the Broken Threshold of those Hit Points.
+
+    Some do, and not always as half ("BT 36" of 58). A threshold that follows
+    other Hit Points in the note belongs to those: "Spout HP 32 (BT 16)".
+    """
+    stated, other = note.find("BT"), note.find("HP")
+    return stated >= 0 and (other < 0 or stated < other)
+
+
+def _format_hazard_hp(hp: object, details: object) -> object:
+    """`56 (BT 28) to destroy the control panel`: Hit Points as a hazard prints them.
+
+    A hazard is broken at half its Hit Points, which the data leaves to be
+    worked out. The note is usually about what the Hit Points are of, or about
+    another part of the hazard with numbers of its own.
+    """
+    if not hp:
+        return None
+    note = _note(details)
+    if note and _states_threshold(note):
+        # "(BT 30) to destroy the seal" already reads as the rest of the line.
+        return f"{hp} {note}" if note.startswith("(BT") else _with_note(hp, details)
+    # One Hit Point cannot be halved.
+    if not isinstance(hp, int) or hp < 2:
+        return _with_note(hp, details)
+    text = f"{hp} (BT {hp // 2})"
+    if note is None:
+        return text
+    return f"{text} {note}" if note.startswith("to ") else f"{text}; {note}"
+
+
 def _hazard(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str], ...]:
     complexity = _g(s, "details", "isComplex")
     # A hazard has only the saves it can be made to attempt, and the data
@@ -398,14 +670,13 @@ def _hazard(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str], 
         ("AC", _g(s, "attributes", "ac", "value") or None),
         ("Saves", saves),
         ("Hardness", _g(s, "attributes", "hardness") or None),
-        ("HP", _with_note(hp, _g(s, "attributes", "hp", "details")) if hp else None),
+        ("HP", _format_hazard_hp(hp, _g(s, "attributes", "hp", "details"))),
         *_defences(_g(s, "attributes")),
     )
 
 
 _EXTRACTORS = {
     "spell": _spell,
-    "equipment": _equipment,
     "feat": _feat,
     "action": _action,
 }
@@ -416,7 +687,12 @@ _ACTOR_EXTRACTORS = {"creature": _creature, "hazard": _hazard}
 
 
 def extract_stats(
-    category: str, system: Mapping, items: Sequence[object] = ()
+    category: str,
+    system: Mapping,
+    items: Sequence[object] = (),
+    *,
+    kind: str = "",
+    name: str = "",
 ) -> tuple[tuple[str, str], ...]:
     """Build the stat header of an entry.
 
@@ -425,6 +701,11 @@ def extract_stats(
         system: The Foundry document's `system` data.
         items: The documents embedded in a creature or hazard (its `items`),
             for the lore skills and the gear a creature's header lists.
+        kind: The document's `type`. Equipment is one category of several
+            types, and a `weapon`, an `armor` and a `shield` each have
+            statistics of their own.
+        name: The document's name, by which a specific magic item is told
+            from the base item it is made from.
 
     Returns:
         (label, value) pairs in display order; empty for a category with no
@@ -433,5 +714,7 @@ def extract_stats(
     actor = _ACTOR_EXTRACTORS.get(category)
     if actor:
         return actor(system, items)
+    if category == "equipment":
+        return _equipment(system, kind, name)
     extractor = _EXTRACTORS.get(category)
     return extractor(system) if extractor else ()

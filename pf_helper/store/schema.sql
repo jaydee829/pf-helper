@@ -18,6 +18,10 @@ CREATE INDEX IF NOT EXISTS idx_entries_category ON entries(category);
 -- COLLATE NOCASE so case-insensitive get_by_name lookups use the index
 -- instead of a full table scan.
 CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name COLLATE NOCASE);
+-- Names within one category, in name order: what /lookup's autocomplete reads on
+-- every keystroke once a category is chosen. Without it, a rare category and a
+-- common first letter mean reading thousands of entries to find a few.
+CREATE INDEX IF NOT EXISTS idx_entries_category_name ON entries(category, name COLLATE NOCASE);
 -- Only the few hundred renamed entries. A name that no entry has falls through to
 -- the former-name lookup, which without this reads the whole table: seconds on a
 -- small host, for every misspelt name.

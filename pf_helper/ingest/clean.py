@@ -25,6 +25,7 @@ from html.parser import HTMLParser
 from bs4 import BeautifulSoup
 from bs4.builder import HTMLParserTreeBuilder
 
+from pf_helper.ingest.action_costs import glyph_cost
 from pf_helper.ingest.foundry_docs import Document, DocumentNotFound, FoundryDocuments
 
 # The start of anything this module rewrites: a named enricher or an inline roll.
@@ -693,6 +694,40 @@ def _normalize_ws(text: str) -> str:
     return text.strip()
 
 
+# An element set in Foundry's action font: its text is the symbol to draw.
+# `pf2-icon` is the class the font went by before `action-glyph`.
+_ACTION_GLYPH = re.compile(
+    r"""<span\s[^>]*\bclass\s*=\s*["'][^"']*\b(?:action-glyph|pf2-icon)\b[^"']*["'][^>]*>"""
+    r"""([^<]*)</span>""",
+    re.IGNORECASE,
+)
+# What a written-out cost may stand directly against, before it and after it.
+_OPENS = frozenset(" \t\r\n([")
+_CLOSES = frozenset(" \t\r\n)].,;:")
+
+
+def _write_action_costs(html: str) -> str:
+    """Replace each action glyph with its cost in words (`[Two Actions]`).
+
+    Left as markup, a glyph comes out as the character that selects the symbol
+    in the font ("Activate 2 (manipulate)"), which says nothing to a reader
+    without the font.
+    """
+
+    def written(match: re.Match[str]) -> str:
+        cost = glyph_cost(html_lib.unescape(match.group(1)))
+        if cost is None:
+            return match.group(0)
+        # The symbol is set apart by its own width; the words need a space.
+        before = html[match.start() - 1 : match.start()]
+        after = html[match.end() : match.end() + 1]
+        lead = "" if not before or before in _OPENS else " "
+        trail = "" if not after or after in _CLOSES else " "
+        return f"{lead}{cost}{trail}"
+
+    return _ACTION_GLYPH.sub(written, html)
+
+
 def clean_text(
     html: str,
     translations: Mapping[str, str] | None = None,
@@ -702,6 +737,9 @@ def clean_text(
     embed_names: bool = False,
 ) -> str:
     """Resolve Foundry enrichers, strip HTML, and normalize whitespace.
+
+    An action cost set in Foundry's action font is written out in words
+    (`[Single Action]`, `[Reaction]`), as a statblock's are.
 
     Args:
         html: A Foundry description.
@@ -723,4 +761,6 @@ def clean_text(
     if not html:
         return ""
     ctx = _Context(translations or {}, documents, notes, embed_names=embed_names)
-    return _normalize_ws(_html_to_text(_resolve_enrichers(html, ctx)))
+    # After the enrichers: the text they pull in has glyphs of its own.
+    resolved = _write_action_costs(_resolve_enrichers(html, ctx))
+    return _normalize_ws(_html_to_text(resolved))
