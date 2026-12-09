@@ -6,6 +6,12 @@ re-ingest busts stale rulings, with a TTL and a size cap. Not semantic.
 The provider and model are deliberately not part of the key: a cached answer is
 about the rules, not about who wrote it, so changing the /ask provider keeps
 serving the answers already cached until they age out. Owner's decision.
+The same goes for the engine: an agent answer and a RAG answer to one question
+share a row. The row records which engine wrote it, so a hit can say so.
+
+Rows past the TTL or from an older index can never be served again. They are
+deleted when the cache is opened and on every write, so the row cap counts
+only answers that can still be served.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from pf_helper.answer.base import Answer
 _WS = re.compile(r"\s+")
 _EDGE_PUNCT = re.compile(r"^\W+|\W+$")  # \W is non-word; strips leading/trailing punctuation
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
+_INDEX_MISSING = "missing"
 
 # Function words + rules-question framing words. The framing words are the main
 # tuning lever: they collapse keyword-dominated paraphrases to the same token.
@@ -75,7 +82,7 @@ def index_version(index_db_path: Path) -> str:
         st = Path(index_db_path).stat()
         return f"{int(st.st_mtime)}-{st.st_size}"
     except OSError:
-        return "missing"
+        return _INDEX_MISSING
 
 
 class AnswerCache:
@@ -105,16 +112,57 @@ class AnswerCache:
         # check_same_thread=False: built on one thread, used from worker threads (see above).
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(answers)").fetchall()}
+        try:
+            self._create_or_migrate()
+            self._sweep()
+            self._conn.commit()
+        except BaseException:
+            self._conn.close()  # or Windows keeps the file locked until the object is collected
+            raise
+
+    def _columns(self) -> set[str]:
+        return {r[1] for r in self._conn.execute("PRAGMA table_info(answers)").fetchall()}
+
+    def _create_or_migrate(self) -> None:
+        """Create the table, or bring one written by an older release up to date."""
+        cols = self._columns()
         if cols and "tokens" not in cols:
             self._conn.execute("DROP TABLE answers")  # disposable cache; recreate cleanly
+            cols = set()
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS answers ("
             "norm TEXT PRIMARY KEY, text TEXT NOT NULL, sources_json TEXT NOT NULL, "
             "index_version TEXT NOT NULL, created_at REAL NOT NULL, "
-            "tokens TEXT NOT NULL DEFAULT '')"
+            "tokens TEXT NOT NULL DEFAULT '', engine TEXT NOT NULL DEFAULT '')"
         )
-        self._conn.commit()
+        if cols and "engine" not in cols:
+            # Added in place, so the answers already cached survive the upgrade. The
+            # default also lets the previous release keep writing to this file after a
+            # rollback: its INSERT names its columns and leaves this one out.
+            try:
+                self._conn.execute("ALTER TABLE answers ADD COLUMN engine TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError:
+                # Another process opening the same file may have added it first.
+                if "engine" not in self._columns():
+                    raise
+
+    def _sweep(self) -> None:
+        """Delete every row that can no longer be served. The caller commits.
+
+        One pass over a table the row cap keeps small, so it is cheap enough to run
+        on every write (which follows a model call anyway).
+        """
+        cutoff = time.time() - self.ttl_seconds
+        current = index_version(self.index_db_path)
+        if current == _INDEX_MISSING:
+            # The index could not be read just now (it is replaced during a re-ingest).
+            # That says nothing about the rows, so only the TTL applies.
+            self._conn.execute("DELETE FROM answers WHERE created_at < ?", (cutoff,))
+        else:
+            self._conn.execute(
+                "DELETE FROM answers WHERE created_at < ? OR index_version != ?",
+                (cutoff, current),
+            )
 
     def close(self) -> None:
         """Close the connection, waiting for a call in progress. Safe to call twice."""
@@ -168,7 +216,9 @@ class AnswerCache:
     def _to_answer(self, row: sqlite3.Row) -> Answer:
         """Construct a cache Answer from a DB row (match fields set by the caller)."""
         sources = [tuple(s) for s in json.loads(row["sources_json"])]
-        return Answer(text=row["text"], sources=sources, engine="cache")
+        return Answer(
+            text=row["text"], sources=sources, engine="cache", cached_engine=row["engine"]
+        )
 
     def put(self, question: str, answer: Answer) -> None:
         norm = normalize_question(question)
@@ -179,8 +229,8 @@ class AnswerCache:
     def _put(self, norm: str, tokens: str, answer: Answer) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO answers "
-            "(norm, text, sources_json, index_version, created_at, tokens) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "(norm, text, sources_json, index_version, created_at, tokens, engine) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 norm,
                 answer.text,
@@ -188,8 +238,11 @@ class AnswerCache:
                 index_version(self.index_db_path),
                 time.time(),
                 tokens,
+                answer.engine,
             ),
         )
+        # Before the cap, so the cap only ever evicts answers that could still be served.
+        self._sweep()
         self._conn.execute(
             "DELETE FROM answers WHERE norm NOT IN "
             "(SELECT norm FROM answers ORDER BY created_at DESC LIMIT ?)",

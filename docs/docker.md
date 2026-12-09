@@ -162,7 +162,7 @@ The bot keeps what it writes in `/state`:
 | Path | What |
 |---|---|
 | `/state/ask_cache.db` | Cached `/ask` answers |
-| `/state/ask_queries.jsonl` | The `/ask` query log. It grows without bound; trim it yourself. |
+| `/state/ask_queries.jsonl` | The `/ask` query log. At 5 MB it is renamed to `ask_queries.jsonl.1` (replacing the previous one) and started again, so it stays under about 10 MB. |
 | `/state/claude/` | The Claude CLI's own configuration and transcripts |
 
 Without a volume the bot still runs, but the cache is lost with the container.

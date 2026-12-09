@@ -164,7 +164,8 @@ In any channel the bot can see, type each command and confirm the result:
       (Archives of Nethys)** field of links and a footer like *answered via
       agent*. (First run may take a few seconds — that's normal.)
 - [ ] **Ask the exact same `/ask` question again** → it returns almost
-      instantly and the footer now says *answered via cache* (no Claude usage).
+      instantly and the footer now says *answered via cache (agent)*: served
+      from the cache, originally written by the agent engine (no Claude usage).
 - [ ] **`/lookup Grabbing`** (an AON-only trait) → confirms the AON supplement
       content is reachable through the bot.
 - [ ] **`/about`** → a reply only you can see, with what the bot is, Paizo's

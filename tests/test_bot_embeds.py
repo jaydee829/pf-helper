@@ -87,6 +87,23 @@ def test_answer_embed_fuzzy_footer():
     assert "cache" in e.footer.text and "0.83" in e.footer.text
 
 
+def test_answer_embed_cache_footer_names_the_engine_that_wrote_it():
+    exact = Answer(text="x", sources=[("n", "u")], engine="cache", cached_engine="agent")
+    assert answer_embed(exact).footer.text.startswith("answered via cache (agent) · ")
+    fuzzy = Answer(
+        text="x", sources=[("n", "u")], engine="cache", cached_engine="rag", match_score=0.83
+    )
+    assert answer_embed(fuzzy).footer.text.startswith(
+        "answered via cache (rag) · similar question (0.83) · "
+    )
+
+
+def test_answer_embed_cache_footer_without_a_recorded_engine():
+    # rows cached before the engine was recorded
+    e = answer_embed(Answer(text="x", sources=[("n", "u")], engine="cache"))
+    assert e.footer.text.startswith("answered via cache · ")
+
+
 def test_answer_embed_plain_footer_leads_with_engine():
     e = answer_embed(Answer(text="x", sources=[("n", "u")], engine="agent"))
     assert e.footer.text.startswith("answered via agent · ")
