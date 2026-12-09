@@ -194,7 +194,7 @@ class OpenAiAgentAnswerer(Answerer):
     def _run_tool(self, name: str, args: dict, sources: dict[str, str]) -> object:
         if name == "search":
             return search_payload(
-                self._retriever, sources, args.get("query", ""), args.get("category")
+                self._retriever, sources, args.get("query", ""), args.get("category"), args
             )
         if name == "get_entry":
             return get_entry_payload(

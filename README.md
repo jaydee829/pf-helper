@@ -168,8 +168,8 @@ Things to know:
   loopback binding, set the allow-list or every request is answered `421`.
 - **The index must exist on the host** (`pf-helper ingest`); the server exits at
   start if it does not. If the index becomes unusable while the server runs,
-  `search` and `get_entry` answer with a tool error that says what is wrong,
-  on both transports.
+  the tools answer with a tool error that says what is wrong, on both
+  transports.
 
 Connect Claude Code to it:
 
@@ -186,6 +186,28 @@ twice.
 ## Verify
 Ask Claude: "Using pf-helper, what does the frightened condition do?" Claude
 should call `search`/`get_entry` and answer from the indexed text.
+
+## The tools
+- `search(query, ...)` finds entries by text, best match first.
+- `list_entries(...)` lists entries by what they are, with no search text:
+  every condition, the level 3-5 fire spells, the dwarf feats of one book.
+- `get_entry(id | name)` returns one entry in full.
+
+`search` and `list_entries` take the same optional filters, and an entry has to
+meet all of those given:
+
+| Argument | Meaning |
+|---|---|
+| `category` | One category, e.g. `spell`, `feat`, `condition`. |
+| `min_level`, `max_level` | Level or spell rank, inclusive. Entries with no level are left out. |
+| `traits` | Traits the entry must have, every one, e.g. `["fire", "dwarf"]`. |
+| `source` | The book, e.g. `Player Core` (a leading "Pathfinder" is optional). |
+| `limit`, `offset` | At most 50 entries a call. The answer's `total` says how many there are; ask for the next page with `offset`. |
+
+Listings are quickest on an index built by this version or later (`pf-helper
+ingest`): it adds a database index for them. An older index works, more slowly.
+Rarity (uncommon, rare) is not a filter yet: the index does not record it for
+most entries.
 
 ## Updating content
 Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
@@ -231,8 +253,8 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 - Architecture: an offline ingestion pipeline (`pf_helper/ingest/`) cleans the
   Foundry compendium into a SQLite + FTS5 index (`pf_helper/store/`); a
   `Retriever` interface (`pf_helper/retrieval/`) serves it; `pf_helper/server.py`
-  exposes `search` and `get_entry` as MCP tools (`get_entry` takes the `id` of a
-  search hit, or a name; a name that several entries share returns the likeliest
+  exposes `search`, `list_entries` and `get_entry` as MCP tools (`get_entry`
+  takes the `id` of a search hit, or a name; a name that several entries share returns the likeliest
   one and lists the rest in `other_matches`). See
   `docs/superpowers/specs/` for the full design.
 

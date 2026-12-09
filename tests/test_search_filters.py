@@ -260,6 +260,33 @@ def test_index_built_by_an_earlier_release_takes_filters_and_lists(tmp_path):
         r.close()
 
 
+def test_filtered_search_applies_its_conditions_once_and_apart_from_the_text_match(index_path):
+    # Put in the statements that match text, a condition made SQLite start from the
+    # entries it allows and look each one up in the search table: 150 to 250 ms a
+    # statement on the live index, and a search makes half a dozen.
+    conn = db.open_index(index_path)
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        filters = Filters(min_level=3, max_level=5, traits=("fire",), source="Player Core")
+        rows, total = db.fts_search_page(conn, "how does fire work", "spell", 5, filters=filters)
+    finally:
+        conn.set_trace_callback(None)
+        conn.close()
+    assert [row["name"] for row in rows] == ["Wall of Fire", "Fireball", "Divine Immolation"]
+    assert total == 3
+    conditions = (
+        "e.category = ",
+        "e.level >= ",
+        "e.level <= ",
+        "lower(e.traits)",
+        "lower(e.source",
+    )
+    conditioned = [s for s in statements if any(c in s for c in conditions)]
+    assert len(conditioned) == 1 and "entries_fts" not in conditioned[0], conditioned
+    assert all(c in conditioned[0] for c in conditions)
+
+
 def _plans(conn: sqlite3.Connection, run: object) -> list[str]:
     """The query plan of every SELECT on ``entries`` that ``run`` makes."""
     plans: list[str] = []

@@ -199,13 +199,12 @@ class SearchHit(BaseModel):
 
 
 class SearchResults(BaseModel):
-    """One page of a search: the hits, and how many entries matched in all.
+    """One page of a search: the hits, and how many entries matched in all."""
 
-    The hits are in ``result`` because that is where a client found them when
-    `search` returned a bare list: the MCP SDK wraps a list as ``{"result":
-    [...]}``. A client written then reads this without change.
-    """
-
+    # Not in the docstring, which is sent to clients as the schema's description.
+    # The hits are in `result` because that is where a client found them when
+    # `search` returned a bare list: the MCP SDK wraps a list as {"result": [...]}.
+    # A client written then reads this without change.
     result: list[SearchHit] = Field(description="The matching entries on this page, best first")
     total: int = Field(description=_TOTAL_DESCRIPTION)
     offset: int = Field(default=0, description=_OFFSET_DESCRIPTION)

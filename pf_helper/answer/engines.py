@@ -102,7 +102,7 @@ class AgentMcpAnswerer(Answerer):
         async def do_search(args):
             # The SDK awaits these on the event loop; the index query itself is blocking.
             payload = await asyncio.to_thread(
-                search_payload, retriever, sources, args["query"], args.get("category")
+                search_payload, retriever, sources, args["query"], args.get("category"), args
             )
             return {"content": [{"type": "text", "text": json.dumps(payload)}]}
 
