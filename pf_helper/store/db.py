@@ -760,6 +760,89 @@ def _search(
     return _fetch_in_order(conn, page, columns, fts_columns, snippet_of), total
 
 
+def absent_words(conn: sqlite3.Connection, query: str) -> list[str]:
+    """Words of a query that no entry holds, in its name, its traits or its text.
+
+    Such a word finds nothing, whatever the rest of the query finds: it is a
+    slip of spelling, or it is about something the rules do not cover. A word
+    some entry does hold is never listed, however rare, so a query that is
+    spelt correctly costs one probe of the search table a word and no more.
+
+    Args:
+        conn: An open index connection.
+        query: Free text, as given to `fts_search`.
+
+    Returns:
+        The words, as the index tokenizes them, in the order the query has
+        them and each once. The words a question is built from ("how",
+        "does") are not looked at, nor is anything past the first
+        `_MAX_QUERY_WORDS` words.
+    """
+    absent: list[str] = []
+    seen: set[str] = set()
+    for word in query.split()[:_MAX_QUERY_WORDS]:
+        for token in _tokens(word):
+            if token in seen or token in _FILLER_WORDS:
+                continue
+            seen.add(token)
+            held = conn.execute(
+                "SELECT rowid FROM entries_fts WHERE entries_fts MATCH ? LIMIT 1",
+                [_phrase((token,))],
+            ).fetchone()
+            if held is None:
+                absent.append(token)
+    return absent
+
+
+def name_words(conn: sqlite3.Connection) -> dict[str, int]:
+    """Every word of an entry's name or former names, with how many entries have it.
+
+    Reads every name in the index: a third of a second on a desktop, more on a
+    small host. It is for building a vocabulary once, not for use in a query.
+
+    Args:
+        conn: An open index connection.
+
+    Returns:
+        The words, as the index tokenizes them, each with the number of
+        entries whose name or former names hold it.
+    """
+    counts: dict[str, int] = {}
+
+    def count(names: str) -> None:
+        for token in set(_tokens(names)):
+            counts[token] = counts.get(token, 0) + 1
+
+    # Each statement is answered from an index that holds the column
+    # (idx_entries_name, idx_entries_former_names), never from the rows.
+    for (name,) in conn.execute("SELECT name FROM entries"):
+        count(name)
+    if _has_column(conn, "former_names"):
+        for (former,) in conn.execute("SELECT former_names FROM entries WHERE former_names != ''"):
+            count(former)
+    return counts
+
+
+def respell(query: str, replacements: Mapping[str, str]) -> str:
+    """Replace words of a query, leaving the rest of it as it was written.
+
+    Args:
+        query: Free text.
+        replacements: The words to replace, as the index tokenizes them (see
+            `absent_words`), and what to put in place of each.
+
+    Returns:
+        The query with every occurrence of those words replaced, whatever its
+        case; punctuation, spacing and the other words are untouched.
+    """
+
+    def swap(match: re.Match[str]) -> str:
+        tokens = _tokens(match.group())
+        return replacements.get(tokens[0], match.group()) if len(tokens) == 1 else match.group()
+
+    return _TOKEN_RE.sub(swap, query)
+
+
 def _allowed(conn: sqlite3.Connection, where: _Where) -> frozenset[int] | None:
     """Rowids of the entries that meet the conditions; None when there are no conditions.
 
@@ -833,6 +916,10 @@ def _tokens(text: str) -> tuple[str, ...]:
     Lower-cased runs of letters and digits with accents removed, so that a name
     read back from the index compares equal to a query the index matched it to.
     """
+    if text.isascii():
+        # Nearly every name and query. Decomposing costs several times the rest,
+        # which shows when every name in the index is read: see `name_words`.
+        return tuple(_TOKEN_RE.findall(text.lower()))
     decomposed = unicodedata.normalize("NFD", text)
     plain = "".join(c for c in decomposed if not unicodedata.combining(c))
     return tuple(_TOKEN_RE.findall(plain.lower()))

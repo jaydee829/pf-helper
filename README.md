@@ -188,7 +188,9 @@ Ask Claude: "Using pf-helper, what does the frightened condition do?" Claude
 should call `search`/`get_entry` and answer from the indexed text.
 
 ## The tools
-- `search(query, ...)` finds entries by text, best match first.
+- `search(query, ...)` finds entries by text, best match first. A misspelt
+  word (`firebal`, `how does grappel work`) is searched as the word it most
+  likely means, and the result's `corrected_query` says what was searched.
 - `list_entries(...)` lists entries by what they are, with no search text:
   every condition, the level 3-5 fire spells, the dwarf feats of one book.
 - `get_entry(id | name)` returns one entry in full.

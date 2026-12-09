@@ -174,6 +174,13 @@ _TOTAL_DESCRIPTION = (
     "returned here, there are more: call again with a larger `offset`."
 )
 _OFFSET_DESCRIPTION = "How many matching entries come before the first one returned here"
+_CORRECTED_QUERY_DESCRIPTION = (
+    "Set only when a word of the query is in no entry at all and was taken for a "
+    "misspelling: the query that was searched instead, with that word replaced by "
+    "the closest word of an entry's name ('fireball' for 'firebal'). `result` and "
+    "`total` are for this query, not the one sent; tell the user what was searched "
+    "for. null when the query was searched as sent."
+)
 
 
 class SearchHit(BaseModel):
@@ -208,6 +215,7 @@ class SearchResults(BaseModel):
     result: list[SearchHit] = Field(description="The matching entries on this page, best first")
     total: int = Field(description=_TOTAL_DESCRIPTION)
     offset: int = Field(default=0, description=_OFFSET_DESCRIPTION)
+    corrected_query: str | None = Field(default=None, description=_CORRECTED_QUERY_DESCRIPTION)
 
 
 class EntrySummary(BaseModel):
