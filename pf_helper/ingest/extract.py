@@ -15,6 +15,7 @@ import html
 import re
 from collections.abc import Mapping, Sequence
 
+from pf_helper.ingest.action_costs import casting_time
 from pf_helper.ingest.clean import clean_text
 from pf_helper.ingest.statblock import format_trait
 
@@ -352,10 +353,11 @@ def _spell(s: Mapping) -> tuple[tuple[str, str], ...]:
             area_str = f"{area['value']}-foot {area.get('type') or ''}".strip()
     traditions = _g(s, "traits", "traditions")
     trad_str = ", ".join(traditions) if isinstance(traditions, list) and traditions else None
+    cast = _g(s, "time", "value")
     return _pairs(
         ("Rank", _g(s, "level", "value")),
         ("Traditions", trad_str),
-        ("Cast", _g(s, "time", "value")),
+        ("Cast", casting_time(cast) if isinstance(cast, str) else cast),
         ("Range", _g(s, "range", "value")),
         ("Area", area_str),
         ("Targets", _g(s, "target", "value")),

@@ -1,7 +1,7 @@
 import pytest
 
 from pf_helper.ingest import statblock
-from pf_helper.ingest.action_costs import ACTION_COSTS, ACTIVITIES, glyph_cost
+from pf_helper.ingest.action_costs import ACTION_COSTS, ACTIVITIES, casting_time, glyph_cost
 
 
 # Every form found in the compendium, most common first (10,025 in all).
@@ -47,3 +47,26 @@ def test_statblock_and_glyphs_share_one_way_of_writing_a_cost():
     assert glyph_cost("2") == ACTION_COSTS[2]
     assert glyph_cost("r") == ACTIVITIES["reaction"]
     assert glyph_cost("f") == ACTIVITIES["free"]
+
+
+# Every form of a spell's casting time in the compendium that is a cost, and
+# the kinds that are a length of time (#102).
+@pytest.mark.parametrize(
+    ("time", "written"),
+    [
+        ("2", "[Two Actions]"),
+        ("1", "[Single Action]"),
+        ("3", "[Three Actions]"),
+        ("reaction", "[Reaction]"),
+        ("Reaction", "[Reaction]"),
+        ("free", "[Free Action]"),
+        ("1 to 3", "[Single Action to Three Actions]"),
+        ("1 or 2", "[Single Action or Two Actions]"),
+        ("2 to 2 rounds", "[Two Actions] to 2 rounds"),
+        ("1 minute", "1 minute"),
+        ("10 minutes", "10 minutes"),
+        ("1 day", "1 day"),
+    ],
+)
+def test_casting_time_is_written_as_a_cost_when_it_is_one(time, written):
+    assert casting_time(time) == written

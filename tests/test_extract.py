@@ -31,6 +31,7 @@ def test_spell_stats():
     }
     stats = dict(extract_stats("spell", system))
     assert stats["Rank"] == "3"
+    assert stats["Cast"] == "[Two Actions]"  # not a bare "2" (#102)
     assert stats["Traditions"] == "arcane, occult"
     assert stats["Area"] == "20-foot burst"
     assert stats["Range"] == "30 feet"
