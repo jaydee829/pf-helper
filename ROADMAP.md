@@ -113,9 +113,10 @@ PR #8 has landed, so the answer-service items are unblocked.
 | #29 | ✅ Done (PR #57). Bot: shared retriever/cache/engines, close connections, `asyncio.to_thread` for SQLite |
 | #30 | ✅ Done (PR #57). Rate-limit `/ask`; restrict `fresh:True` (protects operator quota, principle 5) |
 | #31 | ✅ Done (PR #57). Bot error handling: tree-level handler, guild-id validation, operator-vs-user error wording |
-| #34 | Fix guild/global command-sync duplicates |
-| #35 | Answer-cache sweep, engine provenance, query-log rotation |
-| #36 | Prompt-injection delimiters + "no sources" warning on ungrounded answers |
+| #34 | ✅ Done (PR #93). Fix guild/global command-sync duplicates |
+| #35 | ✅ Done (PR #94). Answer-cache sweep, engine provenance, query-log rotation |
+| #36 | ✅ Done (PR #95). Prompt-injection delimiters + "no sources" warning on ungrounded answers |
+| #90 | ✅ Done (PR #95). `/ask` engines receive the stat header; per-entry cut raised from 1,500 to 8,000 characters |
 
 **Exit criteria:** a public-guild bot survives concurrent spam without blocking
 the event loop, leaking connections, exceeding embed limits, or letting one
