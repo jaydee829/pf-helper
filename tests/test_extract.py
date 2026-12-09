@@ -357,6 +357,42 @@ def test_hazard_hit_points_state_the_broken_threshold():
     assert hp(1) == "1"
 
 
+def test_hazard_note_that_gives_the_broken_threshold_is_not_second_guessed():
+    # 45 hazards state it themselves, and not always as half: thieves-lament.json
+    # (58 Hit Points, "BT 36"), and a note that goes on to another part of the trap.
+    def hp(points: int, details: str) -> str:
+        system = {"attributes": {"hp": {"details": details, "max": points, "value": points}}}
+        return dict(extract_stats("hazard", system))["HP"]
+
+    assert hp(58, "BT 36") == "58 (BT 36)"
+    assert hp(60, "(BT 30) to destroy the seal and disable the trap") == (
+        "60 (BT 30) to destroy the seal and disable the trap"
+    )
+    assert hp(56, "Furnace BT 28, Vent Hardness 10, Vent HP 18 (BT 9)") == (
+        "56 (Furnace BT 28, Vent Hardness 10, Vent HP 18 (BT 9))"
+    )
+
+
+def test_creature_stored_with_an_elite_or_weak_adjustment_says_so():
+    # blood-lords-bestiary/book-2-graveclaw/mummy-valet.json: the numbers in
+    # the document are the mummy guardian's; Foundry adds the adjustment in play.
+    system = {
+        "attributes": {"adjustment": "elite", "ac": {"value": 23}, "hp": {"max": 110}},
+        "details": {"level": {"value": 6}},
+    }
+    assert extract_stats("creature", system) == (
+        ("Level", "6"),
+        ("Adjustment", "elite (not applied: these are the statistics before it)"),
+        ("AC", "23"),
+        ("HP", "110"),
+    )
+    system["attributes"]["adjustment"] = "weak"
+    assert dict(extract_stats("creature", system))["Adjustment"].startswith("weak (not applied")
+    for absent in (None, "", "other", 3):
+        system["attributes"]["adjustment"] = absent
+        assert "Adjustment" not in dict(extract_stats("creature", system))
+
+
 def test_creature_shield_is_listed_with_its_hardness_and_hit_points():
     # pathfinder-npc-core/courtier/knight.json. A shield whose current Hit
     # Points are not its maximum (deific-champion-of-iomedae.json: 84 of 20)

@@ -489,6 +489,12 @@ def test_action_glyph_in_a_translation_and_in_an_embedded_document_is_written_ou
     )
 
 
+def test_the_older_class_name_for_the_action_font_is_read_too():
+    # equipment/dream-lens.json: 57 glyphs are still marked up as `pf2-icon`.
+    html = '<p><strong>Activate</strong> <span class="pf2-icon">3</span> envision, Interact</p>'
+    assert clean_text(html) == "Activate [Three Actions] envision, Interact"
+
+
 def test_span_that_is_not_a_readable_action_glyph_keeps_its_text():
     # feats: a skill named inside a span that only carries the glyph as data.
     html = (

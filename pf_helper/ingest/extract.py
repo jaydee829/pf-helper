@@ -312,8 +312,18 @@ def _creature(s: Mapping, items: Sequence[object] = ()) -> tuple[tuple[str, str]
         hp = _g(s, "attributes", "hp", "value")
     # The order of a statblock, except that the lists that can run long come
     # last: a reader that shows only so many fields then drops those, not AC.
+    adjustment = _g(s, "attributes", "adjustment")
     return _pairs(
         ("Level", _g(s, "details", "level", "value")),
+        # Foundry stores an elite or weak creature as the creature it is made
+        # from and applies the adjustment in play, so every number here and in
+        # the entry's text is the unadjusted one.
+        (
+            "Adjustment",
+            f"{adjustment} (not applied: these are the statistics before it)"
+            if adjustment in ("elite", "weak")
+            else None,
+        ),
         ("Size", _g(s, "traits", "size", "value")),
         ("Perception", _format_perception(_g(s, "perception"))),
         (
@@ -610,6 +620,16 @@ def _format_stealth(s: Mapping) -> str | None:
     return f"{stealth} {note}" if note.startswith("(") else f"{stealth} ({note})"
 
 
+def _states_threshold(note: str) -> bool:
+    """Whether a hazard's Hit Point note gives the Broken Threshold of those Hit Points.
+
+    Some do, and not always as half ("BT 36" of 58). A threshold that follows
+    other Hit Points in the note belongs to those: "Spout HP 32 (BT 16)".
+    """
+    stated, other = note.find("BT"), note.find("HP")
+    return stated >= 0 and (other < 0 or stated < other)
+
+
 def _format_hazard_hp(hp: object, details: object) -> object:
     """`56 (BT 28) to destroy the control panel`: Hit Points as a hazard prints them.
 
@@ -620,9 +640,11 @@ def _format_hazard_hp(hp: object, details: object) -> object:
     if not hp:
         return None
     note = _note(details)
-    # One Hit Point cannot be halved, and a note that gives a threshold for
-    # these very Hit Points is not to be said twice.
-    if not isinstance(hp, int) or hp < 2 or (note and note.startswith("BT")):
+    if note and _states_threshold(note):
+        # "(BT 30) to destroy the seal" already reads as the rest of the line.
+        return f"{hp} {note}" if note.startswith("(BT") else _with_note(hp, details)
+    # One Hit Point cannot be halved.
+    if not isinstance(hp, int) or hp < 2:
         return _with_note(hp, details)
     text = f"{hp} (BT {hp // 2})"
     if note is None:

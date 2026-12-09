@@ -695,8 +695,10 @@ def _normalize_ws(text: str) -> str:
 
 
 # An element set in Foundry's action font: its text is the symbol to draw.
+# `pf2-icon` is the class the font went by before `action-glyph`.
 _ACTION_GLYPH = re.compile(
-    r"""<span\s[^>]*\bclass\s*=\s*["'][^"']*\baction-glyph\b[^"']*["'][^>]*>([^<]*)</span>""",
+    r"""<span\s[^>]*\bclass\s*=\s*["'][^"']*\b(?:action-glyph|pf2-icon)\b[^"']*["'][^>]*>"""
+    r"""([^<]*)</span>""",
     re.IGNORECASE,
 )
 # What a written-out cost may stand directly against, before it and after it.
