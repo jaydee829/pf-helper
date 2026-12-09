@@ -689,35 +689,35 @@ async def _remove_guild_copies(tree: app_commands.CommandTree) -> None:
     options added since and nothing says why.
 
     Nothing here stops the bot: the global commands are already registered, and a
-    guild that cannot be read is logged and left.
+    guild that refuses is logged and left. It costs one request for the guilds and
+    one per guild at each start, which suits a bot in a handful of servers.
 
     Args:
         tree: The bot's command tree, holding no guild commands of its own.
     """
     try:
         async for guild in tree.client.fetch_guilds(limit=None, with_counts=False):
-            old = await _guild_commands(tree, guild)
-            if old:
-                # The tree holds nothing for the guild, so this sync sends an empty list.
-                await tree.sync(guild=guild)
-                _log.info(
-                    "removed old guild commands from guild %s: %s",
-                    guild.id,
-                    ", ".join(sorted(c.name for c in old)),
-                )
+            await _remove_guild_copy(tree, guild)
     except discord.HTTPException as exc:
         _log.warning("could not look for old guild commands: %s", exc)
 
 
-async def _guild_commands(
-    tree: app_commands.CommandTree, guild: discord.abc.Snowflake
-) -> list[app_commands.AppCommand]:
-    """The commands Discord holds for one guild, or none if it will not say."""
+async def _remove_guild_copy(tree: app_commands.CommandTree, guild: discord.abc.Snowflake) -> None:
+    """Remove one guild's own commands, if it has any; a refusal is logged and left."""
     try:
-        return await tree.fetch_commands(guild=guild)
+        old = await tree.fetch_commands(guild=guild)
+        if not old:
+            return
+        # The tree holds nothing for the guild, so this sync sends an empty list.
+        await tree.sync(guild=guild)
     except discord.HTTPException as exc:
-        _log.warning("could not read the old guild commands of guild %s: %s", guild.id, exc)
-        return []
+        _log.warning("could not remove the old guild commands of guild %s: %s", guild.id, exc)
+        return
+    _log.info(
+        "removed old guild commands from guild %s: %s",
+        guild.id,
+        ", ".join(sorted(c.name for c in old)),
+    )
 
 
 async def _sync_commands(tree: app_commands.CommandTree, guild_id: int | None) -> None:
