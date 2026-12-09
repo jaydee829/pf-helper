@@ -15,9 +15,20 @@ from pf_helper.store import db
 _EXCERPT_LEN = 240
 
 
-def _excerpt(text: str) -> str:
+def _excerpt(text: str, snippet: str | None = None) -> str:
+    """One line to show for a hit: where the query matched, else how the text starts.
+
+    Args:
+        text: The entry's whole text.
+        snippet: The part of it the search matched, as `db.fts_search` cut it,
+            or None when the entry was found by its name or traits alone.
+    """
+    if snippet:
+        return " ".join(snippet.split())
     text = " ".join(text.split())
-    return text if len(text) <= _EXCERPT_LEN else text[:_EXCERPT_LEN].rstrip() + "..."
+    if len(text) <= _EXCERPT_LEN:
+        return text
+    return text[:_EXCERPT_LEN].rstrip() + db.SNIPPET_ELLIPSIS
 
 
 class Fts5Retriever(Retriever):
@@ -56,7 +67,7 @@ class Fts5Retriever(Retriever):
                 name=row["name"],
                 category=row["category"],
                 level=row["level"],
-                excerpt=_excerpt(row["text"]),
+                excerpt=_excerpt(row["text"], row["snippet"]),
                 source_url=row["source_url"],
                 license=db.row_license(row),
                 former_names=db.row_former_names(row),

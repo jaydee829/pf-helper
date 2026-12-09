@@ -130,7 +130,7 @@ the Phase 4 planning features build on.
 
 | Issue | Summary |
 |---|---|
-| #13 | FTS quality: bm25 name weighting, `snippet()` excerpts, AND-first matching, drop `raw_json` from hits |
+| #13 | ✅ Done (PRs #71, #98). FTS quality: bm25 name weighting, `snippet()` excerpts, AND-first matching, drop `raw_json` from hits; the entry a question names ranks first |
 | #14 | Structured filters (level/traits/rarity/source), traits in hits, pagination, browse tool |
 | #32 | ✅ Done (PR #97). Discord: category choices + name autocomplete |
 | #33 | ✅ Done (PR #97). Discord: paginate long entries/answers (wire up or remove `split_message`) |

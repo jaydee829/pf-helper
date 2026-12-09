@@ -61,11 +61,22 @@ def test_get_by_name_is_case_insensitive(tmp_path):
     assert db.get_by_name(conn, "frightened") is not None  # COLLATE NOCASE
 
 
-def test_to_match_query_edge_cases():
-    assert db._to_match_query("") == '""'
-    assert db._to_match_query('"') == '""'  # quote-only stripped to empty
-    assert db._to_match_query("fire damage") == '"fire" OR "damage"'
-    assert db._to_match_query('fire"damage') == '"fire" OR "damage"'  # embedded quote split
+@pytest.mark.parametrize(
+    "query", ['status "penalty"', "status-penalty", 'status"penalty', "STATUS penalty?", "^status*"]
+)
+def test_fts_search_reads_a_query_as_words_whatever_its_punctuation(tmp_path, query):
+    conn = db.connect(tmp_path / "t.db")
+    db.create_schema(conn)
+    db.insert_entries(conn, [_entry(), _entry(id="spell:x", name="Fear", text="Dread.")])
+    assert [h["name"] for h in db.fts_search(conn, query)] == ["Frightened"]
+
+
+@pytest.mark.parametrize("query", ["", '"', " ?! "])
+def test_fts_search_with_no_words_finds_nothing(tmp_path, query):
+    conn = db.connect(tmp_path / "t.db")
+    db.create_schema(conn)
+    db.insert_entries(conn, [_entry()])
+    assert db.fts_search(conn, query) == []
 
 
 def test_source_url_roundtrips(tmp_path):
