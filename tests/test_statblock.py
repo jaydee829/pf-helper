@@ -152,10 +152,9 @@ def test_glossary_ability_is_named_and_keeps_only_what_is_particular_to_the_crea
 
 
 def test_glossary_ability_that_is_not_an_entry_keeps_its_rule():
-    assert (
-        "Knockdown [Single Action]\nThe monster can knock its target prone."
-        in creature_text(WOLF, clean).split("\n\n")
-    )
+    assert "Knockdown [Single Action]\nThe monster can knock its target prone." in creature_text(
+        WOLF, clean
+    ).split("\n\n")
 
 
 def test_ability_paragraphs_stay_together_under_its_name():

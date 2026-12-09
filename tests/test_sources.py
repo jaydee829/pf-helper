@@ -808,11 +808,11 @@ def test_creature_text_is_its_notes_and_what_its_items_say_it_can_do(tmp_path):
     # Grab is an entry of its own (the glossary pack has it), so the octopus
     # names it; nothing else in the index has the golem's rule, so that stays.
     assert octopus.text == (
-        "Giant octopuses are crafty hunters.\n\n"
         "Melee [Single Action] Arm +18 (agile, reach 15 feet), "
         "Damage 2d8+7 bludgeoning plus Grab\n\n"
         "Grab [Single Action]\n\n"
-        "Antimagic\nharmed by cold\nA golem is immune to spells and magical abilities."
+        "Antimagic\nharmed by cold\nA golem is immune to spells and magical abilities.\n\n"
+        "Giant octopuses are crafty hunters."
     )
     assert dict(octopus.stats)["Skills"] == "Athletics +20, Ocean Lore +12"
     assert source.no_description == {}
