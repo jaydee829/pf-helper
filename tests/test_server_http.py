@@ -81,7 +81,7 @@ def test_initialize_list_and_search_end_to_end(index):
         assert note.status_code == 202
 
         tools = client.post("/mcp", json=_rpc("tools/list", id=2)).json()["result"]["tools"]
-        assert {t["name"] for t in tools} == {"search", "get_entry"}
+        assert {t["name"] for t in tools} == {"search", "get_entry", "list_entries"}
 
         found = client.post(
             "/mcp",

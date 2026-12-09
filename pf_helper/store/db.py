@@ -7,14 +7,23 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from importlib import resources
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote
 
 from pydantic import ValidationError
 
-from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Category, Entry, RemasteredIn
+from pf_helper.models import (
+    LICENSE_OGL,
+    LICENSE_ORC,
+    NO_FILTERS,
+    Category,
+    Entry,
+    Filters,
+    RemasteredIn,
+)
 
 # Columns the read path selects by name. An index built before one of these was
 # added opens cleanly and then fails on the first query, so it is checked up front.
@@ -480,8 +489,120 @@ def row_remastered_in(row: sqlite3.Row) -> RemasteredIn | None:
         return None
 
 
+class _Where(NamedTuple):
+    """Conditions on the ``entries`` table, aliased ``e``, ready to add to a WHERE clause.
+
+    Attributes:
+        sql: Empty, or `` AND ...`` for each condition.
+        params: The values the conditions bind, in order.
+    """
+
+    sql: str
+    params: tuple[object, ...]
+
+
+# Foundry names a book "Pathfinder Player Core" and AON "Player Core". Someone
+# asking for either means both.
+_BOOK_PREFIX = "pathfinder "
+
+
+def _conditions(category: str | None, filters: Filters) -> _Where:
+    """Turn a category and filters into SQL over the columns every index has.
+
+    Only ``category``, ``level``, ``name``, ``traits`` and ``source_book`` are
+    read, which is what lets `idx_entries_browse` answer a listing on its own.
+    """
+    clauses: list[str] = []
+    params: list[object] = []
+    if category:
+        clauses.append("e.category = ?")
+        params.append(category)
+    # A comparison with NULL is never true, so a bound leaves out entries with no level.
+    if filters.min_level is not None:
+        clauses.append("e.level >= ?")
+        params.append(filters.min_level)
+    if filters.max_level is not None:
+        clauses.append("e.level <= ?")
+        params.append(filters.max_level)
+    for trait in filters.traits:
+        wanted = trait.strip().lower()
+        if wanted:
+            # Fenced with the separator so that "fire" is not found in "firearm".
+            # Lower-cased because the sources differ: Foundry has "fire", AON "Fire".
+            clauses.append("instr(',' || lower(e.traits) || ',', ',' || ? || ',') > 0")
+            params.append(wanted)
+    book = (filters.source or "").strip().lower().removeprefix(_BOOK_PREFIX).strip()
+    if book:
+        clauses.append(f"lower(e.source_book) IN (?, '{_BOOK_PREFIX}' || ?)")
+        params += [book, book]
+    return _Where("".join(f" AND {clause}" for clause in clauses), tuple(params))
+
+
+def list_entries(
+    conn: sqlite3.Connection,
+    category: str | None = None,
+    limit: int = 50,
+    *,
+    offset: int = 0,
+    filters: Filters = NO_FILTERS,
+) -> list[sqlite3.Row]:
+    """List the entries of a category, or that meet the filters, in a fixed order.
+
+    Args:
+        conn: An open index connection.
+        category: Restrict the listing to one category.
+        limit: The most rows to return.
+        offset: How many rows to skip.
+        filters: Conditions every entry has to meet.
+
+    Returns:
+        Entry rows by level (entries with none first), then by name, then in
+        the order they were indexed. They have what a listing shows (id, name,
+        category, level, traits, source_book, source_url, and license where
+        the index has it) and none of the text.
+    """
+    if limit <= 0:
+        return []
+    where = _conditions(category, filters)
+    # Rowids first, from columns that are all in idx_entries_browse. Selecting
+    # the rows here would make SQLite read each candidate from the table, text
+    # and source JSON included, only to drop most of them.
+    rowids = [
+        row["rowid"]
+        for row in conn.execute(
+            f"SELECT e.rowid AS rowid FROM entries e WHERE 1 = 1{where.sql} "
+            "ORDER BY e.level, e.name COLLATE NOCASE, e.rowid LIMIT ? OFFSET ?",
+            [*where.params, limit, max(offset, 0)],
+        )
+    ]
+    columns = [c for c in _columns(conn, "entries") if c in _LISTED_COLUMNS]
+    return _fetch_in_order(conn, rowids, columns)
+
+
+_LISTED_COLUMNS = frozenset(
+    {"id", "name", "category", "level", "traits", "source_book", "source_url", "license"}
+)
+
+
+def count_entries(
+    conn: sqlite3.Connection, category: str | None = None, *, filters: Filters = NO_FILTERS
+) -> int:
+    """Count the entries `list_entries` would list for the same category and filters."""
+    where = _conditions(category, filters)
+    (count,) = conn.execute(
+        f"SELECT count(*) FROM entries e WHERE 1 = 1{where.sql}", where.params
+    ).fetchone()
+    return count
+
+
 def fts_search(
-    conn: sqlite3.Connection, query: str, category: str | None = None, limit: int = 20
+    conn: sqlite3.Connection,
+    query: str,
+    category: str | None = None,
+    limit: int = 20,
+    *,
+    offset: int = 0,
+    filters: Filters = NO_FILTERS,
 ) -> list[sqlite3.Row]:
     """Search the index, putting the entries the query names before those that mention it.
 
@@ -519,6 +640,9 @@ def fts_search(
         query: Free text; it is never parsed as FTS5 syntax.
         category: Restrict the search to one category.
         limit: The most rows to return.
+        offset: How many of the best rows to skip.
+        filters: Conditions every row has to meet. They apply to every group
+            above: an entry the query names is left out like any other.
 
     Returns:
         Entry rows, best first, with every column except ``raw_json``, and a
@@ -528,6 +652,59 @@ def fts_search(
     """
     if limit <= 0:
         return []
+    rows, _ = _search(conn, query, category, limit, offset, filters, counted=False)
+    return rows
+
+
+def fts_search_page(
+    conn: sqlite3.Connection,
+    query: str,
+    category: str | None = None,
+    limit: int = 20,
+    *,
+    offset: int = 0,
+    filters: Filters = NO_FILTERS,
+) -> tuple[list[sqlite3.Row], int]:
+    """Search as `fts_search` does, and say how many entries match in all.
+
+    Args:
+        conn: An open index connection.
+        query: Free text; it is never parsed as FTS5 syntax.
+        category: Restrict the search to one category.
+        limit: The most rows to return.
+        offset: How many of the best rows to skip.
+        filters: Conditions every row has to meet.
+
+    Returns:
+        The rows `fts_search` returns for the same arguments, and the number
+        of entries it would return in all with no limit and no offset.
+    """
+    rows, total = _search(conn, query, category, limit, offset, filters, counted=True)
+    return rows, total
+
+
+def _search(
+    conn: sqlite3.Connection,
+    query: str,
+    category: str | None,
+    limit: int,
+    offset: int,
+    filters: Filters,
+    *,
+    counted: bool,
+) -> tuple[list[sqlite3.Row], int]:
+    """The search behind `fts_search` and `fts_search_page`.
+
+    Returns:
+        The rows, and the number of entries that match, which is 0 unless
+        ``counted``: a search that only wants its rows does not pay for it.
+    """
+    offset = max(offset, 0)
+    # Rows wanted from the top of the ranking, to cut the page from its end.
+    wanted = offset + max(limit, 0)
+    allowed = _allowed(conn, _conditions(category, filters))
+    if allowed is not None and not allowed:
+        return [], 0
     entry_columns = _columns(conn, "entries")
     fts_columns = _columns(conn, "entries_fts")
     # An index built before former names were searchable has no such FTS column,
@@ -538,34 +715,78 @@ def fts_search(
 
     words = [word for word in map(_tokens, query.split()) if word]
     if not words:
-        return []
+        return [], 0
     tokens = tuple(itertools.chain.from_iterable(words))
     # Every word of a query may be filler ("what is it"); then they are all there is.
     topical = [word for word in words if not _is_filler(word)] or words
     phrases = [_phrase(word) for word in topical]
 
     any_word = " OR ".join(phrases)
-    names = (category, entry_columns, name_columns)
+    every_name_word = (
+        f"{{{' '.join(name_columns)}}} : ({' AND '.join(_phrase((t,)) for t in tokens)})"
+    )
+    names = (allowed, entry_columns, name_columns)
 
     named, starting = _named_by_query(conn, tokens, *names)
     ranked = [*named, *starting]
 
     def by_text(match: str) -> None:
-        if len(ranked) < limit:
-            _extend(ranked, _by_relevance(conn, match, category, limit + len(ranked)))
+        if len(ranked) < wanted:
+            _extend(ranked, _by_relevance(conn, match, allowed, wanted + len(ranked)))
 
-    by_text(f"{{{' '.join(name_columns)}}} : ({' AND '.join(_phrase((t,)) for t in tokens)})")
+    by_text(every_name_word)
     if len(words) > 1:
         # A query that is itself a name is a lookup, and what it found leads. The
         # names of its separate words ("Magic" for "magic missile") would only
         # push down the entries that mention what was looked up.
-        if not named and len(ranked) < limit:
+        if not named and len(ranked) < wanted:
             _extend(ranked, _named_within_query(conn, words, any_word, *names))
         by_text(_phrase(tokens))
         by_text(" AND ".join(phrases))
     by_text(any_word)
+
+    total = 0
+    if counted:
+        # Short of what was asked for, the ranking above is everything there is.
+        # Otherwise it stopped early, and the entries are counted instead: every
+        # group above holds either any word of the query or all of them in a name.
+        total = len(ranked)
+        if total >= wanted:
+            total = _count(conn, f"({any_word}) OR ({every_name_word})", allowed)
+    page = ranked[offset:wanted]
+    # raw_json is several KB a row and no caller of a search shows it.
+    columns = [c for c in entry_columns if c != "raw_json"]
     snippet_of = f"text : ({any_word})" if "text" in fts_columns else None
-    return _fetch_in_order(conn, ranked[:limit], entry_columns, fts_columns, snippet_of)
+    return _fetch_in_order(conn, page, columns, fts_columns, snippet_of), total
+
+
+def _allowed(conn: sqlite3.Connection, where: _Where) -> frozenset[int] | None:
+    """Rowids of the entries that meet the conditions; None when there are no conditions.
+
+    A search asks the search table half a dozen questions. Joined to
+    ``entries`` to apply the conditions, each of them either reads a row of
+    that table for every entry the words match, or, when SQLite judges the
+    conditions the narrower side, looks every entry they allow up in the
+    search table one by one: 150 to 250 ms a statement on the live index. So
+    the conditions are applied once, here, from an index (`idx_entries_browse`
+    where the index has it), and each question is then put to the search table
+    alone and its answers checked against this set.
+    """
+    if not where.sql:
+        return None
+    rows = conn.execute(f"SELECT e.rowid FROM entries e WHERE 1 = 1{where.sql}", where.params)
+    return frozenset(rowid for (rowid,) in rows)
+
+
+def _count(conn: sqlite3.Connection, match: str, allowed: frozenset[int] | None) -> int:
+    """How many entries match an FTS5 expression, of those allowed."""
+    if allowed is None:
+        (count,) = conn.execute(
+            "SELECT count(*) FROM entries_fts WHERE entries_fts MATCH ?", [match]
+        ).fetchone()
+        return count
+    rows = conn.execute("SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?", [match])
+    return len(allowed.intersection(rowid for (rowid,) in rows))
 
 
 # bm25 weights in the order the FTS columns are declared: name, category (not
@@ -642,7 +863,7 @@ def _extend(ranked: list[int], rowids: Iterable[int]) -> None:
 def _name_candidates(
     conn: sqlite3.Connection,
     phrases: list[str],
-    category: str | None,
+    allowed: frozenset[int] | None,
     entry_columns: list[str],
     name_columns: list[str],
     *,
@@ -657,7 +878,7 @@ def _name_candidates(
     Args:
         conn: An open index connection.
         phrases: FTS5 phrases, as `_phrase` makes them.
-        category: Restrict the candidates to one category.
+        allowed: Rowids a candidate must be among; None for any.
         entry_columns: Columns of the ``entries`` table.
         name_columns: FTS columns that hold names.
         scored: Whether to work out each row's text relevance to the phrases.
@@ -686,18 +907,16 @@ def _name_candidates(
         "FROM entries_fts JOIN entries e ON e.rowid = entries_fts.rowid "
         "WHERE entries_fts MATCH ?"
     )
-    params: list[object] = [match]
-    if category:
-        sql += " AND e.category = ?"
-        params.append(category)
-    for row in conn.execute(sql, params):
+    for row in conn.execute(sql, [match]):
+        if allowed is not None and row["rowid"] not in allowed:
+            continue
         yield row, _tokens(row["name"]), [_tokens(n) for n in row_former_names(row)]
 
 
 def _named_by_query(
     conn: sqlite3.Connection,
     tokens: tuple[str, ...],
-    category: str | None,
+    allowed: frozenset[int] | None,
     entry_columns: list[str],
     name_columns: list[str],
 ) -> tuple[list[int], list[int]]:
@@ -710,7 +929,7 @@ def _named_by_query(
     named: list[tuple[tuple[float, ...], int]] = []
     starting: list[tuple[tuple[float, ...], int]] = []
     candidates = _name_candidates(
-        conn, [_phrase(tokens)], category, entry_columns, name_columns, scored=True
+        conn, [_phrase(tokens)], allowed, entry_columns, name_columns, scored=True
     )
     for row, own, formers in candidates:
         if own == tokens or tokens in formers:
@@ -727,7 +946,7 @@ def _named_within_query(
     conn: sqlite3.Connection,
     words: list[tuple[str, ...]],
     any_word: str,
-    category: str | None,
+    allowed: frozenset[int] | None,
     entry_columns: list[str],
     name_columns: list[str],
 ) -> list[int]:
@@ -744,7 +963,7 @@ def _named_within_query(
         words: The query, as the tokens of each of its words.
         any_word: The FTS5 expression for any word of the query, against which
             names of the same length are ranked.
-        category: Restrict the search to one category.
+        allowed: Rowids an entry must be among; None for any.
         entry_columns: Columns of the ``entries`` table.
         name_columns: FTS columns that hold names.
 
@@ -774,7 +993,7 @@ def _named_within_query(
     candidates = _name_candidates(
         conn,
         [_phrase(run) for run in sorted(runs)],
-        category,
+        allowed,
         entry_columns,
         name_columns,
         scored=False,
@@ -826,37 +1045,44 @@ def _scores(conn: sqlite3.Connection, match: str, rowids: list[int]) -> dict[int
 
 
 def _by_relevance(
-    conn: sqlite3.Connection, match: str, category: str | None, limit: int
+    conn: sqlite3.Connection, match: str, allowed: frozenset[int] | None, limit: int
 ) -> list[int]:
-    """Rowids matching an FTS5 expression, most relevant first."""
-    sql = f"SELECT entries_fts.rowid AS rowid, {_BM25} AS score FROM entries_fts "
-    params: list[object] = [match]
-    if category:
-        # The FTS table does not index category; the content table does.
-        sql += (
-            "JOIN entries e ON e.rowid = entries_fts.rowid "
-            "WHERE entries_fts MATCH ? AND e.category = ? "
-        )
-        params.append(category)
-    else:
-        sql += "WHERE entries_fts MATCH ? "
-    sql += "ORDER BY score, entries_fts.rowid LIMIT ?"
-    params.append(limit)
-    return [row["rowid"] for row in conn.execute(sql, params)]
+    """Rowids matching an FTS5 expression, of those allowed, most relevant first."""
+    sql = (
+        f"SELECT rowid, {_BM25} AS score FROM entries_fts "
+        "WHERE entries_fts MATCH ? ORDER BY score, rowid"
+    )
+    if allowed is None:
+        return [row["rowid"] for row in conn.execute(f"{sql} LIMIT ?", [match, limit])]
+    # No LIMIT in the statement: it would count rows that are then dropped.
+    ranked = (row["rowid"] for row in conn.execute(sql, [match]))
+    return list(itertools.islice((rowid for rowid in ranked if rowid in allowed), limit))
 
 
 def _fetch_in_order(
     conn: sqlite3.Connection,
     rowids: list[int],
     entry_columns: list[str],
-    fts_columns: list[str],
-    snippet_of: str | None,
+    fts_columns: Sequence[str] = (),
+    snippet_of: str | None = None,
 ) -> list[sqlite3.Row]:
-    """Load the rows found, each with the snippet of its text that ``snippet_of`` matches."""
+    """Load the rows found, in the order found.
+
+    Args:
+        conn: An open index connection.
+        rowids: The rows to load, in the order to return them.
+        entry_columns: The columns to load.
+        fts_columns: Columns of the search table, when a snippet is wanted.
+        snippet_of: The FTS5 expression to cut each row's ``snippet`` around;
+            None for no snippet.
+
+    Returns:
+        The rows, each with a ``snippet`` column that is None when no snippet
+        was asked for or the row's text does not match the expression.
+    """
     if not rowids:
         return []
-    # raw_json is several KB a row and no caller of a search shows it.
-    columns = ", ".join(f"e.{c} AS {c}" for c in entry_columns if c != "raw_json")
+    columns = ", ".join(f"e.{c} AS {c}" for c in entry_columns)
     marks = ", ".join("?" * len(rowids))
     params: list[object] = list(rowids)
     snippet = "NULL"

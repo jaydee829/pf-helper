@@ -7,7 +7,14 @@ from pf_helper.answer.tools import (
     retrieve_details,
     search_payload,
 )
-from pf_helper.models import EntryDetail, EntryRef, SearchHit
+from pf_helper.models import (
+    NO_FILTERS,
+    EntryDetail,
+    EntryRef,
+    Filters,
+    SearchHit,
+    SearchResults,
+)
 
 
 class FakeRetriever:
@@ -182,3 +189,97 @@ def test_get_entry_payload_carries_the_stat_header_level_and_traits():
     assert payload["level"] == -1
     assert payload["traits"] == ["goblin", "humanoid"]
     assert payload["text"] == "Melee dogslicer +7"
+
+
+class FilteringRetriever(FakeRetriever):
+    """Records the filtered search a payload asks for."""
+
+    def search_page(self, query, category, limit, *, offset=0, filters=NO_FILTERS):
+        self.calls.append(("search_page", query, category, limit, offset, filters))
+        return SearchResults(result=self._hits, total=len(self._hits))
+
+
+def _fireball_hit() -> SearchHit:
+    return SearchHit(
+        id="spell:fireball",
+        name="Fireball",
+        category="spell",
+        level=3,
+        traits=["concentrate", "fire"],
+        excerpt="f",
+        source_url="https://x/Fireball",
+    )
+
+
+def test_search_tool_offers_the_filters_the_mcp_search_has():
+    properties = SEARCH_PARAMETERS["properties"]
+    assert set(properties) == {"query", "category", "min_level", "max_level", "traits", "source"}
+    assert properties["min_level"]["type"] == properties["max_level"]["type"] == "integer"
+    assert properties["traits"] == {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": properties["traits"]["description"],
+    }
+    assert SEARCH_PARAMETERS["required"] == ["query"]
+    # A filter the model is not told about is a filter it never uses.
+    for name in ("min_level", "max_level", "traits", "source"):
+        assert properties[name]["description"]
+
+
+def test_search_payload_passes_the_filters_on():
+    r = FilteringRetriever([_fireball_hit()], {})
+    sources = {}
+    asked = {"min_level": 3, "max_level": 5, "traits": ["fire"], "source": "Player Core"}
+    out = search_payload(r, sources, "fire", "spell", asked)
+    (call,) = r.calls
+    assert call[:5] == ("search_page", "fire", "spell", 8, 0)
+    assert call[5] == Filters(min_level=3, max_level=5, traits=("fire",), source="Player Core")
+    # The model can only filter by what it can see on a hit.
+    assert out[0]["level"] == 3 and out[0]["traits"] == ["concentrate", "fire"]
+    assert sources == {"Fireball": "https://x/Fireball"}
+
+
+def test_search_payload_reads_filters_the_way_models_send_them():
+    r = FilteringRetriever([], {})
+    search_payload(
+        r, {}, "fire", None, {"min_level": "3", "max_level": 5.0, "traits": "fire, dwarf"}
+    )
+    assert r.calls[-1][5] == Filters(min_level=3, max_level=5, traits=("fire", "dwarf"))
+    # What cannot be a filter is dropped rather than failing the whole search.
+    junk = {"min_level": "low", "max_level": True, "traits": [3, "", "fire"], "source": 7}
+    search_payload(r, {}, "fire", None, junk)
+    assert r.calls[-1][5] == Filters(traits=("fire",))
+
+
+def test_search_payload_without_filters_is_the_plain_search():
+    # FakeRetriever has no `search_page`: a search that sends no filter must not need it.
+    hit = _fireball_hit()
+    for blank in (None, {}, {"query": "fire", "category": "spell"}, {"traits": [], "source": " "}):
+        r = FakeRetriever([hit], {})
+        assert [h["id"] for h in search_payload(r, {}, "fire", "spell", blank)] == [hit.id]
+
+
+_ASKED = {"query": "fire", "category": "spell", "min_level": 3, "traits": ["fire"]}
+_WANTED = Filters(min_level=3, traits=("fire",))
+
+
+async def test_claude_engine_search_tool_filters():
+    from pf_helper.answer.engines import AgentMcpAnswerer
+
+    r = FilteringRetriever([_fireball_hit()], {})
+    search_fn, _, sources = AgentMcpAnswerer(r)._build_tools()
+    out = await search_fn(dict(_ASKED))
+    assert r.calls == [("search_page", "fire", "spell", 8, 0, _WANTED)]
+    assert '"traits": ["concentrate", "fire"]' in out["content"][0]["text"]
+    assert sources == {"Fireball": "https://x/Fireball"}
+
+
+def test_openai_engine_search_tool_filters():
+    from pf_helper.answer.config import AnswerConfig
+    from pf_helper.answer.openai_engines import OpenAiAgentAnswerer
+
+    r = FilteringRetriever([_fireball_hit()], {})
+    engine = OpenAiAgentAnswerer(r, AnswerConfig(provider="openai-compatible", model="m"))
+    out = engine._run_tool("search", dict(_ASKED), {})
+    assert r.calls == [("search_page", "fire", "spell", 8, 0, _WANTED)]
+    assert out[0]["level"] == 3

@@ -131,7 +131,7 @@ the Phase 4 planning features build on.
 | Issue | Summary |
 |---|---|
 | #13 | ✅ Done (PRs #71, #98). FTS quality: bm25 name weighting, `snippet()` excerpts, AND-first matching, drop `raw_json` from hits; the entry a question names ranks first |
-| #14 | Structured filters (level/traits/rarity/source), traits in hits, pagination, browse tool |
+| #14 | ✅ Done (PR #100). Structured filters (level/traits/source), traits in hits, pagination with a total, `list_entries` browse tool. Not rarity: the index records it only for AON-sourced entries, so "uncommon dwarf feats" waits on the ingest putting rarity into traits |
 | #32 | ✅ Done (PR #97). Discord: category choices + name autocomplete |
 | #33 | ✅ Done (PR #97). Discord: paginate long entries/answers (wire up or remove `split_message`) |
 | #91 | ✅ Done (PR #99). Weapon, armour and shield statistics in equipment headers (1,379 entries: damage, hands, range, reload, group, traits with values; AC bonus, Dex cap, penalties, Strength; Hardness, HP and BT; base item and runes); action glyphs in descriptions written as their cost (`[Two Actions]`, not `2`; 10,082 glyphs); hazard BT, creature shields, Strike bonuses on later attacks, elite/weak flag |

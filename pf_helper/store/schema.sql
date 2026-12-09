@@ -27,6 +27,13 @@ CREATE INDEX IF NOT EXISTS idx_entries_category_name ON entries(category, name C
 -- small host, for every misspelt name.
 CREATE INDEX IF NOT EXISTS idx_entries_former_names ON entries(former_names)
     WHERE former_names != '';
+-- Everything a listing filters and orders by (category, level range, traits,
+-- book; by level then name), so that it is answered from this index without
+-- reading the rows, which carry several KB of text and source JSON each. On the
+-- live index that is the difference between 20-350 ms and 1-65 ms a listing.
+-- An index built before this existed is still served, at the slower speed.
+CREATE INDEX IF NOT EXISTS idx_entries_browse
+    ON entries(category, level, name COLLATE NOCASE, traits, source_book);
 
 -- External-content FTS5 table over the searchable fields.
 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
