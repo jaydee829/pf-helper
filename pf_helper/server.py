@@ -339,6 +339,10 @@ def encounter_budget(
     try:
         budget = gm.encounter_budget(party_size)
         if not any(levels):
+            if party_level is not None:
+                # Unused without an encounter, but a level no party can have is
+                # still a mistake the caller should hear about.
+                gm.creature_xp(party_level, party_level)
             return EncounterReport(budget=budget)
         if party_level is None:
             raise ToolError("Give `party_level` to check creatures or hazards against the budget.")

@@ -60,6 +60,12 @@ def test_encounter_budget_with_an_encounter():
     assert report.budget == report.evaluation.budget
 
 
+def test_an_impossible_party_level_is_refused_even_with_no_encounter():
+    with pytest.raises(ToolError, match="party_level"):
+        srv.encounter_budget(party_level=30)
+    assert srv.encounter_budget(party_level=20).evaluation is None
+
+
 def test_encounter_levels_need_the_party_level():
     with pytest.raises(ToolError, match="party_level"):
         srv.encounter_budget(creature_levels=[3])
