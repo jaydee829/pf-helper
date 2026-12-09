@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from importlib import resources
 from pathlib import Path
 from urllib.parse import quote
@@ -427,24 +427,34 @@ def fts_search(
 ) -> list[sqlite3.Row]:
     """Search the index, putting the entries the query names before those that mention it.
 
-    Results come in four groups, in this order:
+    Results come in these groups, in this order:
 
     1. Entries whose name, or a former name, is the query. Entries currently
-       called that come before entries that used to be; after that they follow
-       the order categories are declared in `Category` (what players look up by
-       name first: spells, feats, creatures ... then traits, rules), then
-       entries a remaster has not superseded before ones it has, then text
-       relevance.
+       called that come before entries that used to be; within each, they come
+       in the order `find_by_name` gives entries that share a name, so the
+       first hit is the entry a lookup by that name returns.
     2. Entries whose name, or a former name, starts with the query: fewest
        extra words first, then text relevance.
     3. Entries whose name and former names hold every word of the query, by
        text relevance.
-    4. Every other entry holding any word of the query, by text relevance.
+    4. When the query as a whole names nothing (group 1 is empty): entries
+       whose name, or a former name, is some of the query's words as they
+       stand in it ("Flanking" in "how does flanking work"). The longest such
+       name comes first, then the one most relevant to the whole query;
+       entries sharing a name are ordered as in group 1. A name inside a
+       longer one that was found ("Cover" in "Take Cover") is not counted,
+       nor is one that starts or ends with a filler word (see below).
+    5. Entries holding the query as a phrase, by text relevance.
+    6. Entries holding every word of the query, by text relevance.
+    7. Every other entry holding any word of the query, by text relevance.
 
     Names are compared the way the index tokenizes them, so case, punctuation
-    and accents make no difference. Text relevance is bm25 with a word in a
-    name counting for more than the same word in the text. The ordering is
-    the same on every call: ties end on the order entries were indexed in.
+    and accents make no difference. Groups 6 and 7 leave out the words a
+    question is built from ("how", "does", "the" ...) unless the query has no
+    others; a name is always matched as written. Text relevance is bm25 with a
+    word in a name counting for more than the same word in the text. The
+    ordering is the same on every call: ties end on the order entries were
+    indexed in.
 
     Args:
         conn: An open index connection.
@@ -453,28 +463,51 @@ def fts_search(
         limit: The most rows to return.
 
     Returns:
-        Entry rows, best first, with every column except ``raw_json``.
+        Entry rows, best first, with every column except ``raw_json``, and a
+        ``snippet`` column: the part of the text that holds the query's words,
+        or None when the text holds none of them (the entry matched on its
+        name or traits).
     """
     if limit <= 0:
         return []
     entry_columns = _columns(conn, "entries")
+    fts_columns = _columns(conn, "entries_fts")
     # An index built before former names were searchable has no such FTS column,
     # and naming a column the table lacks is an error rather than no match.
     name_columns = ["name"]
-    if "former_names" in _columns(conn, "entries_fts"):
+    if "former_names" in fts_columns:
         name_columns.append("former_names")
 
-    ranked: list[int] = []
-    tokens = _tokens(query)
-    if tokens:
-        ranked = _named_by_query(conn, tokens, category, entry_columns, name_columns)
+    words = [word for word in map(_tokens, query.split()) if word]
+    if not words:
+        return []
+    tokens = tuple(itertools.chain.from_iterable(words))
+    # Every word of a query may be filler ("what is it"); then they are all there is.
+    topical = [word for word in words if not _is_filler(word)] or words
+    phrases = [_phrase(word) for word in topical]
+
+    any_word = " OR ".join(phrases)
+    names = (category, entry_columns, name_columns)
+
+    named, starting = _named_by_query(conn, tokens, *names)
+    ranked = [*named, *starting]
+
+    def by_text(match: str) -> None:
         if len(ranked) < limit:
-            every_word = " AND ".join(f'"{t}"' for t in tokens)
-            match = f"{{{' '.join(name_columns)}}} : ({every_word})"
             _extend(ranked, _by_relevance(conn, match, category, limit + len(ranked)))
-    if len(ranked) < limit:
-        _extend(ranked, _by_relevance(conn, _to_match_query(query), category, limit + len(ranked)))
-    return _fetch_in_order(conn, ranked[:limit], entry_columns)
+
+    by_text(f"{{{' '.join(name_columns)}}} : ({' AND '.join(_phrase((t,)) for t in tokens)})")
+    if len(words) > 1:
+        # A query that is itself a name is a lookup, and what it found leads. The
+        # names of its separate words ("Magic" for "magic missile") would only
+        # push down the entries that mention what was looked up.
+        if not named and len(ranked) < limit:
+            _extend(ranked, _named_within_query(conn, words, any_word, *names))
+        by_text(_phrase(tokens))
+        by_text(" AND ".join(phrases))
+    by_text(any_word)
+    snippet_of = f"text : ({any_word})" if "text" in fts_columns else None
+    return _fetch_in_order(conn, ranked[:limit], entry_columns, fts_columns, snippet_of)
 
 
 # bm25 weights in the order the FTS columns are declared: name, category (not
@@ -483,9 +516,36 @@ def fts_search(
 # that repeat the word. An index with fewer FTS columns ignores the extra weights.
 _BM25 = "bm25(entries_fts, 10.0, 0.0, 3.0, 1.0, 10.0)"
 
+# Tokens in a snippet. FTS5 allows at most 64; 40 is about the 240 characters an
+# excerpt cut from the start of the text has.
+_SNIPPET_TOKENS = 40
+SNIPPET_ELLIPSIS = "..."
+
 _CATEGORY_ORDER = {str(c): i for i, c in enumerate(Category)}
 
 _TOKEN_RE = re.compile(r"[^\W_]+")
+
+# What a question is built from rather than about. Left in, these decide the
+# ranking: they are in most entries, and a short entry that repeats "how" and
+# "work" outscores the entry the question names. Kept to words that are never
+# the subject of a rules question: "will" (the save) and "step" (the action)
+# are not here.
+_FILLER_WORDS = frozenset(
+    "a an the this that these those there here "
+    "i me my you your we our it its they their "
+    "is are was were be been am do does did done can could should would may might must "
+    "have has had get gets got "
+    "what which who whom whose when where why how "
+    "of to in on at for with from by as about into than then "
+    "and or but if so not no while "
+    "s t d ll re ve m "
+    "work works working happen happens mean means much many".split()
+)
+# Words of a query looked at for names inside it, and the longest name looked
+# for. A question does not spell out a longer name than this, and the bounds
+# keep a pasted paragraph from becoming a MATCH of thousands of phrases.
+_MAX_NAME_WORDS = 6
+_MAX_QUERY_WORDS = 24
 
 
 def _tokens(text: str) -> tuple[str, ...]:
@@ -499,6 +559,19 @@ def _tokens(text: str) -> tuple[str, ...]:
     return tuple(_TOKEN_RE.findall(plain.lower()))
 
 
+def _is_filler(word: tuple[str, ...]) -> bool:
+    return all(token in _FILLER_WORDS for token in word)
+
+
+def _phrase(tokens: Iterable[str]) -> str:
+    """An FTS5 phrase of these tokens, in order.
+
+    Tokens hold only letters and digits, so nothing in the phrase can be read
+    as FTS5 syntax.
+    """
+    return '"' + " ".join(tokens) + '"'
+
+
 def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
     return [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
 
@@ -508,28 +581,50 @@ def _extend(ranked: list[int], rowids: Iterable[int]) -> None:
     ranked.extend(r for r in rowids if r not in seen)
 
 
-def _named_by_query(
+def _name_candidates(
     conn: sqlite3.Connection,
-    tokens: tuple[str, ...],
+    phrases: list[str],
     category: str | None,
     entry_columns: list[str],
     name_columns: list[str],
-) -> list[int]:
-    """Rowids of entries whose name or a former name is, or starts with, the query.
+    *,
+    scored: bool,
+) -> Iterator[tuple[sqlite3.Row, tuple[str, ...], list[tuple[str, ...]]]]:
+    """Entries whose name starts with one of the phrases, or with a former name holding one.
 
     FTS5 can anchor a phrase to the start of a column but not to its end, and
-    former names share one column, so it only narrows the candidates; which of
-    them the query names outright is decided here from the names themselves.
+    former names share one column, so this only narrows the candidates; what
+    each is in fact called is for the caller to compare.
+
+    Args:
+        conn: An open index connection.
+        phrases: FTS5 phrases, as `_phrase` makes them.
+        category: Restrict the candidates to one category.
+        entry_columns: Columns of the ``entries`` table.
+        name_columns: FTS columns that hold names.
+        scored: Whether to work out each row's text relevance to the phrases.
+            bm25 counts the rows that hold each phrase of the expression, so
+            it is asked for one phrase and never for the dozens a question
+            breaks into.
+
+    Yields:
+        The row (with what `_name_order` reads, and a ``score`` that is 0
+        unless ``scored``), the tokens of its name, and the tokens of each
+        former name.
     """
-    phrase = '"' + " ".join(tokens) + '"'
-    match = f"name : ^ {phrase}"
+    match = " OR ".join(f"name : ^ {phrase}" for phrase in phrases)
     if "former_names" in name_columns:
-        match += f" OR former_names : {phrase}"
-    former = "e.former_names" if "former_names" in entry_columns else "''"
-    superseded = "e.remastered_in IS NOT NULL" if "remastered_in" in entry_columns else "0"
+        match += " OR " + " OR ".join(f"former_names : {phrase}" for phrase in phrases)
+    # A column the index was built without is left out, not faked: `_name_order`
+    # treats a missing column as "nothing known", the same as `find_by_name` does.
+    optional = "".join(
+        f"e.{column} AS {column}, "
+        for column in ("former_names", "license", "remastered_in")
+        if column in entry_columns
+    )
     sql = (
-        f"SELECT e.rowid AS rowid, e.name AS name, e.category AS category, "
-        f"{former} AS former_names, {superseded} AS superseded, {_BM25} AS score "
+        f"SELECT e.rowid AS rowid, e.name AS name, e.category AS category, {optional}"
+        f"{_BM25 if scored else '0.0'} AS score "
         "FROM entries_fts JOIN entries e ON e.rowid = entries_fts.rowid "
         "WHERE entries_fts MATCH ?"
     )
@@ -537,21 +632,139 @@ def _named_by_query(
     if category:
         sql += " AND e.category = ?"
         params.append(category)
-
-    keyed: list[tuple[tuple[float, ...], int]] = []
     for row in conn.execute(sql, params):
-        own = _tokens(row["name"])
-        formers = [_tokens(n) for n in (row["former_names"] or "").split(_FORMER_NAME_SEP) if n]
-        tail = (row["score"], row["rowid"])
+        yield row, _tokens(row["name"]), [_tokens(n) for n in row_former_names(row)]
+
+
+def _named_by_query(
+    conn: sqlite3.Connection,
+    tokens: tuple[str, ...],
+    category: str | None,
+    entry_columns: list[str],
+    name_columns: list[str],
+) -> tuple[list[int], list[int]]:
+    """Rowids of entries whose name or a former name is the query, and of those it starts.
+
+    Returns:
+        The entries the query names, in the order documented for `fts_search`,
+        then the entries whose name it only starts.
+    """
+    named: list[tuple[tuple[float, ...], int]] = []
+    starting: list[tuple[tuple[float, ...], int]] = []
+    candidates = _name_candidates(
+        conn, [_phrase(tokens)], category, entry_columns, name_columns, scored=True
+    )
+    for row, own, formers in candidates:
         if own == tokens or tokens in formers:
-            order = _CATEGORY_ORDER.get(row["category"], len(_CATEGORY_ORDER))
-            keyed.append(((0, own != tokens, order, row["superseded"], *tail), row["rowid"]))
+            named.append(((own != tokens, *_name_order(row)), row["rowid"]))
             continue
-        starting = [n for n in (own, *formers) if n[: len(tokens)] == tokens]
-        if starting:
-            extra = min(len(n) for n in starting) - len(tokens)
-            keyed.append(((1, extra, *tail), row["rowid"]))
-    return [rowid for _, rowid in sorted(keyed)]
+        longer = [n for n in (own, *formers) if n[: len(tokens)] == tokens]
+        if longer:
+            extra = min(len(n) for n in longer) - len(tokens)
+            starting.append(((extra, row["score"], row["rowid"]), row["rowid"]))
+    return [r for _, r in sorted(named)], [r for _, r in sorted(starting)]
+
+
+def _named_within_query(
+    conn: sqlite3.Connection,
+    words: list[tuple[str, ...]],
+    any_word: str,
+    category: str | None,
+    entry_columns: list[str],
+    name_columns: list[str],
+) -> list[int]:
+    """Rowids of entries whose name or a former name is a run of the query's words.
+
+    A question names what it is about: "how does flanking work" holds the name
+    "Flanking", and "can I take cover while prone" holds "Take Cover" and
+    "Prone". It holds "Cover" too, but only inside the longer name, and a name
+    found that way is not counted. The run that is the whole query is left to
+    `_named_by_query`.
+
+    Args:
+        conn: An open index connection.
+        words: The query, as the tokens of each of its words.
+        any_word: The FTS5 expression for any word of the query, against which
+            names of the same length are ranked.
+        category: Restrict the search to one category.
+        entry_columns: Columns of the ``entries`` table.
+        name_columns: FTS columns that hold names.
+
+    Returns:
+        Longest name first; then the name whose best entry is most relevant to
+        the whole query, which puts "Fireball" before "Damage" for "how much
+        damage does fireball do"; then, among entries sharing a name, the
+        order `find_by_name` gives them.
+    """
+    words = words[:_MAX_QUERY_WORDS]
+    runs: set[tuple[str, ...]] = set()
+    for start in range(len(words)):
+        for end in range(start + 1, min(len(words), start + _MAX_NAME_WORDS) + 1):
+            run = words[start:end]
+            # A run has to start and end on a word the question is about. A name
+            # with a filler word inside it ("Raise a Shield") is found; one that
+            # starts or ends with one ("The Harder They Fall") is found only when
+            # it is the whole query. Every phrase that starts with "the" or "is"
+            # costs a walk through most of the index, and a question breaks into
+            # dozens of them: on the live index that was most of the search time.
+            if len(run) < len(words) and not (_is_filler(run[0]) or _is_filler(run[-1])):
+                runs.add(tuple(itertools.chain.from_iterable(run)))
+    if not runs:
+        return []
+
+    found: list[tuple[tuple[str, ...], bool, sqlite3.Row]] = []
+    candidates = _name_candidates(
+        conn,
+        [_phrase(run) for run in sorted(runs)],
+        category,
+        entry_columns,
+        name_columns,
+        scored=False,
+    )
+    for row, own, formers in candidates:
+        named = [n for n in (own, *formers) if n in runs]
+        if named:
+            run = max(named, key=len)
+            found.append((run, run != own, row))
+    matched = {run for run, _, _ in found}
+    found = [f for f in found if not any(_within(f[0], longer) for longer in matched)]
+
+    scores = _scores(conn, any_word, [row["rowid"] for _, _, row in found])
+    best: dict[tuple[str, ...], float] = {}
+    for run, _, row in found:
+        best[run] = min(best.get(run, 0.0), scores.get(row["rowid"], 0.0))
+    found.sort(key=lambda f: (-len(f[0]), best[f[0]], f[0], f[1], *_name_order(f[2])))
+    return [row["rowid"] for _, _, row in found]
+
+
+def _within(run: tuple[str, ...], longer: tuple[str, ...]) -> bool:
+    """Whether ``run`` is a shorter stretch of ``longer``."""
+    size = len(run)
+    return size < len(longer) and any(
+        longer[i : i + size] == run for i in range(len(longer) - size + 1)
+    )
+
+
+# Rowids bound per statement: under the 999 bound variables at which SQLite
+# builds older than 3.32 stop.
+_ROWID_CHUNK = 500
+
+
+def _scores(conn: sqlite3.Connection, match: str, rowids: list[int]) -> dict[int, float]:
+    """Text relevance of these rows to an FTS5 expression; a row it does not match is absent."""
+    scores: dict[int, float] = {}
+    for start in range(0, len(rowids), _ROWID_CHUNK):
+        chunk = rowids[start : start + _ROWID_CHUNK]
+        # A lookup a row. `MATCH ? AND rowid IN (...)` on the FTS table would
+        # instead walk every row the expression matches and discard most.
+        rows = conn.execute(
+            f"SELECT e.rowid AS rowid, (SELECT {_BM25} FROM entries_fts "
+            "WHERE entries_fts MATCH ? AND entries_fts.rowid = e.rowid) AS score "
+            f"FROM entries e WHERE e.rowid IN ({', '.join('?' * len(chunk))})",
+            [match, *chunk],
+        )
+        scores.update((row["rowid"], row["score"]) for row in rows if row["score"] is not None)
+    return scores
 
 
 def _by_relevance(
@@ -575,29 +788,34 @@ def _by_relevance(
 
 
 def _fetch_in_order(
-    conn: sqlite3.Connection, rowids: list[int], entry_columns: list[str]
+    conn: sqlite3.Connection,
+    rowids: list[int],
+    entry_columns: list[str],
+    fts_columns: list[str],
+    snippet_of: str | None,
 ) -> list[sqlite3.Row]:
+    """Load the rows found, each with the snippet of its text that ``snippet_of`` matches."""
     if not rowids:
         return []
     # raw_json is several KB a row and no caller of a search shows it.
-    columns = ", ".join(c for c in entry_columns if c != "raw_json")
+    columns = ", ".join(f"e.{c} AS {c}" for c in entry_columns if c != "raw_json")
     marks = ", ".join("?" * len(rowids))
+    params: list[object] = list(rowids)
+    snippet = "NULL"
+    if snippet_of is not None:
+        # One lookup a row, and only for the rows returned: asked for in the
+        # ranking queries, a snippet would be cut for every row that matched.
+        # An entry whose text holds none of the words has no row here, so NULL.
+        snippet = (
+            f"(SELECT snippet(entries_fts, {fts_columns.index('text')}, '', '', "
+            f"'{SNIPPET_ELLIPSIS}', {_SNIPPET_TOKENS}) FROM entries_fts "
+            "WHERE entries_fts MATCH ? AND entries_fts.rowid = e.rowid)"
+        )
+        params.insert(0, snippet_of)
     rows = conn.execute(
-        f"SELECT rowid, {columns} FROM entries WHERE rowid IN ({marks})", rowids
+        f"SELECT e.rowid AS rowid, {columns}, {snippet} AS snippet "
+        f"FROM entries e WHERE e.rowid IN ({marks})",
+        params,
     ).fetchall()
     by_rowid = {row["rowid"]: row for row in rows}
     return [by_rowid[r] for r in rowids if r in by_rowid]
-
-
-def _to_match_query(query: str) -> str:
-    """Make a safe FTS5 MATCH string: quote each term, OR them together.
-
-    Quoting each term as a phrase prevents arbitrary user input from being
-    parsed as FTS5 syntax (no crashes/injection). Note: inside a quoted phrase
-    FTS5 still treats a leading ``^`` as a row-start anchor and a trailing ``*``
-    as a prefix operator -- surprising but harmless for rules-text queries.
-    """
-    terms = [t for t in query.replace('"', " ").split() if t]
-    if not terms:
-        return '""'
-    return " OR ".join(f'"{t}"' for t in terms)

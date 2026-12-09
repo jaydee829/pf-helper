@@ -149,7 +149,13 @@ class SearchHit(BaseModel):
     name: str
     category: str
     level: int | None = Field(default=None, description="Level or spell rank, if any")
-    excerpt: str = Field(description="Short snippet of the entry text")
+    excerpt: str = Field(
+        description=(
+            "The part of the entry's text that holds the words searched for, or how "
+            "the text starts when the entry was found by its name alone. '...' marks "
+            "where text was left out; call `get_entry` for the whole entry."
+        )
+    )
     source_url: str = Field(default="", description="AON page link for this entry")
     license: str | None = Field(default=None, description=_LICENSE_DESCRIPTION)
     former_names: list[str] = Field(default_factory=list, description=_FORMER_NAMES_DESCRIPTION)
