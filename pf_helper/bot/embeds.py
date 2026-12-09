@@ -59,8 +59,8 @@ _LISTED_TRAITS_LIMIT = 60
 _LISTED_BOOK_LIMIT = 50
 # A feat's prerequisites close its line. The longest in the compendium is 241
 # characters, and a page of ordinary lines has room for that on every one. A
-# page whose other parts are all at their limits has not, and its
-# prerequisites are cut to what is left a line when nothing else is short.
+# page that would not fit is written again with them cut to the floor, which
+# is what each line has left when every other part of it is at its limit.
 _LISTED_PREREQUISITES_LIMIT = 250
 _LISTED_PREREQUISITES_FLOOR = 35
 _NARROW_HINT = "Add `category`, `min_level`, `max_level`, `traits` or `source` to narrow it."
