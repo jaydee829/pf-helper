@@ -132,8 +132,8 @@ the Phase 4 planning features build on.
 |---|---|
 | #13 | FTS quality: bm25 name weighting, `snippet()` excerpts, AND-first matching, drop `raw_json` from hits |
 | #14 | Structured filters (level/traits/rarity/source), traits in hits, pagination, browse tool |
-| #32 | Discord: category choices + name autocomplete |
-| #33 | Discord: paginate long entries/answers (wire up or remove `split_message`) |
+| #32 | ✅ Done (PR #97). Discord: category choices + name autocomplete |
+| #33 | ✅ Done (PR #97). Discord: paginate long entries/answers (wire up or remove `split_message`) |
 
 **Exit criteria:** "level 3–5 fire spells", "uncommon dwarf feats", and "list
 all conditions" are single tool calls; Discord users get autocomplete and
