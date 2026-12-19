@@ -183,7 +183,9 @@ def test_aon_prerequisites_in_listing_and_header(
     """AON requirements survive ingest in both views of the entry."""
     (row,) = srv.list_entries(category=category).result
     assert row.prerequisites == expected
-    assert srv.get_entry(id=row.id).stats == {"Prerequisites": expected}
+    entry = srv.get_entry(id=row.id)
+    assert entry is not None
+    assert entry.stats == {"Prerequisites": expected}
 
 
 def test_a_focus_spell_is_of_no_tradition(index):
