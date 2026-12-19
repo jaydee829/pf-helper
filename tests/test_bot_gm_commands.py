@@ -263,11 +263,12 @@ async def test_encounter_counts_hazards_of_both_kinds_and_scales_with_the_party(
         interaction, NO_INDEX, 3, "2x 3", party_size=5, hazards="3", complex_hazards="3 x2"
     )
     description = _public_embed(interaction).description
+    assert description is not None
     assert "Party: 5 characters of level 3" in description
     assert "- 2 × Creature 3 (party level +0): 40 XP each, 80 XP" in description
     assert "- Simple hazard 3 (party level +0): 8 XP" in description
     assert "- 2 × Complex hazard 3 (party level +0): 40 XP each, 80 XP" in description
-    assert "**Total: 168 XP**" in description and "**severe 150**" in description
+    assert "**Budget cost: 168 XP**" in description and "**severe 150**" in description
 
 
 async def test_encounter_of_hazards_alone_is_an_encounter():

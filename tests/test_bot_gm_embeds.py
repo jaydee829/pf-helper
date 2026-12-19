@@ -133,11 +133,13 @@ def test_encounter_embed_prices_each_participant_and_names_the_threat():
     embed = encounter_embed(evaluation.budget, evaluation, ["Giant Rat", "Giant Rat", None, None])
     assert embed.title == "Severe threat: 128 XP"
     description = embed.description
+    assert description is not None
     assert "Party: 4 characters of level 3" in description
     assert "- 2 × Giant Rat (creature 1, party level -2): 20 XP each, 40 XP" in description
     assert "- Creature 5 (party level +2): 80 XP" in description
     assert "- Simple hazard 3 (party level +0): 8 XP" in description
-    assert "**Total: 128 XP**" in description and "each character earns" in description
+    assert "**Budget cost: 128 XP**" in description
+    assert "earns" not in description
     assert (
         "Budgets for 4 characters: trivial 40 or less · low 60 · moderate 80 · "
         "**severe 120** · extreme 160"
@@ -146,6 +148,16 @@ def test_encounter_embed_prices_each_participant_and_names_the_threat():
         assert f"[{rule}](https://2e.aonprd.com/" in description
     assert "(GM Core)" in description
     assert NOTICE_URL in description and embed.footer.text == FOOTER_ATTRIBUTION
+
+
+def test_five_character_encounter_shows_budget_cost_without_an_award() -> None:
+    evaluation = gm.evaluate_encounter(5, 3, [1] * 5)
+    embed = encounter_embed(evaluation.budget, evaluation)
+    assert embed.title == "Moderate threat: 100 XP"
+    assert embed.description is not None
+    assert "Budget cost: 100 XP" in embed.description
+    assert "earn" not in embed.description.lower()
+    assert "per character" not in embed.description.lower()
 
 
 def test_encounter_embed_scales_the_budgets_with_the_party():
@@ -179,10 +191,11 @@ def test_encounter_embed_says_what_has_no_xp_and_gives_no_threat_for_it():
 def test_encounter_embed_with_no_encounter_is_the_budgets_alone():
     embed = encounter_embed(gm.encounter_budget(5))
     assert embed.title == "Encounter budgets for 5 characters"
+    assert embed.description is not None
     assert "trivial 50 or less · low 80 · moderate 100 · severe 150 · extreme 200" in (
         embed.description
     )
-    assert "[XP Budget]" in embed.description and "Total" not in embed.description
+    assert "[XP Budget]" in embed.description and "Budget cost" not in embed.description
 
 
 def test_encounter_embed_of_the_most_participants_fits_and_says_what_it_left_out():
@@ -191,6 +204,7 @@ def test_encounter_embed_of_the_most_participants_fits_and_says_what_it_left_out
     evaluation = gm.evaluate_encounter(4, 10, levels)
     embed = encounter_embed(evaluation.budget, evaluation, names)
     assert _fits(embed)
+    assert embed.description is not None
     assert "more not listed" in embed.description
-    assert f"**Total: {evaluation.total_xp} XP**" in embed.description
+    assert f"**Budget cost: {evaluation.total_xp} XP**" in embed.description
     assert "Budgets for 4 characters" in embed.description and NOTICE_URL in embed.description

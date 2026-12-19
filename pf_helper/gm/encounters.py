@@ -116,8 +116,8 @@ class EncounterEvaluation(BaseModel):
     party_level: int
     total_xp: int = Field(
         description=(
-            "XP of every creature and hazard that has a figure. This is also what each "
-            "character earns: the award does not change with party size."
+            "Total budget cost in XP for creatures and hazards with known costs. "
+            "An individual XP award depends on how the GM scaled the encounter."
         )
     )
     threat: Threat | None = Field(

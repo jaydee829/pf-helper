@@ -711,7 +711,7 @@ def encounter_embed(
     notes = _fit_or_count(
         list(evaluation.notes), _ENCOUNTER_NOTES_LIMIT, "…and {} more notes like these."
     )
-    tail = ["", f"**Total: {total} XP** (each character earns {total} XP)", budgets, *notes]
+    tail = ["", f"**Budget cost: {total} XP**", budgets, *notes]
     suffix = _rules_suffix(evaluation.citations)
     room = _DESC_LIMIT - len(suffix) - sum(len(line) + 1 for line in head + tail)
     listed = _fit_or_count(

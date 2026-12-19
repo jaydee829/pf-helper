@@ -330,9 +330,10 @@ def encounter_budget(
     To check an encounter, also give `party_level` (1 to 20) and the level of
     each creature in `creature_levels`, one number per creature (four level-1
     creatures are [1, 1, 1, 1]); hazards go in `simple_hazard_levels` and
-    `complex_hazard_levels`. `evaluation` then has the XP of each one, the
-    `total_xp` (also what each character earns), and `threat`: the highest
-    threat level whose budget the total reaches.
+    `complex_hazard_levels`. `evaluation` gives each participant's XP cost,
+    the total budget cost (`total_xp`), and the highest threat level whose
+    budget the total reaches (`threat`). Do not infer XP awards from these
+    figures alone. They depend on how the GM scaled the encounter.
     A creature or hazard more than 4 levels above or below the party has no XP
     in the rules: it is listed with `xp` null, left out of the total and
     explained in `evaluation.notes`. Pass those notes on; do not estimate a
