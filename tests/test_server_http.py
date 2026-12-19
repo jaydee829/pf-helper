@@ -21,13 +21,19 @@ from pf_helper.ingest.sources import FoundrySource
 FIXTURE_PACKS = Path(__file__).parent / "fixtures" / "foundry"
 TOKEN = "test-token-0123456789abcdef0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+OAUTH = {
+    "PF_HELPER_OAUTH_ISSUER": "https://id.example.org",
+    "PF_HELPER_OAUTH_RESOURCE": "https://pf.example.org/mcp",
+    "PF_HELPER_OAUTH_JWKS_URL": "https://id.example.org/keys",
+    "PF_HELPER_OAUTH_SUBJECTS": "owner, second",
+}
 # What a streamable-HTTP client sends; the SDK answers 406 without it.
 ACCEPT = {"Accept": "application/json, text/event-stream"}
 
 
 @pytest.fixture(autouse=True)
 def _clean_environment(monkeypatch) -> Iterator[None]:
-    for var in (srv.TOKEN_ENV, srv.ALLOWED_HOSTS_ENV, srv.PORT_ENV):
+    for var in (srv.TOKEN_ENV, srv.ALLOWED_HOSTS_ENV, srv.PORT_ENV, *OAUTH):
         monkeypatch.delenv(var, raising=False)
     yield
     # Close the module-level retriever so no test leaves a temp index locked.
@@ -364,6 +370,74 @@ def served(monkeypatch, index) -> dict[str, Any]:
     monkeypatch.setattr(uvicorn, "run", fake_run)
     monkeypatch.setenv("PF_HELPER_DATA_DIR", str(index.data_dir))
     return seen
+
+
+def test_oauth_discovery_and_access(
+    served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in OAUTH.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(srv.TOKEN_ENV, TOKEN)
+    srv.main("http")
+    path = "/.well-known/oauth-protected-resource/mcp"
+    with _client(served["app"], headers=ACCEPT) as client:
+        request = _rpc("tools/list")
+        denied = client.post("/mcp", json=request)
+        assert denied.status_code == 401
+        challenge = denied.headers["www-authenticate"]
+        assert f'resource_metadata="https://pf.example.org{path}"' in challenge
+        assert 'scope="pf:read"' in challenge
+        metadata = client.get(path).json()
+        assert metadata["resource"] == OAUTH["PF_HELPER_OAUTH_RESOURCE"]
+        assert metadata["authorization_servers"] == [OAUTH["PF_HELPER_OAUTH_ISSUER"]]
+        assert metadata["scopes_supported"] == ["pf:read"]
+        assert client.get("/.well-known/openid-configuration").status_code == 404
+        response = client.post("/mcp", json=request, headers=AUTH)
+        assert response.status_code == 200
+        tools = response.json()["result"]["tools"]
+        assert len(tools) == 8
+        for tool in tools:
+            assert tool["_meta"]["securitySchemes"] == [{"type": "oauth2", "scopes": ["pf:read"]}]
+        header = ("Authorization", f"Bearer {TOKEN}")
+        assert client.post("/mcp", json=request, headers=[header, header]).status_code == 401
+        assert (
+            client.post("/mcp", json=request, headers={"Authorization": "Bearer bad"}).status_code
+            == 401
+        )
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("ISSUER", None),
+        ("ISSUER", "https://id.example.org?query"),
+        ("JWKS_URL", "http://id.example.org/keys"),
+        ("RESOURCE", "https://pf.example.org/"),
+        ("RESOURCE", "https://user:pass@pf.example.org/mcp"),
+        ("SUBJECTS", " , "),
+        ("SUBJECTS", "owner,"),
+        ("SUBJECTS", "*"),
+    ],
+)
+def test_invalid_oauth_config_stops_startup(
+    served: dict[str, Any], monkeypatch: pytest.MonkeyPatch, setting: str, value: str | None
+) -> None:
+    for name, original in OAUTH.items():
+        candidate = value if name == f"PF_HELPER_OAUTH_{setting}" else original
+        if candidate is not None:
+            monkeypatch.setenv(name, candidate)
+    monkeypatch.setenv(srv.TOKEN_ENV, TOKEN)
+    with pytest.raises(SystemExit):
+        srv.main("http")
+    assert not served
+
+
+def test_oauth_rejects_no_auth(served: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in OAUTH.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit):
+        srv.main("http", no_auth=True)
+    assert not served
 
 
 def test_http_refuses_to_start_without_a_token(served, capsys):

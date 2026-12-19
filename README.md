@@ -147,9 +147,10 @@ requests. Bare `pf-helper` and `pf-helper serve` still serve stdio.
 | `--transport {stdio,http}` | `stdio` is the default. |
 | `--host` | Address to bind. Default `127.0.0.1`, which only this machine can reach; use `0.0.0.0` to accept connections from elsewhere (in a container, for example). |
 | `--port` | Port to bind. Default: the `PORT` environment variable if set, otherwise `8000`. |
-| `PF_HELPER_MCP_TOKEN` | The access token. Every request must carry `Authorization: Bearer <token>`; anything else gets a plain `401`. Read from the environment only, never from `config.toml`. |
+| `PF_HELPER_MCP_TOKEN` | The shared secret for `Authorization: Bearer <token>`. Read from the environment only, never from `config.toml`. Still required when OAuth is enabled. |
+| `PF_HELPER_OAUTH_*` | Optional. [Set up OAuth for ChatGPT](docs/chatgpt-oauth.md) with an external identity provider. Existing clients can keep using the shared token. |
 | `--no-auth` | Serve with no access token. Without this flag HTTP mode refuses to start when `PF_HELPER_MCP_TOKEN` is unset or blank, so a forgotten variable cannot leave the server open. Giving both the flag and a token is refused as ambiguous. |
-| `PF_HELPER_MCP_ALLOWED_HOSTS` | Optional, comma-separated `Host` header values to accept, for example `rules.example.com,rules.example.com:*` (the second form allows any port). Other hosts get `421`, and a request with an `Origin` header is accepted only from the same hosts. |
+| `PF_HELPER_MCP_ALLOWED_HOSTS` | Optional, comma-separated `Host` header values to accept, for example `rules.example.com,rules.example.com:*` (the second form allows any port). For MCP requests that pass authentication, other hosts get `421` and the same restrictions apply to `Origin`. Public OAuth discovery uses the configured resource URL regardless of the request host. |
 
 Things to know:
 
@@ -178,7 +179,7 @@ claude mcp add --transport http pf-helper https://<your-host>/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
-Other clients: add a remote (custom) MCP server with that URL and send the
+Other clients that support custom headers can use that URL and send the
 token as an `Authorization: Bearer` header. Do not register both the local
 stdio server and the remote one in the same client; the tools would appear
 twice.
@@ -262,13 +263,13 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 - **`pf-helper bot` says the Discord bot's packages are not installed:** the
   install did not include the `bot` extra. See
   [Discord bot → Install](#install).
-- **HTTP mode answers `401`:** the request lacks `Authorization: Bearer <token>`
-  or the token differs from the server's `PF_HELPER_MCP_TOKEN`. If you copied the
+- **HTTP mode answers `401`:** check the `Authorization: Bearer <token>` header.
+  For [OAuth](docs/chatgpt-oauth.md), check the issuer, audience, subject, scope
+  and expiry. For shared access, check `PF_HELPER_MCP_TOKEN`. If you copied the
   token off a terminal, suspect the copy first: a value printed with no line
   break can be partly overwritten by the next prompt. Pipe it to the clipboard
-  instead (`| clip` on Windows, `| pbcopy` on macOS). Paths under
-  `/.well-known/` answer `404` with or without the token, because the server
-  has no OAuth sign-in to discover. **`421`:** the
+  instead (`| clip` on Windows, `| pbcopy` on macOS). When OAuth is disabled,
+  paths under `/.well-known/` answer `404` with or without the token. **`421`:** the
   `Host` header is not allowed; see "Host checking" above.
 - **`Failed to spawn: pf-helper: program not found` in the MCP log:** the server
   was launched via `uv run` without the project as its working directory. Use

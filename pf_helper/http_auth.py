@@ -1,8 +1,4 @@
-"""Shared-secret access control for the HTTP transport.
-
-One static bearer token guards the whole app. That fits a server with a single
-owner and a few trusted clients; per-user access would need OAuth instead.
-"""
+"""Bearer access control for the HTTP transport."""
 
 from __future__ import annotations
 
@@ -63,12 +59,21 @@ class BearerTokenMiddleware:
     or echoed back.
     """
 
-    def __init__(self, app: ASGIApp, token: str) -> None:
-        """Wrap ``app`` so that it requires ``token``.
+    def __init__(
+        self,
+        app: ASGIApp,
+        token: str,
+        *,
+        verify: Callable[[str], Awaitable[bool]] | None = None,
+        challenge: bytes = b"Bearer",
+    ) -> None:
+        """Require a shared token or an access token accepted by the verifier.
 
         Args:
             app: The ASGI application to protect.
             token: The shared secret clients must present.
+            verify: Optional OAuth check for other bearer credentials.
+            challenge: Authentication instructions sent on rejection.
 
         Raises:
             ValueError: ``token`` is blank or cannot be sent in a header; see
@@ -80,6 +85,8 @@ class BearerTokenMiddleware:
             raise ValueError("the access token must not be empty")
         self._app = app
         self._token = normalized.encode("ascii")
+        self._verify = verify
+        self._challenge = challenge
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Handle one ASGI connection."""
@@ -89,12 +96,12 @@ class BearerTokenMiddleware:
         elif kind != "http":
             # Closing before accepting makes the server answer the handshake with 403.
             await send({"type": "websocket.close", "code": 1008})
-        elif self._authorized(scope):
+        elif await self._authorized(scope):
             await self._app(scope, receive, send)
         else:
-            await _send_unauthorized(send)
+            await _send_unauthorized(send, self._challenge)
 
-    def _authorized(self, scope: Scope) -> bool:
+    async def _authorized(self, scope: Scope) -> bool:
         values = [
             value for name, value in scope.get("headers", ()) if name.lower() == b"authorization"
         ]
@@ -107,10 +114,15 @@ class BearerTokenMiddleware:
             return False
         # Compared as bytes: compare_digest raises on non-ASCII str, and a header
         # can carry any byte.
-        return hmac.compare_digest(credentials.strip(), self._token)
+        credentials = credentials.strip()
+        if hmac.compare_digest(credentials, self._token):
+            return True
+        if not self._verify or not credentials or not credentials.isascii():
+            return False
+        return await self._verify(credentials.decode("ascii"))
 
 
-async def _send_unauthorized(send: Send) -> None:
+async def _send_unauthorized(send: Send, challenge: bytes) -> None:
     await send(
         {
             "type": "http.response.start",
@@ -118,7 +130,7 @@ async def _send_unauthorized(send: Send) -> None:
             "headers": [
                 (b"content-type", b"text/plain; charset=utf-8"),
                 (b"content-length", str(len(_UNAUTHORIZED_BODY)).encode("ascii")),
-                (b"www-authenticate", b"Bearer"),
+                (b"www-authenticate", challenge),
             ],
         }
     )
