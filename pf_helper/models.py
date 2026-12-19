@@ -234,14 +234,14 @@ class EntrySummary(BaseModel):
     prerequisites: str | None = Field(
         default=None,
         description=(
-            "What a character must have before taking this (a feat's prerequisites: "
-            "'trained in Athletics; Shield Block'), with '; ' between them. null when "
+            "Requirements for a feat, archetype or relic, such as "
+            "'trained in Athletics; Shield Block', with '; ' between them. null when "
             "the entry asks for nothing, or the index was built before this was recorded."
         ),
     )
 
 
-# The header label under which a feat states its prerequisites: written by the
+# The header label under which an entry states its prerequisites: written by the
 # ingest, and read back for a listing's rows.
 PREREQUISITES_LABEL = "Prerequisites"
 

@@ -1,7 +1,7 @@
 """Character build planning (#45): what a class or a tradition offers, in one call each.
 
 The index is built through the real ingest path from documents cut down from
-the foundryvtt/pf2e compendium, so the tests cover what a client is given
+the foundryvtt/pf2e compendium and AON, so the tests cover what a client is given
 after `pf-helper ingest`.
 """
 
@@ -14,7 +14,7 @@ import pytest
 from pf_helper import server as srv
 from pf_helper.config import Config
 from pf_helper.ingest.build import build_index
-from pf_helper.ingest.sources import FoundrySource
+from pf_helper.ingest.sources import AonSource, FoundrySource
 from pf_helper.models import Category
 from pf_helper.retrieval.fts5 import Fts5Retriever
 
@@ -122,8 +122,20 @@ def cfg(tmp_path_factory: pytest.TempPathFactory) -> Config:
         pack.mkdir(parents=True)
         for doc in docs:
             (pack / f"{doc['_id']}.json").write_text(json.dumps(doc), encoding="utf-8")
+    for category, name, prerequisite in (
+        ("archetype", "Barbarian", "Strength 14;  Constitution 14"),
+        ("relic", "Feather Steps", "The relic is a worn item."),
+    ):
+        doc = {
+            "id": f"{category}-1",
+            "name": name,
+            "category": category,
+            "prerequisite": prerequisite,
+            "markdown": f"The text of {name}.",
+        }
+        (root / f"{category}.json").write_text(json.dumps([doc]), encoding="utf-8")
     config = Config(data_dir=root / "data")
-    build_index(config, [FoundrySource(root / "packs")])
+    build_index(config, [FoundrySource(root / "packs"), AonSource(root)])
     return config
 
 
@@ -156,6 +168,22 @@ def test_champion_class_feats_up_to_level_6_with_prerequisites_is_one_call(index
         ("Smite", 6, None),
     ]
     assert listed.total == 7
+
+
+@pytest.mark.parametrize(
+    ("category", "expected"),
+    [
+        (Category.ARCHETYPE, "Strength 14; Constitution 14"),
+        (Category.RELIC, "The relic is a worn item."),
+    ],
+)
+def test_aon_prerequisites_in_listing_and_header(
+    index: Config, category: Category, expected: str
+) -> None:
+    """AON requirements survive ingest in both views of the entry."""
+    (row,) = srv.list_entries(category=category).result
+    assert row.prerequisites == expected
+    assert srv.get_entry(id=row.id).stats == {"Prerequisites": expected}
 
 
 def test_a_focus_spell_is_of_no_tradition(index):

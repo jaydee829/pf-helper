@@ -213,8 +213,8 @@ def list_entries(
     and rituals belong to no tradition.
     Returns `result`, the entries (name, category, level, traits, source_book,
     id; none of their text) ordered by level and then by name, and `total`,
-    how many there are in all. A feat's entry also has `prerequisites`, what a
-    character must have to take it; it is null for a feat that asks for nothing.
+    how many there are in all. Feats, archetypes and relics list their
+    `prerequisites` when known. The field is null when none are recorded.
     `limit` is at most 50; a larger value is treated as 50. When `total` is
     more than the entries you have, call again with `offset` set to the number
     of entries you already have.
