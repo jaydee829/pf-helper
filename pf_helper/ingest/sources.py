@@ -22,7 +22,7 @@ from pf_helper.ingest.extract import extract_stats, spell_traditions
 from pf_helper.ingest.foundry_docs import FoundryDocuments
 from pf_helper.ingest.readahead import read_files
 from pf_helper.ingest.statblock import creature_text, glossary_keys, hazard_text
-from pf_helper.models import LICENSE_OGL, LICENSE_ORC, Entry, RemasteredIn
+from pf_helper.models import LICENSE_OGL, LICENSE_ORC, PREREQUISITES_LABEL, Entry, RemasteredIn
 
 # Foundry document `type` -> our Category value. Types not present are skipped.
 CATEGORY_MAP: dict[str, str] = {
@@ -877,6 +877,12 @@ class AonSource(Source):
         traits = doc.get("trait")
         level = doc.get("level")
         url = doc.get("url") or ""
+        prerequisite = doc.get("prerequisite")
+        requirements = ""
+        if isinstance(prerequisite, str):
+            requirements = "; ".join(
+                part.strip() for part in prerequisite.split(";") if part.strip()
+            )
         return Entry(
             id=f"{category}:{_slug(name)}-{aon_id}",
             name=name,
@@ -889,7 +895,7 @@ class AonSource(Source):
             source_url=f"https://2e.aonprd.com/{url.lstrip('/')}" if url else "",
             license=_aon_license(doc),
             former_names=former_names,
-            # AON gap categories are narrative; no structured statblock (stats=()).
+            stats=((PREREQUISITES_LABEL, requirements),) if requirements else (),
         )
 
 
