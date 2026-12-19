@@ -6,6 +6,7 @@ arguments, the errors, and that none of it needs a rules index.
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp.types import CallToolResult
 
 from pf_helper import server as srv
 from pf_helper.config import Config
@@ -58,6 +59,25 @@ def test_encounter_budget_with_an_encounter():
     assert report.evaluation.total_xp == 160
     assert report.evaluation.threat.value == "extreme"
     assert report.budget == report.evaluation.budget
+
+
+async def test_encounter_tool_describes_total_xp_as_budget_cost_only() -> None:
+    result = await srv.mcp.call_tool(
+        "encounter_budget", {"party_size": 5, "party_level": 3, "creature_levels": [1] * 5}
+    )
+    assert isinstance(result, CallToolResult)
+    assert result.structured_content is not None
+    evaluation = result.structured_content["evaluation"]
+    assert evaluation["total_xp"] == 100
+    assert evaluation["threat"] == "moderate"
+
+    tool = next(t for t in await srv.mcp.list_tools() if t.name == "encounter_budget")
+    assert tool.output_schema is not None
+    fields = tool.output_schema["$defs"]["EncounterEvaluation"]["properties"]
+    for description in (tool.description, fields["total_xp"]["description"]):
+        assert description is not None
+        assert "budget cost" in description.lower()
+        assert "earns" not in description.lower()
 
 
 def test_an_impossible_party_level_is_refused_even_with_no_encounter():
