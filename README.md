@@ -147,7 +147,8 @@ requests. Bare `pf-helper` and `pf-helper serve` still serve stdio.
 | `--transport {stdio,http}` | `stdio` is the default. |
 | `--host` | Address to bind. Default `127.0.0.1`, which only this machine can reach; use `0.0.0.0` to accept connections from elsewhere (in a container, for example). |
 | `--port` | Port to bind. Default: the `PORT` environment variable if set, otherwise `8000`. |
-| `PF_HELPER_MCP_TOKEN` | The access token. Every request must carry `Authorization: Bearer <token>`; anything else gets a plain `401`. Read from the environment only, never from `config.toml`. |
+| `PF_HELPER_MCP_TOKEN` | Shared credential for `Authorization: Bearer <token>`. Required even with Google sign-in. Read from the environment only. |
+| `PF_HELPER_GOOGLE_OAUTH` | Optional Secret Manager JSON for [ChatGPT sign-in with Google](docs/google-oauth.md). Existing shared-token clients keep working. |
 | `--no-auth` | Serve with no access token. Without this flag HTTP mode refuses to start when `PF_HELPER_MCP_TOKEN` is unset or blank, so a forgotten variable cannot leave the server open. Giving both the flag and a token is refused as ambiguous. |
 | `PF_HELPER_MCP_ALLOWED_HOSTS` | Optional, comma-separated `Host` header values to accept, for example `rules.example.com,rules.example.com:*` (the second form allows any port). Other hosts get `421`, and a request with an `Origin` header is accepted only from the same hosts. |
 
@@ -262,13 +263,12 @@ Re-run `pf-helper ingest --refresh` to pull the latest Foundry data and rebuild.
 - **`pf-helper bot` says the Discord bot's packages are not installed:** the
   install did not include the `bot` extra. See
   [Discord bot → Install](#install).
-- **HTTP mode answers `401`:** the request lacks `Authorization: Bearer <token>`
-  or the token differs from the server's `PF_HELPER_MCP_TOKEN`. If you copied the
+- **HTTP mode answers `401`:** reconnect an expired Google session or check
+  the shared token against `PF_HELPER_MCP_TOKEN`. If you copied the
   token off a terminal, suspect the copy first: a value printed with no line
   break can be partly overwritten by the next prompt. Pipe it to the clipboard
   instead (`| clip` on Windows, `| pbcopy` on macOS). Paths under
-  `/.well-known/` answer `404` with or without the token, because the server
-  has no OAuth sign-in to discover. **`421`:** the
+  `/.well-known/` answer `404` unless Google sign-in is configured. **`421`:** the
   `Host` header is not allowed; see "Host checking" above.
 - **`Failed to spawn: pf-helper: program not found` in the MCP log:** the server
   was launched via `uv run` without the project as its working directory. Use

@@ -9,6 +9,7 @@ import pytest
 
 _USER_ENV = (
     "PF_HELPER_CONFIG",
+    "PF_HELPER_GOOGLE_OAUTH",
     "PF_HELPER_DATA_DIR",
     "PF_HELPER_STATE_DIR",
     "DISCORD_BOT_TOKEN",

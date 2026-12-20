@@ -98,6 +98,7 @@ something that terminates TLS; the server itself speaks plain HTTP.
 | Variable | Required | Meaning |
 |---|---|---|
 | `PF_HELPER_MCP_TOKEN` | yes | The shared bearer token. |
+| `PF_HELPER_GOOGLE_OAUTH` | no | [Google sign-in settings](google-oauth.md) for the MCP image only. Inject the secret at runtime. |
 | `PORT` | no | Port to listen on. Default `8000`. |
 | `PF_HELPER_MCP_ALLOWED_HOSTS` | no | Comma-separated `Host` header values to accept, for example `rules.example.com,rules.example.com:*`. Other hosts get `421`. |
 
