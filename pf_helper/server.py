@@ -697,7 +697,7 @@ def build_http_app(
 
     Args:
         token: Shared bearer credential, or None to serve without access control.
-        google_oauth: Optional Google sign-in settings from Secret Manager.
+        google_oauth: Optional Google sign-in settings as JSON.
         host: The address the app will be bound to. With ``allowed_hosts``
             empty, the SDK checks ``Host`` and ``Origin`` headers only when this
             is a loopback address (it then accepts loopback names only).

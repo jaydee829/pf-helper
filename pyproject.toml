@@ -29,6 +29,7 @@ google-oauth = [
     "fastmcp-slim[server]==4.2.10",
     "py-key-value-aio[firestore]==0.5.0",
     "cryptography>=46",
+    "starlette>=1.0.1",
 ]
 bot = [
     "claude-agent-sdk>=0.2.140",

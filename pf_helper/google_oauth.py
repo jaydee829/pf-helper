@@ -35,7 +35,7 @@ def google_app(backend: ASGIApp, raw: str) -> ASGIApp:
 
     Args:
         backend: The same stateless MCP transport used by the shared-token path.
-        raw: Secret Manager JSON passed to the HTTP process.
+        raw: JSON configuration passed to the HTTP process.
 
     Returns:
         The OAuth routes and protected MCP endpoint.
@@ -65,7 +65,7 @@ def google_app(backend: ASGIApp, raw: str) -> ASGIApp:
     except (ValueError, TypeError):
         raise ValueError("Invalid PF_HELPER_GOOGLE_OAUTH configuration") from None
 
-    # Cloud Run can replace the instance between authorization and callback.
+    # Authorization and callback can reach different instances.
     storage = FernetEncryptionWrapper(FirestoreStore(project=cfg.project), fernet=fernet)
     provider = GoogleProvider(
         client_id=cfg.client_id,
