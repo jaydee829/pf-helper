@@ -60,6 +60,7 @@ from pf_helper.store.db import IndexUnavailableError, validate_index
 _log = logging.getLogger(__name__)
 
 TOKEN_ENV = "PF_HELPER_MCP_TOKEN"
+GOOGLE_ENV = "PF_HELPER_GOOGLE_OAUTH"
 ALLOWED_HOSTS_ENV = "PF_HELPER_MCP_ALLOWED_HOSTS"
 # Not PF_HELPER-prefixed: container hosts commonly tell a service its port this way.
 PORT_ENV = "PORT"
@@ -71,13 +72,6 @@ DEFAULT_HTTP_PORT = 8000
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SCHEMES = ("https", "http")
 _SHORT_TOKEN = 16
-
-# subscriptions=False: the index never changes while the server runs, so there is
-# no change event to publish. Left on, the SDK advertises change notifications,
-# and clients on the 2026-07-28 protocol answer by POSTing `subscriptions/listen`,
-# which is held open as an event stream for as long as the host allows. On a host
-# that bills while a request is open that keeps an instance running for nothing.
-mcp = MCPServer("PF_Helper", instructions=SERVER_INSTRUCTIONS, subscriptions=False)
 
 _cfg: Config = Config.from_env()
 _retriever: Retriever | None = None
@@ -144,7 +138,6 @@ def _filters(
 # that sends only `query`, `category` and `limit` finds the same hits in the same
 # order as it did when the tool returned a bare list, and a client finds them
 # where it did then: see `SearchResults`.
-@mcp.tool()
 def search(
     query: str,
     category: Category | None = None,
@@ -191,7 +184,6 @@ def search(
     )
 
 
-@mcp.tool()
 def list_entries(
     category: Category | None = None,
     min_level: int | None = None,
@@ -235,7 +227,6 @@ def list_entries(
 
 # `name` lost its "required" and `id` is new and optional; a call that sends only
 # `name`, as every client did before `id` existed, is answered as it always was.
-@mcp.tool()
 def get_entry(
     name: str | None = None, category: Category | None = None, id: str | None = None
 ) -> EntryDetail | None:
@@ -271,7 +262,6 @@ def _given(value: str | None) -> str | None:
     return value if value and value.strip() else None
 
 
-@mcp.tool()
 def dc_by_level(
     level: int | None = None,
     spell_rank: int | None = None,
@@ -314,7 +304,6 @@ def dc_by_level(
         raise ToolError(str(exc)) from exc
 
 
-@mcp.tool()
 def encounter_budget(
     party_size: int = 4,
     party_level: int | None = None,
@@ -366,7 +355,6 @@ def encounter_budget(
     return EncounterReport(budget=budget, evaluation=evaluation)
 
 
-@mcp.tool()
 def treasure_by_level(level: int, party_size: int = 4) -> Treasure:
     """Look up the treasure a Pathfinder 2e party should find over one level,
     from GM Core's Party Treasure by Level table. Use this rather than
@@ -387,7 +375,6 @@ def treasure_by_level(level: int, party_size: int = 4) -> Treasure:
         raise ToolError(str(exc)) from exc
 
 
-@mcp.tool()
 def earn_income(task_level: int) -> EarnIncome:
     """Look up what a day of the Earn Income downtime activity pays in
     Pathfinder 2e, from Player Core's Income Earned table. Use this rather
@@ -409,7 +396,6 @@ def earn_income(task_level: int) -> EarnIncome:
         raise ToolError(str(exc)) from exc
 
 
-@mcp.tool()
 def roll(expression: str, fortune: str | None = None) -> RollResult:
     """Roll dice. Use this whenever a roll is asked for: do not make up a
     result.
@@ -453,7 +439,6 @@ def _prompt_text(build: Callable[..., str], *arguments: str) -> str:
         raise MCPError(INVALID_PARAMS, str(exc)) from exc
 
 
-@mcp.prompt(title="Prepare an encounter")
 def encounter_prep(
     party_level: _PartyLevel,
     party_size: _PartySize = mcp_prompts.DEFAULT_PARTY_SIZE,
@@ -471,7 +456,6 @@ def encounter_prep(
     return _prompt_text(mcp_prompts.encounter_prep, party_level, party_size, threat, theme)
 
 
-@mcp.prompt(title="Prepare a session")
 def session_prep(
     party_level: _PartyLevel,
     description: Annotated[
@@ -485,7 +469,6 @@ def session_prep(
     return _prompt_text(mcp_prompts.session_prep, party_level, description, party_size)
 
 
-@mcp.prompt(title="Plan a character build")
 def build_plan(
     class_name: Annotated[str, Field(description="The character's class, e.g. fighter.")],
     level: Annotated[str, Field(description="The level to plan up to, 1 to 20.")],
@@ -500,6 +483,34 @@ def build_plan(
     only from the feats and spells the rules index lists as legal for the
     class and level, with their prerequisites."""
     return _prompt_text(mcp_prompts.build_plan, class_name, level, concept, ancestry)
+
+
+def _make_server(*, scopes: list[str] | None = None) -> MCPServer:
+    # subscriptions=False: the index never changes while the server runs, so there is
+    # no change event to publish. Left on, the SDK advertises change notifications,
+    # and clients on the 2026-07-28 protocol answer by POSTing `subscriptions/listen`,
+    # which is held open as an event stream for as long as the host allows. On a host
+    # that bills while a request is open that keeps an instance running for nothing.
+    server = MCPServer("PF_Helper", instructions=SERVER_INSTRUCTIONS, subscriptions=False)
+    meta = {"securitySchemes": [{"type": "oauth2", "scopes": scopes}]} if scopes else None
+    for tool in (
+        search,
+        list_entries,
+        get_entry,
+        dc_by_level,
+        encounter_budget,
+        treasure_by_level,
+        earn_income,
+        roll,
+    ):
+        server.add_tool(tool, meta=meta)
+    server.prompt(title="Prepare an encounter")(encounter_prep)
+    server.prompt(title="Prepare a session")(session_prep)
+    server.prompt(title="Plan a character build")(build_plan)
+    return server
+
+
+mcp = _make_server()
 
 
 def _require_index(cfg: Config) -> None:
@@ -672,6 +683,7 @@ def build_http_app(
     token: str | None,
     host: str = DEFAULT_HTTP_HOST,
     allowed_hosts: Sequence[str] = (),
+    google_oauth: str | None = None,
 ) -> ASGIApp:
     """Build the ASGI app that serves the tools over streamable HTTP at ``/mcp``.
 
@@ -681,12 +693,11 @@ def build_http_app(
     a ``GET`` on the endpoint is answered ``405`` with ``Allow: POST`` (after
     the token check, so without the token it is ``401``). ``DELETE`` is also
     ``405``, from the SDK, because there is no session to end.
-    Paths under ``/.well-known/`` are answered ``404`` without the token, since
-    the server has no OAuth for a client to discover.
+    Discovery returns 404 unless Google OAuth is explicitly configured.
 
     Args:
-        token: Shared secret every request must present as a bearer token, or
-            None to serve without access control.
+        token: Shared bearer credential, or None to serve without access control.
+        google_oauth: Optional Google sign-in settings from Secret Manager.
         host: The address the app will be bound to. With ``allowed_hosts``
             empty, the SDK checks ``Host`` and ``Origin`` headers only when this
             is a loopback address (it then accepts loopback names only).
@@ -709,7 +720,18 @@ def build_http_app(
             allowed_hosts=list(allowed_hosts),
             allowed_origins=[f"{scheme}://{h}" for h in allowed_hosts for scheme in _SCHEMES],
         )
-    app: ASGIApp = mcp.streamable_http_app(
+    server = mcp
+    oauth_app = None
+    if google_oauth is not None:
+        if token is None:
+            raise ValueError("Google OAuth requires the shared token and forbids --no-auth")
+        try:
+            from pf_helper.google_oauth import SCOPES, google_app
+        except ImportError as exc:
+            raise ValueError("Install the google-oauth extra for Google sign-in") from exc
+        server = _make_server(scopes=SCOPES)
+        oauth_app = google_app
+    app: ASGIApp = server.streamable_http_app(
         streamable_http_path=HTTP_PATH,
         stateless_http=True,
         json_response=True,
@@ -718,6 +740,8 @@ def build_http_app(
     )
     app = _NoEventStream(app, HTTP_PATH)
     if token is not None:
+        if oauth_app is not None and google_oauth is not None:
+            return BearerTokenMiddleware(app, token, oauth=oauth_app(app, google_oauth))
         # Ahead of everything the SDK does, so nothing behind it (Host checks, body
         # parsing, the session manager) runs for a caller who has not presented
         # the token.
@@ -741,11 +765,18 @@ def _serve_http(host: str | None, port: int | None, no_auth: bool) -> None:
             "this address can use the tools.",
             host,
         )
-    app = build_http_app(token=token, host=host, allowed_hosts=allowed_hosts)
+    google_oauth = environ.get(GOOGLE_ENV)
+    try:
+        app = build_http_app(
+            token=token, host=host, allowed_hosts=allowed_hosts, google_oauth=google_oauth
+        )
+    except ValueError as exc:
+        _refuse(str(exc))
 
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    # OAuth callback URLs contain short-lived authorization codes.
+    uvicorn.run(app, host=host, port=port, log_level="info", access_log=google_oauth is None)
 
 
 def main(

@@ -366,6 +366,19 @@ def served(monkeypatch, index) -> dict[str, Any]:
     return seen
 
 
+def test_invalid_google_settings_stop_startup_without_disclosing_secrets(
+    served: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(srv.TOKEN_ENV, TOKEN)
+    monkeypatch.setenv(srv.GOOGLE_ENV, '{"client_secret":"private-test-secret"}')
+    with pytest.raises(SystemExit):
+        srv.main("http")
+    assert not served
+    message = capsys.readouterr().err
+    assert srv.GOOGLE_ENV in message
+    assert "private-test-secret" not in message
+
+
 def test_http_refuses_to_start_without_a_token(served, capsys):
     with pytest.raises(SystemExit) as ei:
         srv.main("http")
