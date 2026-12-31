@@ -31,6 +31,33 @@ def test_put_then_get_hit(tmp_path):
     assert hit.engine == "cache"
 
 
+def test_signed_levels_do_not_share_answers(tmp_path):
+    cache, _ = _cache(tmp_path)
+    positive = "1 level creature XP for a level 1 party?"
+    negative = "-" + positive
+    try:
+        cache.put(negative, Answer("20 XP", [("Budget", "u")]))
+        assert cache.get(positive, fuzzy=False) is None
+        assert cache.get(positive) is None
+        cache.put(positive, Answer("40 XP", [("Budget", "u")]))
+        assert cache.get(positive, fuzzy=False).text == "40 XP"
+        assert cache.get(negative, fuzzy=False).text == "20 XP"
+        quoted = "  (−1 LEVEL creature XP for a level 1 party?)"
+        assert cache.get(quoted, fuzzy=False).text == "20 XP"
+    finally:
+        cache.close()
+
+
+def test_fuzzy_checks_numbers_before_scoring(tmp_path):
+    cache, _ = _cache(tmp_path)
+    try:
+        cache.put("XP for a level -1 creature and a level 1 party?", Answer("20", [("XP", "u")]))
+        assert cache.get("level 1 creature XP for a level -1 party") is None
+        assert cache.get("level -1 creature XP for a level 1 party").text == "20"
+    finally:
+        cache.close()
+
+
 def test_miss_returns_none(tmp_path):
     cache, _ = _cache(tmp_path)
     assert cache.get("never asked") is None
@@ -92,6 +119,33 @@ def test_put_populates_tokens(tmp_path):
     cache.put("How does flanking work?", Answer("t", [("n", "u")], "agent"))
     row = cache._conn.execute("SELECT tokens FROM answers").fetchone()
     assert row["tokens"] == "flank"
+
+
+def test_upgrade_drops_ambiguous_keys_only_once(tmp_path):
+    cache, index = _cache(tmp_path)
+    db = cache.path
+    try:
+        # The old cache stored "-1 creature" under "1 creature".
+        cache.put("1 creature", Answer("ambiguous", [("XP", "u")]))
+        cache.put("flanking", Answer("kept", [("Flanking", "u")]))
+        cache._conn.execute("PRAGMA user_version = 0")
+        cache._conn.commit()
+    finally:
+        cache.close()
+
+    cache = AnswerCache(db, index)
+    try:
+        assert cache.get("1 creature") is None
+        assert cache.get("flanking").text == "kept"
+        cache.put("1 creature", Answer("new", [("XP", "u")]))
+    finally:
+        cache.close()
+
+    cache = AnswerCache(db, index)
+    try:
+        assert cache.get("1 creature").text == "new"
+    finally:
+        cache.close()
 
 
 def test_migration_recreates_tokenless_table(tmp_path):

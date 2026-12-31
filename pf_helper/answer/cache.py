@@ -26,7 +26,9 @@ from pathlib import Path
 from pf_helper.answer.base import Answer
 
 _WS = re.compile(r"\s+")
-_EDGE_PUNCT = re.compile(r"^\W+|\W+$")  # \W is non-word; strips leading/trailing punctuation
+# Stop stripping at a number's sign, even inside quotes or parentheses.
+_EDGE_PUNCT = re.compile(r"^(?:(?![+-]\d)\W)+|\W+$")
+_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 _INDEX_MISSING = "missing"
 
@@ -72,7 +74,7 @@ def _jaccard(a: frozenset[str] | set[str], b: frozenset[str] | set[str]) -> floa
 
 def normalize_question(question: str) -> str:
     """Lowercase, collapse whitespace, strip surrounding punctuation (incl. '?')."""
-    q = _WS.sub(" ", question.strip().lower())
+    q = _WS.sub(" ", question.strip().lower().replace("−", "-"))
     return _EDGE_PUNCT.sub("", q)
 
 
@@ -146,6 +148,12 @@ class AnswerCache:
                 if "engine" not in self._columns():
                     raise
 
+        if self._conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+            # An old key starting with a digit may have lost a leading minus sign.
+            # Only discard those ambiguous rows, and only on the first upgrade.
+            self._conn.execute("DELETE FROM answers WHERE norm GLOB '[0-9]*'")
+            self._conn.execute("PRAGMA user_version = 1")
+
     def _sweep(self) -> None:
         """Delete every row that can no longer be served. The caller commits.
 
@@ -190,6 +198,7 @@ class AnswerCache:
             return None
         current = index_version(self.index_db_path)
         cutoff = time.time() - self.ttl_seconds
+        numbers = _NUMBER.findall(norm)
         best_row = None
         best_score = 0.0
         # newest first, so the strict `>` below keeps the most recent row on ties
@@ -198,6 +207,10 @@ class AnswerCache:
             "ORDER BY created_at DESC",
             (current, cutoff),
         ):
+            # Token sets lose signs, order and multiplicity. Even one changed level
+            # can change an answer regardless of how many other words overlap.
+            if _NUMBER.findall(r["norm"]) != numbers:
+                continue
             score = _jaccard(qtokens, frozenset(r["tokens"].split()))
             if score >= self.similarity and score > best_score:
                 best_row, best_score = r, score
