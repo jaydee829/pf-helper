@@ -91,6 +91,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
     # thread; the workload is read-mostly so SQLite's internal locking is safe.
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.create_function("casefold", 1, str.casefold, deterministic=True)
     return conn
 
 
@@ -121,6 +122,7 @@ def open_index(path: str | Path) -> sqlite3.Connection:
         raise IndexUnavailableError(path, f"SQLite could not open it ({exc})") from exc
     try:
         conn.row_factory = sqlite3.Row
+        conn.create_function("casefold", 1, str.casefold, deterministic=True)
         _check_index(conn, path)
     except BaseException:
         # An open connection keeps the file locked on Windows, which would block
@@ -346,10 +348,17 @@ def find_by_name(
     """
     where = "category = ?" if category else "1 = 1"
     params: tuple[str, ...] = (category,) if category else ()
-    rows = conn.execute(
-        f"SELECT rowid, * FROM entries WHERE name = ? COLLATE NOCASE AND {where}",
-        (name, *params),
-    ).fetchall()
+    # SQLite's NOCASE and lower() only fold ASCII. Keep the indexed lookup
+    # for ASCII queries. For other names, scan just the covering name index
+    # and fetch the (potentially large) entries only for matching rowids.
+    if name.isascii():
+        match = f"name = ? COLLATE NOCASE AND {where}"
+        fold = "lower"
+    else:
+        match = f"rowid IN (SELECT rowid FROM entries WHERE casefold(name) = ? AND {where})"
+        fold = "casefold"
+    args = (name.casefold(), *params)
+    rows = conn.execute(f"SELECT rowid, * FROM entries WHERE {match}", args).fetchall()
     if not rows and _has_column(conn, "former_names"):
         # instr over newline-fenced text rather than LIKE: a name may contain % or _.
         # `former_names != ''` is word for word the condition of the partial index
@@ -358,9 +367,9 @@ def find_by_name(
         # the category where the partial index reads only the renamed ones.
         rows = conn.execute(
             "SELECT rowid, * FROM entries WHERE former_names != '' "
-            "AND instr(char(10) || lower(former_names) || char(10), "
-            f"char(10) || lower(?) || char(10)) > 0 AND {where.replace('category', '+category')}",
-            (name, *params),
+            f"AND instr(char(10) || {fold}(former_names) || char(10), "
+            f"char(10) || ? || char(10)) > 0 AND {where.replace('category', '+category')}",
+            args,
         ).fetchall()
     return sorted(rows, key=_name_order)
 
