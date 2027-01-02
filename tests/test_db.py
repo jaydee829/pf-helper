@@ -286,6 +286,43 @@ def test_get_by_name_prefers_a_current_name_over_a_former_one(tmp_path):
         conn.close()
 
 
+@pytest.mark.parametrize(
+    ("query", "category", "expected"),
+    [
+        ("DÉJÀ VU", None, ["spell:deja-vu"]),
+        ("DÉJÀ VU", "trait", ["trait:memory"]),
+        ("CAFÉ", None, ["trait:memory"]),
+        ("Deja Vu", None, []),
+        ("Cafe", None, []),
+    ],
+)
+def test_exact_names_ignore_case_but_keep_accents(tmp_path, query, category, expected):
+    path = tmp_path / "t.db"
+    conn = db.connect(path)
+    try:
+        db.create_schema(conn)
+        db.insert_entries(
+            conn,
+            [
+                _entry(id="spell:deja-vu", name="Déjà Vu", category="spell"),
+                _entry(
+                    id="trait:memory",
+                    name="Memory",
+                    category="trait",
+                    former_names=("Café", "Déjà Vu"),
+                ),
+            ],
+        )
+    finally:
+        conn.close()
+
+    conn = db.open_index(path)
+    try:
+        assert [r["id"] for r in db.find_by_name(conn, query, category)] == expected
+    finally:
+        conn.close()
+
+
 def test_former_name_lookup_matches_whole_names_only(tmp_path):
     conn = _renamed_index(tmp_path)
     try:
